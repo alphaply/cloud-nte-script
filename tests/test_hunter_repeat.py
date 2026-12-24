@@ -63,7 +63,7 @@ async def test_arena_retreat_does_not_teleport(monkeypatch, source):
     hunter.teleport_nearby_tower.assert_not_awaited()
 
 
-@pytest.mark.parametrize("situation", ["dialog", "down", "blocked"])
+@pytest.mark.parametrize("situation", ["dialog", "down", "blocked", "revive"])
 async def test_exit_confirmation_and_living_character(monkeypatch, situation):
     from cloud_nte.game.combat import combat_hud
 
@@ -71,6 +71,7 @@ async def test_exit_confirmation_and_living_character(monkeypatch, situation):
     game = SimpleNamespace(browser=SimpleNamespace(input=controls), ctx=SimpleNamespace(log=Mock()),
                            tap=AsyncMock(), press=AsyncMock(), map_ready=AsyncMock(return_value=True))
     scenes = iter({"dialog": ["dialog"], "down": ["down", "alive", "dialog"],
+                   "revive": ["revive", "down", "alive", "dialog"],
                    "blocked": ["alive", "blocked", "alive", "dialog"]}[situation] + ["arena", "world"])
 
     async def texts(region, *, fresh=False):
@@ -78,17 +79,22 @@ async def test_exit_confirmation_and_living_character(monkeypatch, situation):
             assert fresh
             game.current = SimpleNamespace(state=next(scenes), pixels=np.zeros((1080, 1920, 3), np.uint8))
             return EXIT if game.current.state == "dialog" else []
+        if game.current.state == "revive":
+            assert region == hunter_combat.REVIVE_REGION and not fresh
+            return [hit("使用复活道具", y=.23), hit("取消", .36, .7), hit("使用", .62, .7)]
         return [hit("0/900" if game.current.state == "down" else "800/900", y=.94)]
 
     game.texts = texts
     game.find = AsyncMock(side_effect=lambda *a, **kw: game.current.state == "blocked")
     monkeypatch.setattr(combat_hud, "portrait_state", lambda _: (2, (False, None, False, True), ()))
-    monkeypatch.setattr(hunter_combat, "hunter_arena_visible", lambda f: f.state != "world")
+    monkeypatch.setattr(hunter_combat, "hunter_arena_visible", lambda f: f.state not in {"world", "revive"})
     monkeypatch.setattr(hunter_combat, "asyncio", SimpleNamespace(sleep=AsyncMock()))
     await hunter_combat.leave_hunter_arena(game)
     assert game.current.state == "world"
     game.map_ready.assert_awaited_once()
     assert game.tap.await_args_list[-1] == call(.6, .66, settle=.6)
+    if situation == "revive":
+        assert game.tap.await_args_list == [call(.36, .7, settle=.6), call(.6, .66, settle=.6)]
     if situation == "dialog":
         game.press.assert_not_awaited()
         controls.key_down.assert_not_awaited()

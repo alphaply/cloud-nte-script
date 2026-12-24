@@ -28,11 +28,14 @@ def templates():
     return images
 
 
+GLYPH_SCALES = (1, 0.95, 1.05, 0.9, 1.1, 1.15, 1.2)
+
+
 @lru_cache(maxsize=8)
 def _variants(width):
     result = []
     for source in templates():
-        for factor in (1, 0.95, 1.05, 0.9, 1.1, 1.15, 1.2):
+        for factor in GLYPH_SCALES:
             scale = width / 1920 * factor
             source_variant = cv2.resize(
                 source, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA
@@ -51,18 +54,31 @@ def _variants(width):
     return result
 
 
-def _roi(frame, region):
+def reward_gray(frame, *, coarse=False):
+    """Share the native prefilter and its half-size search image within one capture."""
     if not hasattr(frame, "_treasure_gray"):
         frame._treasure_gray = cv2.GaussianBlur(
             cv2.cvtColor(frame.pixels, cv2.COLOR_BGR2GRAY), (3, 3), 0.5
         )
         frame._treasure_matches = {}
+    if not coarse:
+        return frame._treasure_gray
+    if not hasattr(frame, "_treasure_gray_960"):
+        frame._treasure_gray_960 = cv2.resize(
+            frame._treasure_gray, (960, round(frame.height * 960 / frame.width)),
+            interpolation=cv2.INTER_AREA,
+        )
+    return frame._treasure_gray_960
+
+
+def _roi(frame, region):
+    gray = reward_gray(frame)
     x, y, width, height = region
     left, top = int(x * frame.width), int(y * frame.height)
     return (
         left,
         top,
-        frame._treasure_gray[
+        gray[
             top : int((y + height) * frame.height), left : int((x + width) * frame.width)
         ],
     )
@@ -80,77 +96,90 @@ def _mask_hud(scores, frame, left, top, center_x, center_y):
     scores[:key_y, key_x:] = -1
 
 
-def waypoints(frame, region, *, minimum=0.9):
-    left, top, roi = _roi(frame, region)
-    key = ("whole", region)
-    if key in frame._treasure_matches:
-        return [hit for hit in frame._treasure_matches[key] if hit.score >= minimum]
-    hits = []
-    for glyph, _, _, _ in _variants(frame.width):
-        h, w = glyph.shape
-        if h > roi.shape[0] or w > roi.shape[1]:
+def _search_windows(frame, region, left, top, roi, *, core):
+    variants = _variants(frame.width)
+    if frame.width < 1280 or region[2] * region[3] <= .25:
+        yield left, top, roi, variants
+        return
+
+    # Adjacent scales differ by less than a pixel or two at 540p. Propose
+    # locations with two scales per source, then verify all sources at native size.
+    # Different backdrops often make another source win the coarse pass.
+    small = reward_gray(frame, coarse=True)
+    view = SimpleNamespace(width=small.shape[1], height=small.shape[0])
+    scale = frame.width / view.width
+    height, width = roi.shape
+    x, y = int(left / scale), int(top / scale)
+    area = small[y:math.ceil((top + height) / scale), x:math.ceil((left + width) / scale)]
+    coarse = _variants(view.width)
+    peaks = []
+    for index, (glyph, clasp, _, _) in enumerate(coarse):
+        if GLYPH_SCALES[index % len(GLYPH_SCALES)] not in (1, 1.15):
             continue
-        scores = cv2.matchTemplate(roi, glyph, cv2.TM_CCOEFF_NORMED)
-        _mask_hud(scores, frame, left, top, w / 2, h / 2)
+        template = clasp if core else glyph
+        h, w = template.shape
+        scores = cv2.matchTemplate(area, template, cv2.TM_CCOEFF_NORMED)
+        _mask_hud(scores, view, x, y, w / 2, h / 2)
         _, score, _, (px, py) = cv2.minMaxLoc(scores)
-        if score >= 0.75:
-            hits.append(
-                TextHit(
-                    "treasure",
-                    score,
-                    (left + px + w / 2) / frame.width,
-                    (top + py + h / 2) / frame.height,
-                    w / frame.width,
-                    h / frame.height,
-                )
-            )
-    hits = merge_marker_scales(hits)
-    frame._treasure_matches[key] = hits
-    return [hit for hit in hits if hit.score >= minimum]
+        if score < (.68 if core else .58):
+            continue
+        cx = round((x + px + w / 2) * scale) - left
+        cy = round((y + py + h / 2) * scale) - top
+        if any(abs(cx - a) < 8 and abs(cy - b) < 8 for a, b in peaks):
+            continue
+        peaks.append((cx, cy))
+        radius = round(38 * frame.width / 1920)
+        dx, dy = max(0, cx - radius), max(0, cy - radius)
+        patch = roi[dy:cy + radius, dx:cx + radius]
+        yield left + dx, top + dy, patch, variants
 
 
-def core_waypoints(frame, region):
-    """Recover the stable chest clasp, retaining the surrounding shape check.
-
-    The near marker's animated diamond/background can change whole-template
-    correlation even though its white chest interior remains unchanged. A core
-    alone is too small to trust: correlate the entire glyph at the same point
-    as well. The caller must still verify its distance label before movement.
-    """
+def _matches(frame, region, *, core=False, minimum=.9):
     left, top, roi = _roi(frame, region)
-    key = ("core", region)
+    key = (core, region, max(.92, minimum))
     if key in frame._treasure_matches:
         return frame._treasure_matches[key]
     hits = []
-    for glyph, core, x0, y0 in _variants(frame.width):
-        h, w = glyph.shape
-        if h > roi.shape[0] or w > roi.shape[1]:
-            continue
-        scores = cv2.matchTemplate(roi, core, cv2.TM_CCOEFF_NORMED)
-        _mask_hud(scores, frame, left, top, w / 2 - x0, h / 2 - y0)
-        _, core_score, _, (px, py) = cv2.minMaxLoc(scores)
-        if core_score < 0.9:
-            continue
-        px, py = px - x0, py - y0
-        if px < 0 or py < 0 or py + h > roi.shape[0] or px + w > roi.shape[1]:
-            continue
-        shape_score = float(
-            cv2.matchTemplate(roi[py : py + h, px : px + w], glyph, cv2.TM_CCOEFF_NORMED)[0, 0]
-        )
-        if shape_score >= 0.75:
-            hits.append(
-                TextHit(
-                    "treasure",
-                    shape_score,
-                    (left + px + w / 2) / frame.width,
-                    (top + py + h / 2) / frame.height,
-                    w / frame.width,
-                    h / frame.height,
-                )
-            )
+    for x, y, area, variants in _search_windows(frame, region, left, top, roi, core=core):
+        for glyph, clasp, x0, y0 in variants:
+            h, w = glyph.shape
+            if h > area.shape[0] or w > area.shape[1]:
+                continue
+            if not core:
+                x0 = y0 = 0
+            scores = cv2.matchTemplate(area, clasp if core else glyph, cv2.TM_CCOEFF_NORMED)
+            _mask_hud(scores, frame, x, y, w / 2 - x0, h / 2 - y0)
+            _, score, _, (px, py) = cv2.minMaxLoc(scores)
+            if core:
+                # A clasp alone never suffices: verify the surrounding full
+                # diamond at the same position, then require distance/outline.
+                px, py = px - x0, py - y0
+                if (score < .90 or px < 0 or py < 0 or py + h > area.shape[0]
+                        or px + w > area.shape[1]):
+                    continue
+                score = float(cv2.matchTemplate(
+                    area[py:py + h, px:px + w], glyph, cv2.TM_CCOEFF_NORMED,
+                )[0, 0])
+            if score < .75:
+                continue
+            hits.append(TextHit(
+                "treasure", score, (x + px + w / 2) / frame.width, (y + py + h / 2) / frame.height,
+                w / frame.width, h / frame.height,
+            ))
+            if not core and score >= max(.92, minimum):
+                frame._treasure_matches[key] = [hits[-1]]
+                return [hits[-1]]
     hits = merge_marker_scales(hits)
     frame._treasure_matches[key] = hits
     return hits
+
+
+def waypoints(frame, region, *, minimum=0.9):
+    return [hit for hit in _matches(frame, region, minimum=minimum) if hit.score >= minimum]
+
+
+def core_waypoints(frame, region):
+    return _matches(frame, region, core=True)
 
 
 @dataclass

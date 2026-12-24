@@ -39,10 +39,16 @@ def _coal_faces():
             for s in (.24, .29, .35, .42, .5, .60, .72, .86, 1.03)]
 
 
+def _gray_960(frame):
+    if not hasattr(frame, "_weekly_gray_960"):
+        frame._weekly_gray_960 = cv2.resize(cv2.cvtColor(frame.pixels, cv2.COLOR_BGR2GRAY), (960, 540))
+    return frame._weekly_gray_960
+
+
 def _coal_candidate(frame):
     # The white eye rings on two stacked coal sprites remain visible when
     # the detector misses the dark silhouette. Require both faces, at scale.
-    gray = cv2.resize(cv2.cvtColor(frame.pixels, cv2.COLOR_BGR2GRAY), (960, 540))
+    gray = _gray_960(frame)
     area = gray[140:455, 82:834]
     for face, lower_face in _coal_faces():
         h, w = face.shape
@@ -132,7 +138,7 @@ def _candidate(frame, *, full_view=False, region=None, clipped_edge=False):
     idx = int(np.argmax(scores))
     minimum = .65 if clipped_edge else (.15 if region is not None else (.35 if full_view else .5))
     if scores[idx] < minimum:
-        return _coal_candidate(frame) if full_view and region is None else None
+        return None
     x, y, bw, bh = predictions[:4, idx]
     if not (left <= x < left + w and top <= y < top + h and bw > 0 and bh > 0):
         return None
@@ -161,7 +167,7 @@ def in_weekly_arena(frame):
     return cv2.matchTemplate(corner, _exit_icon(), cv2.TM_CCOEFF_NORMED).max() >= .55
 
 
-WEEKLY_REWARD_TURN_DWELL = .65
+WEEKLY_REWARD_TURN_DWELL = .35
 MORPHIX_TILE_DELAY = 6.0
 
 
@@ -189,12 +195,18 @@ def _edge_drop(hit):
 
 def _tile_drop(frame):
     regions = ((.09, .24, .58, .75), (.42, .24, .90, .75))
-    hits = (_candidate(frame, region=region) for region in regions)
-    return max((hit for hit in hits if _valid_drop(hit)), key=lambda hit: hit.score, default=None)
+    best = None
+    for reads, region in enumerate(regions, 1):
+        hit = _candidate(frame, region=region)
+        if _valid_drop(hit) and (best is None or hit.score > best.score):
+            best = hit
+            if hit.score >= .45:
+                break
+    return best, reads
 
 
 def _clipped_edge_drop(frame):
-    gray = cv2.resize(cv2.cvtColor(frame.pixels, cv2.COLOR_BGR2GRAY), (480, 270), interpolation=cv2.INTER_AREA)
+    gray = cv2.resize(_gray_960(frame), (480, 270), interpolation=cv2.INTER_AREA)
     sides = ((gray[96:170, :62], (0, .32, .25, .80)), (gray[96:170, -62:], (.75, .32, 1, .80)))
     hits = [_candidate(frame, region=region, clipped_edge=True) for band, region in sides
             if (band < 27).mean() >= .09]
@@ -352,7 +364,7 @@ async def approach_weekly_reward(game, *, target_name=None, timeout=90, search_t
     direction_reader = {"墨菲克斯": _morphix_center_direction, "讨债人": _debtor_reposition_direction}.get(target_name)
     pitch_adjustments = await _raise_debtor_view(game) if target_name == "讨债人" else 0
     previous = None
-    full_view = False
+    misses = 0
     patch = anchor = None
     tracked_frames = 0
     fast_tracks = detector_reads = tile_reads = tile_matches = clipped_reads = clipped_matches = 0
@@ -362,11 +374,11 @@ async def approach_weekly_reward(game, *, target_name=None, timeout=90, search_t
     early_tile_at = time.monotonic() + MORPHIX_TILE_DELAY if target_name == "墨菲克斯" else float("inf")
 
     async def reposition(frame):
-        nonlocal previous, full_view, patch, anchor, tracked_frames, zoom_after_reposition
+        nonlocal previous, misses, patch, anchor, tracked_frames, zoom_after_reposition
         direction = await _reposition_for_weekly_search(game, target_name, direction_reader, frame)
         if direction:
             previous = patch = anchor = None
-            full_view, tracked_frames = False, 0
+            misses = tracked_frames = 0
             zoom_after_reposition = target_name == "墨菲克斯"
         return direction
 
@@ -378,13 +390,13 @@ async def approach_weekly_reward(game, *, target_name=None, timeout=90, search_t
         return missing_hud == 0
 
     async def locate(frame):
-        nonlocal previous, full_view, patch, anchor, tracked_frames
+        nonlocal previous, misses, patch, anchor, tracked_frames
         nonlocal fast_tracks, detector_reads, tile_reads, tile_matches, clipped_reads, clipped_matches
         locate.turn_only = False
         gray = None
         if patch is not None:
-            gray = cv2.resize(cv2.cvtColor(frame.pixels, cv2.COLOR_BGR2GRAY), (960, 540))
-        if patch is not None and tracked_frames < 3:
+            gray = _gray_960(frame)
+        if patch is not None and tracked_frames < 5:
             tracked = _track_drop(gray, patch, anchor, min_score=.84)
             if (_valid_drop(tracked) and abs(tracked.x - anchor.x) <= .05
                     and abs(tracked.y - anchor.y) <= .045):
@@ -393,33 +405,38 @@ async def approach_weekly_reward(game, *, target_name=None, timeout=90, search_t
                 fast_tracks += 1
                 locate.pending = False
                 return tracked
-        if not full_view:
-            detector_reads += 1
-            hit = await asyncio.to_thread(locate_reward, frame)
-            full_view = not _valid_drop(hit)
-        else:
-            hit = None
-        if full_view:
-            detector_reads += 1
-            hit = await asyncio.to_thread(_candidate, frame, full_view=True)
-            # A new bearing can bring the drop back into the higher-resolution crop.
-            full_view = _valid_drop(hit) or _edge_drop(hit)
-        # A clipped detection can recover the bearing. Approach still requires
-        # a centered observation after the turn.
+        # One full-view inference covers both the centre and clipped bearings.
+        # Never retry the same frame with the almost identical centre crop.
+        detector_reads += 1
+        hit = await asyncio.to_thread(_candidate, frame, full_view=True)
         edge = _edge_drop(hit)
-        if not (_valid_drop(hit) or edge) and (
-            zoom_after_reposition or getattr(locate, "wide_scan", False) or time.monotonic() >= early_tile_at
-        ):
-            if not tile_reads and target_name == "墨菲克斯" and getattr(game, "ctx", None):
-                game.ctx.log("墨菲克斯全图尚未确认炭团，分区放大并复核两帧")
-            tile_reads += 1
-            detector_reads += 2
-            hit = await asyncio.to_thread(_tile_drop, frame)
-            if hit is None and target_name == "墨菲克斯" and hasattr(frame, "pixels"):
+        zoom = zoom_after_reposition or getattr(locate, "wide_scan", False) or time.monotonic() >= early_tile_at
+        if _valid_drop(hit) or edge:
+            misses = 0
+        else:
+            misses += 1
+            # Search alternate misses, starting one frame earlier during
+            # zoom so a coal hit can save both tile inferences. Always give
+            # pending evidence a second fresh frame on the same detector.
+            check_coal = misses % 2 == (1 if zoom else 0)
+            if (previous and previous.text == "coal_stack") or (not previous and check_coal):
+                hit = await asyncio.to_thread(_coal_candidate, frame)
+        if zoom and not (_valid_drop(hit) or edge):
+            # Spend at most two extra inferences here: use either edge crops
+            # or tiles, never both. Keep a pending pair on the same detector.
+            reads = 0
+            if target_name == "墨菲克斯" and (
+                (previous and previous.text == "boss_claim_edge") or (not previous and misses % 2 == 0)
+            ):
                 hit, reads = await asyncio.to_thread(_clipped_edge_drop, frame)
                 clipped_reads += reads
-                detector_reads += reads
                 edge = _edge_drop(hit)
+            if not reads:
+                if not tile_reads and target_name == "墨菲克斯" and getattr(game, "ctx", None):
+                    game.ctx.log("墨菲克斯全图尚未确认炭团，分区放大并复核两帧")
+                tile_reads += 1
+                hit, reads = await asyncio.to_thread(_tile_drop, frame)
+            detector_reads += reads
         if not (_valid_drop(hit) or edge):
             previous = None
             locate.pending = False
@@ -444,7 +461,7 @@ async def approach_weekly_reward(game, *, target_name=None, timeout=90, search_t
         if not edge and anchor is not None and tracked_frames < 8:
             stable = stable or (abs(anchor.x-hit.x) < .04 and abs(anchor.y-hit.y) < .04)
         previous = hit
-        locate.pending = (edge or hit.text == "coal_stack" or hit.score < .5) and not stable
+        locate.pending = (edge or hit.text == "coal_stack" or hit.score < .55) and not stable
         if locate.pending:
             return None
         if edge:
@@ -453,7 +470,7 @@ async def approach_weekly_reward(game, *, target_name=None, timeout=90, search_t
                 clipped_matches += 1
         elif hasattr(frame, "pixels"):
             if gray is None:
-                gray = cv2.resize(cv2.cvtColor(frame.pixels, cv2.COLOR_BGR2GRAY), (960, 540))
+                gray = _gray_960(frame)
             patch, anchor, tracked_frames = _drop_patch(gray, hit), hit, 0
         return hit
 
@@ -469,7 +486,7 @@ async def approach_weekly_reward(game, *, target_name=None, timeout=90, search_t
             sweep_when_lost=True,
             short_sweep=True,
             align_offcenter=True,
-            fine_turn_fraction=.016,
+            fine_turn_fraction=.032,
             shoulder_offset=.16,
             reward_sweep=True,
             tracked_bearing_turn=True,

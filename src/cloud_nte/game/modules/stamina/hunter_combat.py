@@ -98,6 +98,8 @@ async def scan_arena_drop(game, still_missing=None, *, relaxed=False):
         marker = (await verified_relaxed_drop(game, frame) if relaxed
                   else await asyncio.to_thread(reward_waypoint, frame))
         if marker:
+            if relaxed:
+                game.hunter_drop_hint = time.monotonic()
             return True
         mini = minimap(pixels)
         if sweep is None:
@@ -110,6 +112,26 @@ async def scan_arena_drop(game, still_missing=None, *, relaxed=False):
         if still_missing and sweep.attempts == 1 and still_missing():
             game.ctx.log("已请求第一步收容搜索转镜，等待新画面")
     return False
+
+
+REVIVE_REGION = (.20, .18, .60, .60)
+
+
+def _revive_cancel(hits):
+    if not any(hit.score >= .90 and normalized_text(hit.text) == "使用复活道具"
+               and .25 < hit.x < .75 and .18 < hit.y < .30 for hit in hits):
+        return None
+    buttons = [hit for hit in hits if hit.score >= .90 and normalized_text(hit.text) == "取消"
+               and .20 < hit.x < .50 and .58 < hit.y < .78]
+    return buttons[0] if len(buttons) == 1 else None
+
+
+async def _cancel_revive(game, *, fresh=False):
+    cancel = _revive_cancel(await game.texts(REVIVE_REGION, fresh=fresh))
+    if not cancel:
+        return False
+    await game.tap(cancel.x, cancel.y, settle=.6)
+    return True
 
 
 def end_signal(hits):
@@ -348,6 +370,8 @@ class HunterObserver(CombatObserver):
         self.end_image_checks += 1
         self.end_image_ms.append((time.perf_counter() - image_start) * 1000)
         if marker and living_hud:
+            if relaxed and in_arena:
+                self.game.hunter_drop_hint = time.monotonic()
             # An unobscured, living party HUD plus a separate drop glyph does
             # not need text recognition. Missing/stale HUD keeps defeat and
             # overlay OCR checks. The caller still checks fresh Boss frames and
@@ -360,7 +384,7 @@ class HunterObserver(CombatObserver):
                 0.2 * frame.width,
                 0.1 * frame.height,
                 0.71 * frame.width,
-                0.65 * frame.height,
+                0.68 * frame.height,
             )
         )
         self.ocr_calls += 1
@@ -382,6 +406,10 @@ class HunterObserver(CombatObserver):
         # With no reliable living HUD, a background glyph must not override an
         # unknown selection/defeat overlay. Keep waiting for explicit text or a
         # fresh unobscured frame rather than declaring success underneath it.
+        if not self.weekly and _revive_cancel(hits):
+            # OCR ran asynchronously. Stop combat first; only a new capture
+            # after inputs have been released can authorize a cancel click.
+            raise TaskError("combat_party_down", "已识别使用复活道具弹窗，停止追猎排轴")
         return frame.captured_at, end_signal(hits)
 
     async def _status(self):
@@ -465,14 +493,20 @@ async def fight_hunter(game, target_name, config, *, observer=None):
     from cloud_nte.game.combat.continuous_combat import fight
 
     observer = observer or HunterObserver(game, target_name)
-    return await fight(
-        game,
-        config,
-        evidence_prefix="hunter_combat",
-        progress_reader=observer.read_encounter,
-        advance=False,
-        observer=observer,
-    )
+    try:
+        return await fight(
+            game,
+            config,
+            evidence_prefix="hunter_combat",
+            progress_reader=observer.read_encounter,
+            advance=False,
+            observer=observer,
+        )
+    except TaskError as error:
+        if error.code == "combat_party_down":
+            await game.browser.input.release()
+            await _cancel_revive(game, fresh=True)
+        raise
 
 
 def rider_portal_hint(frame):
@@ -787,6 +821,11 @@ async def leave_hunter_arena(game):
             await asyncio.sleep(.45)
             continue
         frame = game.current
+        # The modal can hide both the exit arrow and the HP bar. Check the
+        # same fresh capture before treating it as a world or sending Escape.
+        if not dialog.clicks and await _cancel_revive(game):
+            escaped, clicked_at = False, None
+            continue
         if not hunter_arena_visible(frame):
             if await game.map_ready():
                 return

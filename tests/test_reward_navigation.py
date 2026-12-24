@@ -304,7 +304,9 @@ async def test_weekly_tile_candidate_requires_consistent_position_and_one_strong
     weak = TextHit("boss_claim_tile", .175, .63, .49, .04, .05)
     monkeypatch.setattr(weekly_reward, "locate_reward", lambda frame: None)
     monkeypatch.setattr(weekly_reward, "_candidate", lambda frame, **kwargs: None)
-    tiles = Mock(side_effect=lambda frame: frame.hit)
+    tiles = Mock(side_effect=lambda frame: (frame.hit, 2))
+    monkeypatch.setattr(weekly_reward, "_coal_candidate", lambda frame: None)
+    monkeypatch.setattr(weekly_reward, "_clipped_edge_drop", lambda frame: (None, 0))
     monkeypatch.setattr(weekly_reward, "_tile_drop", tiles)
     clock = Mock(return_value=1.)
     monkeypatch.setattr(weekly_reward, "time", SimpleNamespace(monotonic=clock))
@@ -347,6 +349,56 @@ async def test_hunter_turns_before_walking_and_stops_at_prompt(monkeypatch):
     assert controls.move_relative.await_count == 2
     controls.key_down.assert_awaited_once_with("w")
     controls.key_up.assert_awaited_once_with("w")
+
+
+@pytest.mark.parametrize("start,shoulder", [(.50, .64), (.38, .36), (.25, .36)])
+async def test_hunter_keeps_drop_on_shoulder_and_walks(monkeypatch, start, shoulder):
+    game, controls, locate = frame_sequence(monkeypatch, [start, shoulder, "prompt"])
+    move = AsyncMock(return_value=True)
+    monkeypatch.setattr(nav, "move_camera_trusted", move)
+    assert await nav.approach_marker(
+        game, locate, nav.instance_prompt, timeout=3, error_code="hunter_reward_unreachable",
+        align_camera=True, tracked_bearing_turn=True, align_offcenter=True, shoulder_offset=.14,
+    ) == PROMPT
+    if abs(start - shoulder) > .045:
+        move.assert_awaited_once_with(game, pytest.approx((start - shoulder) * .39), 0)
+    else:
+        move.assert_not_awaited()
+    controls.move_relative.assert_not_awaited()
+    controls.key_down.assert_awaited_once_with("w")
+
+
+async def test_hunter_alternating_small_turns_break_into_one_bounded_step(monkeypatch):
+    game, controls, locate = frame_sequence(monkeypatch, [.42, .58, .42, .58, "prompt"])
+    move = AsyncMock(return_value=True)
+    monkeypatch.setattr(nav, "move_camera_trusted", move)
+    assert await nav.approach_marker(
+        game, locate, nav.instance_prompt, timeout=3, error_code="hunter_reward_unreachable",
+        align_camera=True, tracked_bearing_turn=True,
+    ) == PROMPT
+    assert [entry.args[1] for entry in move.await_args_list] == pytest.approx([-.0312, .0312, -.0312])
+    controls.move_relative.assert_not_awaited()
+    controls.key_down.assert_awaited_once_with("w")
+    controls.key_up.assert_awaited_once_with("w")
+    assert game.treasure_navigation_performance["waypoints"][0]["lease"] <= .16
+
+
+async def test_hunter_empty_frames_only_read_prompt_every_seven_seconds(monkeypatch):
+    game, _, locate = frame_sequence(monkeypatch, [None] * 10 + ["prompt"])
+    monkeypatch.setattr(nav, "turn", AsyncMock())
+    monkeypatch.setattr(nav, "time", SimpleNamespace(monotonic=lambda: getattr(game, "current", None).index
+                                                     if hasattr(game, "current") else 0))
+    checks = []
+
+    async def prompt(game):
+        checks.append(game.current.index)
+        return PROMPT if game.current.prompt else None
+
+    assert await nav.approach_marker(
+        game, locate, prompt, timeout=20, error_code="hunter_reward_unreachable",
+        align_camera=True, reward_sweep=True,
+    ) == PROMPT
+    assert checks == [0, 7, 10]
 
 
 async def test_hunter_uses_larger_trusted_turn_for_a_detected_drop(monkeypatch):
@@ -394,12 +446,19 @@ async def test_centered_rear_pointer_still_turns_before_w(monkeypatch, tracked_b
         return frame
 
     game.frame.side_effect = recorded_frame
+    trusted = AsyncMock(return_value=True)
+    monkeypatch.setattr(nav, "move_camera_trusted", trusted)
     game.checkpoint = AsyncMock()
     monkeypatch.setattr(nav, "waypoint_distance", AsyncMock(return_value=12))
     assert await nav.approach_marker(game, locate, nav.instance_prompt, timeout=3,
                                      error_code="hunter_reward_unreachable", align_camera=True,
                                      tracked_bearing_turn=tracked_bearing_turn) == PROMPT
-    controls.move_relative.assert_awaited_once_with(-120, 0)
+    if tracked_bearing_turn:
+        trusted.assert_awaited_once()
+        assert -.15 <= trusted.await_args.args[1] <= -.025
+        controls.move_relative.assert_not_awaited()
+    else:
+        controls.move_relative.assert_awaited_once_with(-120, 0)
     controls.key_down.assert_awaited_once_with("w")
     controls.key_up.assert_awaited_once_with("w")
 
@@ -704,8 +763,53 @@ def test_weekly_distant_coal_visible_in_matchmaking_replay():
     frame = SimpleNamespace(pixels=pixels)
     assert _coal_candidate(frame) is None
     pixels[362:550, 1360:1630] = cv2.imread(str(Path(__file__).parent / "fixtures" / "weekly_coal_distant.png"))
-    observed = _coal_candidate(frame)
+    observed = _coal_candidate(SimpleNamespace(pixels=pixels))
     assert observed and abs(observed.x - .783) < .01 and abs(observed.y - .413) < .01
+
+
+async def test_weekly_strong_full_view_hit_is_immediately_usable(monkeypatch):
+    from cloud_nte.game.modules.stamina import weekly_reward
+
+    hit = TextHit("boss_claim", .55, .64, .46, .05, .09)
+    detect = Mock(return_value=hit)
+
+    async def observe(game, locate, *args, **kwargs):
+        frame = SimpleNamespace(pixels=np.zeros((540, 960, 3), np.uint8))
+        assert await locate(frame) == hit and not locate.pending and not locate.turn_only
+        detect.assert_called_once_with(frame, full_view=True)
+        assert weekly_reward._gray_960(frame) is frame._weekly_gray_960
+
+    monkeypatch.setattr(weekly_reward, "_candidate", detect)
+    monkeypatch.setattr(weekly_reward, "approach_marker", observe)
+    await weekly_reward.approach_weekly_reward(None)
+
+
+async def test_weekly_wide_scan_bounds_tiles_and_clipped_inferences(monkeypatch):
+    from cloud_nte.game.modules.stamina import weekly_reward
+
+    detect = Mock(return_value=None)
+    game = SimpleNamespace(treasure_navigation_performance={})
+
+    async def observe(game, locate, *args, **kwargs):
+        locate.wide_scan = True
+        for clipped in (False, True):
+            detect.reset_mock()
+            frame = SimpleNamespace(pixels=np.zeros((540, 960, 3), np.uint8))
+            assert await locate(frame) is None
+            assert detect.call_count == 3
+            calls = detect.call_args_list
+            assert calls[0].kwargs == {"full_view": True}
+            assert all(c.kwargs.get("clipped_edge", False) == clipped for c in calls[1:])
+
+    monkeypatch.setattr(weekly_reward, "_candidate", detect)
+    monkeypatch.setattr(weekly_reward, "_coal_candidate", lambda frame: None)
+    monkeypatch.setattr(weekly_reward, "approach_marker", observe)
+    await weekly_reward.approach_weekly_reward(game, target_name="墨菲克斯")
+    assert game.treasure_navigation_performance["weekly_detector_reads"] == 6
+    detect.reset_mock()
+    detect.return_value = TextHit("boss_claim_tile", .46, .25, .45, .04, .05)
+    assert weekly_reward._tile_drop(object()) == (detect.return_value, 1)
+    detect.assert_called_once()
 
 
 async def test_weekly_weak_drop_must_stay_in_place_before_approach(monkeypatch):
@@ -732,10 +836,10 @@ async def test_weekly_weak_drop_must_stay_in_place_before_approach(monkeypatch):
     monkeypatch.setattr(weekly_reward, "_candidate", candidate)
     monkeypatch.setattr(weekly_reward, "approach_marker", observe)
     assert await weekly_reward.approach_weekly_reward(None) == PROMPT
-    assert searched == [False, True, True, True]
+    assert searched == [True, True, True]
 
 
-async def test_weekly_local_tracking_refreshes_on_the_fourth_frame(monkeypatch):
+async def test_weekly_local_tracking_refreshes_after_five_fast_frames(monkeypatch):
     from cloud_nte.game.modules.stamina import weekly_reward
 
     frame = SimpleNamespace(pixels=np.zeros((540, 960, 3), dtype=np.uint8))
@@ -746,13 +850,13 @@ async def test_weekly_local_tracking_refreshes_on_the_fourth_frame(monkeypatch):
 
     async def observe(game, locate, read_prompt, **options):
         assert await locate(frame) == confirmed
-        for _ in range(3):
+        for _ in range(5):
             assert await locate(frame) == tracked
         assert detect.call_count == 1
         assert await locate(frame) == confirmed
         return PROMPT
 
-    monkeypatch.setattr(weekly_reward, "locate_reward", detect)
+    monkeypatch.setattr(weekly_reward, "_candidate", detect)
     monkeypatch.setattr(weekly_reward, "_track_drop", track)
     monkeypatch.setattr(weekly_reward, "approach_marker", observe)
     assert await weekly_reward.approach_weekly_reward(None) == PROMPT
@@ -1139,7 +1243,7 @@ async def test_search_timeout_extends_deadline_once_marker_found(monkeypatch):
     assert controls.key_down.await_args_list == [call("w")]
 
 
-async def test_weekly_locate_rechecks_center_crop_after_full_view_miss(monkeypatch):
+async def test_weekly_misses_use_one_inference_and_alternate_coal_checks(monkeypatch):
     from cloud_nte.game.modules.stamina import weekly_reward
 
     searched = []
@@ -1151,15 +1255,18 @@ async def test_weekly_locate_rechecks_center_crop_after_full_view_miss(monkeypat
     async def observe(game, locate, read_prompt, **options):
         assert options["search_timeout"] == 180
         assert options["align_offcenter"] is True
-        await locate(object())
-        await locate(object())
-        await locate(object())
+        assert options["fine_turn_fraction"] == .032 and options["reward_turn_dwell"] == .35
+        for _ in range(3):
+            await locate(object())
         return PROMPT
 
+    coal = Mock(return_value=None)
+    monkeypatch.setattr(weekly_reward, "_coal_candidate", coal)
     monkeypatch.setattr(weekly_reward, "_candidate", candidate)
     monkeypatch.setattr(weekly_reward, "approach_marker", observe)
     assert await weekly_reward.approach_weekly_reward(None) == PROMPT
-    assert searched == [False, True] * 3
+    assert searched == [True] * 3
+    coal.assert_called_once()
 
 
 async def test_prefer_keyboard_rotate_uses_key_middle_click_then_falls_back_to_mouse(monkeypatch):

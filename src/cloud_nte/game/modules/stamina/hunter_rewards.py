@@ -10,11 +10,12 @@ import cv2
 from cloud_nte.game.common.exit_dialog import EXIT_REGION
 from cloud_nte.game.common.visual import TextHit, normalized_text
 from cloud_nte.game.modules.stamina.reward_navigation import approach_marker, drop_pointer
+from cloud_nte.game.modules.stamina.treasure import reward_gray
 from cloud_nte.runtime.browser import TaskError
 
 INTERACTION = (0.58, 0.38, 0.28, 0.3)
 HUNTER_RELAX_SECONDS = 8
-HUNTER_REWARD_TURN_DWELL = .65
+HUNTER_REWARD_TURN_DWELL = .35
 
 
 @lru_cache(maxsize=1)
@@ -52,14 +53,51 @@ def marker_variants(width):
     return variants
 
 
-def reward_waypoint(frame, *, threshold=.90, region=(.09, .15, .89, .82)):
-    """Match this project's captured drop glyph, excluding portraits and menus."""
+DROP_REGION = (.09, .15, .89, .82)
+DROP_BANDS = ((.28, .72), (.09, .32), (.68, .89))
+
+
+@lru_cache(maxsize=8)
+def _coarse_faces(width):
+    # Keep the distinct faces plus representative sizes of the whole and
+    # cropped diamonds. Their neighbouring scales are tested at native size.
+    variants = marker_variants(width)
+    scale = 960 / width
+    return [cv2.resize(variants[i], None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+            for i in (1, 0, 4, 5, 7, 8, 17, 20, 21)]
+
+
+def _drop_peaks(frame, region, bands, threshold):
+    coarse = frame.width >= 1280
+    small = reward_gray(frame, coarse=coarse)
+    height, width = small.shape
+    left, top, right, bottom = region
+    x, y = round(left * width), round(top * height)
+    area = small[y:round(bottom * height), x:round(right * width)]
+    variants = _coarse_faces(frame.width) if coarse else marker_variants(frame.width)
+    for template in variants:
+        h, w = template.shape
+        scores = cv2.matchTemplate(area, template, cv2.TM_CCOEFF_NORMED)
+        # Score once, then take independent maxima so a side prop cannot
+        # suppress the distant drop in the middle of the screen.
+        for i, (lo, hi) in enumerate(bands):
+            start = round(lo * width) - x
+            stop = round(hi * width) - x - w + 1
+            _, score, _, (dx, dy) = cv2.minMaxLoc(scores[:, start:stop])
+            if score >= threshold:
+                yield i, (score, (x + start + dx + w / 2) / width, (y + dy + h / 2) / height)
+
+
+def _native_drop(frame, region, threshold, peak=None):
     left, top = round(frame.width * region[0]), round(frame.height * region[1])
-    area = frame.pixels[top : round(frame.height * region[3]), left : round(frame.width * region[2])]
-    area = cv2.cvtColor(area, cv2.COLOR_BGR2GRAY)
-    # Cloud video resampling shifts glyph edges even at a 1080p viewport.
-    # Apply the same light prefilter at every size, keeping the match threshold.
-    area = cv2.GaussianBlur(area, (3, 3), 0.5)
+    right, bottom = round(frame.width * region[2]), round(frame.height * region[3])
+    if peak:
+        _, x, y = peak
+        cx, cy = round(x * frame.width), round(y * frame.height)
+        radius = round(40 * frame.width / 1920)
+        left, top = max(left, cx - radius), max(top, cy - radius)
+        right, bottom = min(right, cx + radius), min(bottom, cy + radius)
+    area = reward_gray(frame)[top:bottom, left:right]
     best = None
     # Try the common video sizes first. A threshold-confirmed glyph is enough;
     # scanning every remaining scale for a slightly better score adds no state.
@@ -83,6 +121,18 @@ def reward_waypoint(frame, *, threshold=.90, region=(.09, .15, .89, .82)):
             if threshold >= .85 or score >= .90:
                 return best
     return best
+
+
+def reward_waypoint(frame, *, threshold=.90, region=DROP_REGION):
+    left, top, right, bottom = region
+    if frame.width < 1280 or (right - left) * (bottom - top) <= .25:
+        return _native_drop(frame, region, threshold)
+    # Subpixel resampling can cost the smallest 15px face over .20 in
+    # correlation. Coarse scores propose positions only, never a clear.
+    for _, peak in _drop_peaks(frame, region, [(left, right)], max(.58, threshold - .24)):
+        if hit := _native_drop(frame, region, threshold, peak):
+            return hit
+    return None
 
 
 def reward_interaction(hits):
@@ -147,8 +197,14 @@ def _relaxed_drop_candidates(frame):
     # A bright prop near the edge can score higher than the actual distant
     # waypoint. Give each part of the frame its own candidate for verification.
     candidates = []
-    for region in ((.28, .15, .72, .82), (.09, .15, .32, .82), (.68, .15, .89, .82)):
-        hit = reward_waypoint(frame, threshold=.70, region=region)
+    peaks = [None] * len(DROP_BANDS)
+    for i, peak in _drop_peaks(frame, DROP_REGION, DROP_BANDS, .58):
+        if peaks[i] is None or peak[0] > peaks[i][0]:
+            peaks[i] = peak
+    for peak, (left, right) in zip(peaks, DROP_BANDS):
+        if not peak:
+            continue
+        hit = _native_drop(frame, (left, .15, right, .82), .70, peak)
         if hit and not any(_same_drop(hit, previous) for previous in candidates):
             candidates.append(hit)
     return candidates
@@ -185,7 +241,12 @@ async def approach_reward(game, *, timeout=None):
         misses = 0
         previous = None
         anchor = None
-        relax_at = time.monotonic() + HUNTER_RELAX_SECONDS
+        # The observer may already have spent the strict search window in
+        # this encounter. Carry time only, never a coordinate or authorization.
+        now = time.monotonic()
+        hint = getattr(game, "hunter_drop_hint", None)
+        game.hunter_drop_hint = None
+        relax_at = now if hint is not None and 0 <= now - hint <= 10 else now + 3.5
         verified = None
         weak_candidates = []
         weak_frame = None
@@ -262,6 +323,7 @@ async def approach_reward(game, *, timeout=None):
             return await approach_marker(game, locate, read_reward_prompt, timeout=timeout,
                                          error_code="hunter_reward_unreachable", confirm_twice=True, align_camera=True,
                                          reward_sweep=True, tracked_bearing_turn=True,
+                                         align_offcenter=True, shoulder_offset=.14, fine_turn_fraction=.032,
                                          reward_turn_dwell=HUNTER_REWARD_TURN_DWELL, retry_reward_sweep=True)
         finally:
             report = getattr(game, "treasure_navigation_performance", None)

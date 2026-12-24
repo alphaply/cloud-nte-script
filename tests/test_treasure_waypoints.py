@@ -253,6 +253,31 @@ async def test_tracking_never_reuses_an_old_frame_or_moves_toward_absent_shape(m
     assert tracker.tracked_frames == 0
 
 
+def test_strong_native_match_stops_pyramid_before_remaining_templates(monkeypatch):
+    frame = replay("near")
+    native = waypoints(frame, (.21, .15, .12, .10))[0]
+    match = Mock(wraps=cv2.matchTemplate)
+    monkeypatch.setattr(cv2, "matchTemplate", match)
+    hit, = waypoints(frame, REGION)
+    assert hit.score >= .92 and hit.score == pytest.approx(native.score, abs=1e-5)
+    assert (hit.x, hit.y) == (native.x, native.y)
+    widths = [entry.args[0].shape[1] for entry in match.call_args_list]
+    assert len(widths) < 28
+    assert any(700 < w < 960 for w in widths) and any(w <= 76 for w in widths)
+    assert max(widths) < 960
+
+
+def test_core_search_reuses_gray_and_agrees_with_local_native_match():
+    frame = replay("resumed")
+    assert not waypoints(frame, REGION)
+    small = frame._treasure_gray_960
+    global_hit = core_waypoints(frame, REGION)[0]
+    assert frame._treasure_gray_960 is small and small.shape == (540, 960)
+    native = core_waypoints(frame, (.30, .40, .16, .2))[0]
+    assert (global_hit.x, global_hit.y) == (native.x, native.y)
+    assert global_hit.score == pytest.approx(native.score, abs=1e-5)
+
+
 def test_whole_shape_scores_are_reused_within_a_frame(monkeypatch):
     frame = replay("resumed")
     match = Mock(wraps=cv2.matchTemplate)

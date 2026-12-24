@@ -54,6 +54,34 @@ def test_actual_twelve_meter_drop_over_character_hair(width):
     assert marker and abs(marker.x - 0.5) < 0.01 and abs(marker.y - 0.381) < 0.01
 
 
+def test_relaxed_search_scores_three_bands_once_and_verifies_native_positions(monkeypatch):
+    frame = replay()
+    frame.pixels[250:500, 720:1100] = cv2.imread("tests/fixtures/hunter_drop_center.png")
+    frame.pixels[448:510, 416:483] = cv2.imread("tests/fixtures/hunter_drop_49m.png")
+    match = Mock(wraps=cv2.matchTemplate)
+    blur = Mock(wraps=cv2.GaussianBlur)
+    hunter_rewards.marker_variants(1920)
+    monkeypatch.setattr(cv2, "matchTemplate", match)
+    monkeypatch.setattr(cv2, "GaussianBlur", blur)
+    candidates = hunter_rewards._relaxed_drop_candidates(frame)
+    assert [h.x * 1920 for h in candidates] == pytest.approx([960, 449, 1602], abs=5)
+    sizes = [entry.args[0].shape[1] for entry in match.call_args_list]
+    assert sizes.count(768) == len(hunter_rewards._coarse_faces(1920))
+    assert all(size == 768 or size <= 80 for size in sizes)
+    for hit, (left, right) in zip(candidates, hunter_rewards.DROP_BANDS):
+        native = hunter_rewards._native_drop(frame, (left, .15, right, .82), .70)
+        assert hit.score == pytest.approx(native.score, abs=1e-5)
+        assert (hit.x, hit.y) == (native.x, native.y)
+    blur.assert_called_once()
+
+
+def test_coarse_hit_never_bypasses_strict_native_score(monkeypatch):
+    frame = replay("hunter_no_drop_region")
+    monkeypatch.setattr(hunter_rewards, "_drop_peaks", lambda *args: [(0, (.99, .5, .4))])
+    assert reward_waypoint(frame) is None
+    assert not hunter_rewards._relaxed_drop_candidates(frame)
+
+
 def test_distant_rider_drop_on_original_failure_frame():
     pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
     pixels[448:510, 416:483] = cv2.imread("tests/fixtures/hunter_drop_49m.png")
@@ -94,6 +122,7 @@ async def test_post_clear_weak_marker_needs_time_fresh_frames_and_evidence(monke
     weak = TextHit("boss_treasure", .796, .34, .60, .01, .02)
     monkeypatch.setattr(hunter_rewards, "reward_waypoint",
                         lambda frame, *, threshold, **kw: weak if threshold <= weak.score else None)
+    monkeypatch.setattr(hunter_rewards, "_relaxed_drop_candidates", lambda frame: [weak])
     monkeypatch.setattr(hunter_rewards, "drop_face_visible", lambda frame, hit: face)
     read_distance = AsyncMock(return_value=distance)
     monkeypatch.setattr("cloud_nte.game.modules.stamina.treasure.waypoint_distance", read_distance)
@@ -101,11 +130,13 @@ async def test_post_clear_weak_marker_needs_time_fresh_frames_and_evidence(monke
                            treasure_navigation_performance={})
 
     async def approach(game, locate, *args, **kwargs):
-        assert kwargs["retry_reward_sweep"] and kwargs["reward_turn_dwell"] == .65
+        assert kwargs["retry_reward_sweep"] and kwargs["reward_turn_dwell"] == .35
+        assert kwargs["align_offcenter"] and kwargs["shoulder_offset"] == .14
+        assert kwargs["fine_turn_fraction"] == .032
         frame = SimpleNamespace(captured_at=1)
-        tick[0] = 7
+        tick[0] = 3
         assert await locate(frame) is None and not locate.pending
-        tick[0] = 9
+        tick[0] = 4
         assert await locate(frame) is None and locate.pending
         assert await locate(frame) is None and locate.pending
         read_distance.assert_not_awaited()
@@ -132,6 +163,7 @@ async def test_unverified_high_edge_match_checks_other_bearings_before_turning(m
         return None
 
     monkeypatch.setattr(hunter_rewards, "reward_waypoint", find_waypoint)
+    monkeypatch.setattr(hunter_rewards, "_relaxed_drop_candidates", lambda frame: [distant, decoy])
     monkeypatch.setattr(hunter_rewards, "drop_face_visible", lambda frame, hit: False)
     read_distance = AsyncMock(return_value=27)
     monkeypatch.setattr("cloud_nte.game.modules.stamina.treasure.waypoint_distance", read_distance)
@@ -366,6 +398,35 @@ async def test_defeat_ocr_overrides_background_drop_when_hud_is_hidden():
     assert observer.end_ocr_skipped == 0
 
 
+async def test_revive_overlay_stops_combat_and_only_fresh_cancel_is_clicked(monkeypatch):
+    from cloud_nte.game.combat import continuous_combat
+    from cloud_nte.game.modules.stamina import hunter_combat
+
+    game = SimpleNamespace(
+        frame=AsyncMock(return_value=replay()), ctx=SimpleNamespace(artifact_dir=None),
+        vision=SimpleNamespace(text=Mock(return_value={
+            "texts": ["使用复活道具", "取消"], "scores": [.99, .99],
+            "boxes": [[[500, 130], [640, 150]], [[280, 620], [320, 640]]],
+        })),
+        browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())), tap=AsyncMock(),
+        texts=AsyncMock(return_value=[TextHit("使用复活道具", .99, .5, .23, .1, .03),
+                                      TextHit("取消", .99, .39, .7, .1, .03),
+                                      TextHit("使用", .99, .61, .7, .1, .03)]),
+    )
+    observer = hunter_combat.HunterObserver(game, "囿巢鸟")
+
+    async def fight(*args, **kwargs):
+        await observer.read_end()
+
+    monkeypatch.setattr(continuous_combat, "fight", fight)
+    with pytest.raises(TaskError) as error:
+        await hunter_combat.fight_hunter(game, "囿巢鸟", None, observer=observer)
+    assert error.value.code == "combat_party_down"
+    game.browser.input.release.assert_awaited_once()
+    game.texts.assert_awaited_once_with(hunter_combat.REVIVE_REGION, fresh=True)
+    game.tap.assert_awaited_once_with(.39, .7, settle=.6)
+
+
 async def test_image_worker_uses_hud_captured_before_its_async_processing(monkeypatch):
     from cloud_nte.game.modules.stamina import hunter_combat
 
@@ -407,6 +468,21 @@ async def test_distant_drop_can_confirm_combat_after_the_relaxation_delay(monkey
     observer.hud.observed_at = 8.8
     assert (await observer.read_end())[1] == "boss_reward_waypoint"
     recover.assert_awaited_once_with(game, frame)
+    assert game.hunter_drop_hint is not None
+    game.browser = SimpleNamespace(input=SimpleNamespace(key_down=AsyncMock(), key_up=AsyncMock()))
+    strict = Mock(side_effect=AssertionError("observer already finished strict search"))
+    monkeypatch.setattr(hunter_rewards, "reward_waypoint", strict)
+    monkeypatch.setattr(hunter_rewards, "_relaxed_drop_candidates", lambda frame: [distant])
+    monkeypatch.setattr(hunter_rewards, "drop_face_visible", lambda frame, hit: True)
+
+    async def approach(game, locate, *args, **kwargs):
+        assert await locate(frame) is None and locate.pending
+        assert await locate(SimpleNamespace(captured_at=10)) == distant
+        assert locate.verified_bearing
+
+    monkeypatch.setattr(hunter_rewards, "approach_marker", approach)
+    await approach_reward(game)
+    assert game.hunter_drop_hint is None
 
 
 async def test_live_input_retains_local_roi_across_single_miss(monkeypatch):

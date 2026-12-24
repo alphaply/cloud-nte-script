@@ -248,7 +248,7 @@ async def move_camera_trusted(game, horizontal: float, vertical: float) -> bool:
 
 async def _align_camera_trusted(game, offset: float, *, max_fraction=None, gain=.22) -> bool:
     direction = 1 if offset > 0 else -1
-    fraction = float(np.clip(abs(offset) * gain, .045, .15 if gain > .22 else .11))
+    fraction = float(np.clip(abs(offset) * gain, .025 if gain > .22 else .045, .15 if gain > .22 else .11))
     if max_fraction is not None:
         fraction = min(fraction, max_fraction)
     return await move_camera_trusted(game, direction * fraction, 0)
@@ -342,6 +342,8 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
     keyboard_rotate_attempts = 0
     shoulder = None
     last_offset = None
+    last_alignment = reversals = 0
+    prompt_interval = 7.0 if reward_sweep else 3.5 if (short_sweep or sweep_when_lost) else 1.5
     sweep_limit = 36 if short_sweep or tracker is not None else 18
     check_after_turn = False
     turn_dwells = 0
@@ -417,15 +419,16 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                 if (
                     has_bubble
                     or lost_label is not None
-                    or (not moving and arrived >= prompt_due and (not (short_sweep and reward_sweep) or searches or misses))
-                    or (misses == 1 and not short_sweep and not sweep_when_lost)
+                    or near_step_pending
+                    or (not moving and arrived >= prompt_due
+                        and (near or not (short_sweep and reward_sweep) or searches or misses))
                 ):
                     if has_bubble:
                         for hold in holds.values():
                             await hold.stop()
                         decisions.append("prompt_stop")
                     hit = await read()
-                    prompt_due = time.monotonic() + (7 if short_sweep and reward_sweep else 3.5 if (short_sweep or sweep_when_lost) else 1.5)
+                    prompt_due = time.monotonic() + prompt_interval
                     if hit and (lost_label is None or hit.text == lost_label):
                         for hold in holds.values():
                             await hold.stop()
@@ -468,7 +471,7 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                 if check_after_turn:
                     check_after_turn = False
                     if marker is None:
-                        dwell = reward_turn_dwell + (.30 if wide_reward_sweep else 0)
+                        dwell = reward_turn_dwell + (.20 if wide_reward_sweep else 0)
                         if not turn_dwells:
                             game.ctx.log(f"转镜后暂未确认炭团，同一朝向至少留 {dwell:.2f} 秒复看")
                         turn_dwells += 1
@@ -726,24 +729,42 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                                   and getattr(locate, "verified_bearing", False) is True)
                 if verified_front:
                     align_tolerance = .115
-                if align_camera and (pointer is not None or abs(offset) > align_tolerance):
+                short_step = False
+                if align_camera and (pointer is not None or abs(camera_error) > align_tolerance):
                     for hold in holds.values():
                         await hold.stop()
-                    if abs(offset) > align_tolerance:
+                    if pointer is None:
+                        search_direction = 1 if camera_error > 0 else -1
+                    elif abs(offset) > align_tolerance:
                         search_direction = 1 if offset > 0 else -1
-                    elif pointer is not None and abs(pointer) > 4:
+                    elif abs(pointer) > 4:
                         search_direction = 1 if pointer > 0 else -1
-                    if (tracked_bearing_turn and abs(offset) > .13
-                            and await _align_camera_trusted(game, offset, max_fraction=.15, gain=.39)):
-                        decisions.append(f"align_drop_trusted:{offset:+.3f}")
-                    else:
-                        dx = search_direction * (120 if pointer is not None else
-                                                 int(np.clip(abs(offset) * 450, 16, 120)))
-                        await turn(game, dx)
-                        decisions.append(f"align_drop:{dx}")
                     approach_keys = ()
                     active_side = None
-                    continue
+                    if tracked_bearing_turn:
+                        # Never walk on a rear pointer. If it flips across the
+                        # centre, finish turning in one direction until it clears.
+                        if reversals < 3 or pointer is None:
+                            reversals = reversals + 1 if last_alignment == -search_direction else 0
+                        if reversals >= 3 and pointer is not None:
+                            search_direction = last_alignment
+                        last_alignment = search_direction
+                        short_step = reversals >= 3 and pointer is None
+                        if short_step:
+                            decisions.append("break_alignment_oscillation")
+                        else:
+                            bearing = camera_error if pointer is None else search_direction * max(.16, abs(offset))
+                            if not await _align_camera_trusted(game, bearing, max_fraction=.15, gain=.39):
+                                decisions.append("trusted_camera_unavailable")
+                                break
+                            decisions.append(f"align_drop_trusted:{bearing:+.3f}")
+                            continue
+                    else:
+                        dx = search_direction * (120 if pointer is not None else
+                                                 int(np.clip(abs(camera_error) * 450, 16, 120)))
+                        await turn(game, dx)
+                        decisions.append(f"align_drop:{dx}")
+                        continue
                 if not short_sweep and abs(offset) >= 0.08:
                     search_direction = 1 if offset > 0 else -1
                 if distance_task and distance_task.done():
@@ -769,12 +790,14 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                     for hold in holds.values():
                         await hold.stop()
                     near = True
+                    prompt_due = 0.0
                     active_side = None
                     decisions.append("near_stop_for_fresh_frame")
                     await asyncio.sleep(min(.08, max(0, deadline - time.monotonic())))
                     continue
                 if (
                     align_offcenter
+                    and not align_camera
                     and not near
                     and abs(camera_error) > (.045 if shoulder_offset else .14)
                     and offcenter_aligns < 2
@@ -817,7 +840,9 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                 keys = [near_direction(marker, side, last_step)] if near else ["w"]
                 if not near and side and (not align_offcenter or abs(offset) > 0.08):
                     keys.append(side)
-                if align_camera and (not verified_front or near):
+                if short_step:
+                    keys = [side] if side and abs(offset) > .30 else ["w"]
+                elif align_camera and (not verified_front or near):
                     keys = ["w"]
                 if near and keys == ["s"] and last_step == "s" and marker.y >= .78 and side:
                     # A pinned rear marker can keep nearly the same screen x
@@ -863,6 +888,9 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                     lease = min(lease, .16 if metres is not None and metres <= 4 else near_lease)
                 elif decided - capture_started >= .85:
                     lease = min(lease, max(.45, default_lease * .85))
+                last_alignment = reversals = 0
+                if short_step:
+                    lease = min(lease, .16)
                 starts_moving = any(not holds[key].held for key in keys)
                 for key, hold in holds.items():
                     if key not in keys:
@@ -888,12 +916,12 @@ async def approach_marker(game, locate, read_prompt, *, timeout, error_code, tra
                     "frame": round(arrived-started, 3), "detected": round(detected-started, 3),
                     "input": round(sent-started, 3),
                 })
-                if near:
+                if near or short_step:
                     await asyncio.sleep(min(lease, max(0, deadline - time.monotonic())))
                     for key in keys:
                         await holds[key].stop()
                     last_step = keys[0]
-                    near_step_pending = True
+                    near_step_pending = near
                     await asyncio.sleep(min(.08, max(0, deadline - time.monotonic())))
             if travelled:
                 for hold in holds.values():
