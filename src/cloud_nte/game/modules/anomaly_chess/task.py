@@ -498,11 +498,13 @@ async def run_prep_shop_phase(
         executed.append(type(action).__name__)
         await execute_prep_action(controls, board, action, cal=cal)
         if isinstance(action, StartBattleAction):
+            start_gold = starting_gold if starting_gold is not None else "未知"
+            end_gold = obs.gold if obs.gold is not None else "未知"
             _emit_phase(
                 game,
                 "battle_start",
                 f"第 {obs.round_no} 回合开始战斗，购买 {bought} 次，刷新 {refreshes} 次，"
-                f"金币 {starting_gold} → {obs.gold}，背包占用 {obs.backpack.occupied_count() if obs.backpack else '?'} 格（{stop_reason}）",
+                f"金币 {start_gold} → {end_gold}，背包占用 {obs.backpack.occupied_count() if obs.backpack else '?'} 格（{stop_reason}）",
                 gold_start=starting_gold,
                 gold_end=obs.gold,
                 refresh_cost=obs.refresh_cost,
@@ -616,7 +618,9 @@ async def wait_battle_end(
     _emit_phase(game, "in_battle", "自动战斗进行中，静默等待结算")
     while time.monotonic() < deadline:
         obs = await observe_board(game, fresh=True, cal=cal)
-        if obs.state not in (GameState.IN_BATTLE, GameState.UNKNOWN):
+        # A fading combat HUD can transiently match the world map. Never
+        # send F4 from that frame or lose the board before settlement.
+        if obs.state not in (GameState.IN_BATTLE, GameState.UNKNOWN, GameState.OVERWORLD):
             return obs
         await asyncio.sleep(poll_interval)
     raise TaskError(

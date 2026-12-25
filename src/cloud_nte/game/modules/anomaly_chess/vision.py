@@ -7,6 +7,7 @@ only need to update one block and trigger ``reload_anomaly_chess``.
 
 from __future__ import annotations
 
+import asyncio
 import re
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -54,6 +55,9 @@ class CalibrationConfig:
     expand_grid_title_region: Region = (0.28, 0.06, 0.44, 0.12)
     expand_grid_confirm_region: Region = (0.38, 0.82, 0.24, 0.12)
 
+    # Single digits are sometimes skipped by the full-column text detector.
+    gold_digits_region: Region = (238 / 1920, 144 / 1080, 93 / 1920, 35 / 1080)
+    refresh_digits_region: Region = (270 / 1920, 901 / 1080, 36 / 1920, 37 / 1080)
     hud_gold_region: Region = (0.131, 0.127, 0.045, 0.045)
     hud_round_region: Region = (0.428, 0.034, 0.08, 0.054)
     hud_wins_region: Region = (0.511, 0.034, 0.06, 0.054)
@@ -644,6 +648,28 @@ def detect_grid_cells(
     return GridObservation(rows=rows, cols=cols, cells=grid)
 
 
+def read_hud_digits(vision, pixels, region: Region) -> int | None:
+    """Locate bright digits within their own field and bypass line detection."""
+    import cv2
+    import numpy as np
+
+    height, width = pixels.shape[:2]
+    x, y, w, h = pixel_roi(region, width, height)
+    roi = pixels[y : y + h, x : x + w]
+    if not roi.size:
+        return None
+    left, top, dw, dh = cv2.boundingRect((roi.min(axis=2) > 180).astype(np.uint8))
+    if dh < h * 0.32 or dh > h * 0.85:
+        return None
+    px, py = max(1, round(width / 480)), max(1, round(height / 540))
+    crop = roi[max(0, top - py) : top + dh + 2 * py, max(0, left - px) : left + dw + px]
+    value, score = vision.text_line(crop)
+    value = normalized_text(value or "")
+    if score >= 0.8 and re.fullmatch(r"\d{1,3}", value):
+        return int(value)
+    return None
+
+
 async def observe_board(
     game: Any,
     *,
@@ -674,6 +700,14 @@ async def observe_board(
         if state == GameState.PREP_SHOP
         else (None, None, None, None)
     )
+    vision = getattr(game, "vision", None)
+    if state == GameState.PREP_SHOP and pixels is not None and hasattr(vision, "text_line"):
+        if gold is None:
+            gold = await asyncio.to_thread(read_hud_digits, vision, pixels, cal.gold_digits_region)
+        if refresh_cost is None:
+            refresh_cost = await asyncio.to_thread(
+                read_hud_digits, vision, pixels, cal.refresh_digits_region
+            )
     shop_slots = parse_shop_slots(hits, pixels, cal=cal) if state == GameState.PREP_SHOP else []
     backpack = (
         detect_grid_cells(pixels, cal.backpack_grid_region, rows=5, cols=7, cal=cal)

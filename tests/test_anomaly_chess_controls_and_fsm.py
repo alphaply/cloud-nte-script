@@ -979,3 +979,34 @@ def test_phase_emits_one_visible_message_with_log_only_fallback(phase):
     del ctx.emit
     _emit_phase(game, phase, message)
     ctx.log.assert_called_once_with(f"[异象竞逐] {message}")
+
+
+def test_hud_digits_recover_single_digit_and_reject_incomplete_readings():
+    from cloud_nte.game.modules.anomaly_chess.vision import read_hud_digits
+
+    pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    vision = SimpleNamespace(text_line=Mock(return_value=("7", 0.99)))
+    region = CALIBRATION.gold_digits_region
+    assert read_hud_digits(vision, pixels, region) is None
+    vision.text_line.assert_not_called()
+    pixels[153:170, 311:320] = 240
+    assert read_hud_digits(vision, pixels, region) == 7
+    vision.text_line.return_value = ("7", 0.4)
+    assert read_hud_digits(vision, pixels, region) is None
+    vision.text_line.return_value = ("x7", 0.99)
+    assert read_hud_digits(vision, pixels, region) is None
+
+
+@pytest.mark.asyncio
+async def test_battle_fade_cannot_reopen_activities_before_settlement(monkeypatch):
+    from cloud_nte.game.modules.anomaly_chess import task
+    from cloud_nte.game.modules.anomaly_chess.vision import BoardObservation
+
+    sequence = AsyncMock(side_effect=[
+        BoardObservation(state=GameState.OVERWORLD),
+        BoardObservation(state=GameState.ROUND_RESULT),
+    ])
+    monkeypatch.setattr(task, "observe_board", sequence)
+    obs = await task.wait_battle_end(SimpleNamespace(), AnomalyChessConfig(), poll_interval=0)
+    assert obs.state == GameState.ROUND_RESULT
+    assert sequence.await_count == 2
