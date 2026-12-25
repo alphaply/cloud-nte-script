@@ -44,12 +44,13 @@ def test_coordinate_calculators_stay_normalized_and_ordered():
     s1 = shop_slot_center(1)
     s2 = shop_slot_center(2)
     s3 = shop_slot_center(3)
-    assert s0[0] < s1[0] and s0[1] < s2[1] and s2[0] < s3[0]
+    assert s0[0] == s1[0] == s2[0] == s3[0]
+    assert s0[1] < s1[1] < s2[1] < s3[1]
 
     b00 = backpack_cell_center(0, 0)
-    b47 = backpack_cell_center(4, 7)
-    assert 0 < b00[0] < b47[0] < 1
-    assert 0 < b00[1] < b47[1] < 1
+    b46 = backpack_cell_center(4, 6)
+    assert 0 < b00[0] < b46[0] < 1
+    assert 0 < b00[1] < b46[1] < 1
 
     # 2x1 item center at (1, 1) must be midpoint of cells (1, 1) and (1, 2).
     c11 = backpack_cell_center(1, 1)
@@ -59,10 +60,15 @@ def test_coordinate_calculators_stay_normalized_and_ordered():
     assert abs(mid[1] - c11[1]) < 1e-4
 
     w00 = warehouse_cell_center(0, 0)
-    w27 = warehouse_cell_center(2, 7)
-    assert b47[1] < w00[1] < w27[1] < 1
+    w26 = warehouse_cell_center(2, 6)
+    assert b46[1] < w00[1] < w26[1] < 1
 
-    for pt in (sell_zone_point(), refresh_button_point(), start_battle_button_point(), rotate_button_point()):
+    for pt in (
+        sell_zone_point(),
+        refresh_button_point(),
+        start_battle_button_point(),
+        rotate_button_point(),
+    ):
         assert 0 <= pt[0] <= 1 and 0 <= pt[1] <= 1
 
     with pytest.raises(ValueError):
@@ -215,12 +221,54 @@ def test_vision_classify_and_parse_shop_and_grid():
         _hit("2胜", cal.hud_wins_region),
         _hit("刷新 免费", cal.shop_refresh_button_region),
         _hit("开始战斗", cal.shop_start_battle_region),
-        TextHit("腐蚀斩击", 0.95, cal.shop_slot_regions[0][0] + 0.05, cal.shop_slot_regions[0][1] + 0.05, 0.08, 0.03),
-        TextHit("UP", 0.92, cal.shop_slot_regions[0][0] + 0.10, cal.shop_slot_regions[0][1] + 0.03, 0.03, 0.02),
-        TextHit("4", 0.95, cal.shop_slot_regions[0][0] + 0.06, cal.shop_slot_regions[0][1] + 0.20, 0.03, 0.03),
-        TextHit("薄荷饭", 0.93, cal.shop_slot_regions[1][0] + 0.05, cal.shop_slot_regions[1][1] + 0.05, 0.08, 0.03),
-        TextHit("3", 0.95, cal.shop_slot_regions[1][0] + 0.06, cal.shop_slot_regions[1][1] + 0.20, 0.03, 0.03),
-        TextHit("已售罄", 0.95, cal.shop_slot_regions[2][0] + 0.05, cal.shop_slot_regions[2][1] + 0.10, 0.08, 0.03),
+        TextHit(
+            "腐蚀斩击",
+            0.95,
+            cal.shop_slot_regions[0][0] + 0.05,
+            cal.shop_slot_regions[0][1] + 0.05,
+            0.08,
+            0.03,
+        ),
+        TextHit(
+            "UP",
+            0.92,
+            cal.shop_slot_regions[0][0] + 0.10,
+            cal.shop_slot_regions[0][1] + 0.03,
+            0.03,
+            0.02,
+        ),
+        TextHit(
+            "4",
+            0.95,
+            cal.shop_slot_regions[0][0] + 0.06,
+            cal.shop_slot_regions[0][1] + 0.14,
+            0.03,
+            0.03,
+        ),
+        TextHit(
+            "薄荷饭",
+            0.93,
+            cal.shop_slot_regions[1][0] + 0.05,
+            cal.shop_slot_regions[1][1] + 0.05,
+            0.08,
+            0.03,
+        ),
+        TextHit(
+            "3",
+            0.95,
+            cal.shop_slot_regions[1][0] + 0.06,
+            cal.shop_slot_regions[1][1] + 0.14,
+            0.03,
+            0.03,
+        ),
+        TextHit(
+            "已售罄",
+            0.95,
+            cal.shop_slot_regions[2][0] + 0.05,
+            cal.shop_slot_regions[2][1] + 0.10,
+            0.08,
+            0.03,
+        ),
     ]
     assert classify_screen(hits) == GameState.PREP_SHOP
     assert parse_hud_metrics(hits) == (12, 3, 2, 0)
@@ -239,7 +287,7 @@ def test_vision_classify_and_parse_shop_and_grid():
     img = np.zeros((1080, 1920, 3), dtype=np.uint8)
     gx, gy, gw, gh = cal.backpack_grid_region
     x0, y0, w_px, h_px = int(gx * 1920), int(gy * 1080), int(gw * 1920), int(gh * 1080)
-    cw, ch = w_px / 8, h_px / 5
+    cw, ch = w_px / 7, h_px / 5
 
     def paint(row: int, col: int, bgr: tuple[int, int, int]):
         cx0, cy0 = int(x0 + col * cw), int(y0 + row * ch)
@@ -248,10 +296,10 @@ def test_vision_classify_and_parse_shop_and_grid():
 
     # Default black -> locked; paint (1,1) gray -> empty; (1,2) vivid red -> occupied; (1,3) vivid green -> expandable.
     paint(1, 1, (130, 130, 130))  # low S, medium V -> empty
-    paint(1, 2, (30, 40, 220))    # vivid red BGR -> occupied
-    paint(1, 3, (40, 220, 50))    # vivid green BGR -> expandable
+    paint(1, 2, (30, 40, 220))  # vivid red BGR -> occupied
+    paint(1, 3, (40, 220, 50))  # vivid green BGR -> expandable
 
-    grid = detect_grid_cells(img, cal.backpack_grid_region, rows=5, cols=8)
+    grid = detect_grid_cells(img, cal.backpack_grid_region, rows=5, cols=7)
     assert grid.cells[0][0] == "locked"
     assert grid.cells[1][1] == "empty"
     assert grid.cells[1][2] == "occupied"
@@ -282,7 +330,9 @@ class ScriptedGame:
         self.actions: list[tuple] = []
         self.evidence: dict[str, str] = {}
         locator = SimpleNamespace(
-            bounding_box=AsyncMock(return_value={"x": 0.0, "y": 0.0, "width": 1920.0, "height": 1080.0})
+            bounding_box=AsyncMock(
+                return_value={"x": 0.0, "y": 0.0, "width": 1920.0, "height": 1080.0}
+            )
         )
         self.browser = SimpleNamespace(
             page=SimpleNamespace(
@@ -314,14 +364,26 @@ class ScriptedGame:
 
     async def frame(self, fresh: bool = False):
         sc = self.scene
-        pixels = sc.pixels if sc.pixels is not None else np.full((1080, 1920, 3), 130, dtype=np.uint8)
-        self.current = GameFrame(pixels=pixels, data=b"png", width=1920, height=1080, captured_at=1.0)
+        pixels = (
+            sc.pixels if sc.pixels is not None else np.full((1080, 1920, 3), 130, dtype=np.uint8)
+        )
+        self.current = GameFrame(
+            pixels=pixels, data=b"png", width=1920, height=1080, captured_at=1.0
+        )
         return self.current
 
     async def texts(self, region=None, *, fresh: bool = False):
         return list(self.scene.hits)
 
-    async def find(self, labels, region=None, *, contains: bool = False, fresh: bool = False, score: float = 0.65):
+    async def find(
+        self,
+        labels,
+        region=None,
+        *,
+        contains: bool = False,
+        fresh: bool = False,
+        score: float = 0.65,
+    ):
         wanted = [labels] if isinstance(labels, str) else list(labels)
         for hit in self.scene.hits:
             if hit.score < score:
@@ -367,7 +429,7 @@ class ScriptedGame:
 
 
 @pytest.mark.asyncio
-async def test_full_fsm_from_overworld_to_match_and_rewards_and_back():
+async def test_fixed_run_returns_to_world_without_claiming_rewards():
     cal = CALIBRATION
 
     # Scene 0: OVERWORLD
@@ -375,12 +437,18 @@ async def test_full_fsm_from_overworld_to_match_and_rewards_and_back():
     # Scene 1: EVENT_HUB page 1 (异象竞逐 not visible yet -> triggers scroll!)
     s_hub_p1 = ScriptedScene(
         map_ready=False,
-        hits=[_hit("限时活动", cal.event_hub_title_region), _hit("其他活动", cal.event_hub_sidebar_region)],
+        hits=[
+            _hit("限时活动", cal.event_hub_title_region),
+            _hit("其他活动", cal.event_hub_sidebar_region),
+        ],
     )
     # Scene 2: EVENT_HUB page 2 (异象竞逐 visible in sidebar!)
     s_hub_p2 = ScriptedScene(
         map_ready=False,
-        hits=[_hit("限时活动", cal.event_hub_title_region), _hit("异象竞逐", cal.event_hub_sidebar_region)],
+        hits=[
+            _hit("限时活动", cal.event_hub_title_region),
+            _hit("异象竞逐", cal.event_hub_sidebar_region),
+        ],
     )
     # Scene 3: EVENT_HOME (ready to start match)
     s_home_start = ScriptedScene(
@@ -404,14 +472,15 @@ async def test_full_fsm_from_overworld_to_match_and_rewards_and_back():
         map_ready=False,
         hits=[
             _hit("选择角色", cal.character_select_title_region),
-            TextHit("分解者", 0.96, 0.30, 0.45, 0.10, 0.05),
-            TextHit("棉绒绒", 0.96, 0.65, 0.45, 0.10, 0.05),
+            TextHit("分解者", 0.96, 0.11, 0.20, 0.10, 0.05),
+            TextHit("棉绒绒", 0.96, 0.11, 0.45, 0.10, 0.05),
             _hit("确认", cal.character_confirm_region),
         ],
     )
     s_char_confirm = ScriptedScene(
         map_ready=False,
         hits=[
+            _hit("分解者", cal.selected_character_region),
             _hit("选择角色", cal.character_select_title_region),
             _hit("确认", cal.character_confirm_region),
         ],
@@ -425,8 +494,22 @@ async def test_full_fsm_from_overworld_to_match_and_rewards_and_back():
             _hit("0胜", cal.hud_wins_region),
             _hit("刷新 2", cal.shop_refresh_button_region),
             _hit("开始战斗", cal.shop_start_battle_region),
-            TextHit("腐蚀斩击", 0.95, cal.shop_slot_regions[0][0] + 0.05, cal.shop_slot_regions[0][1] + 0.05, 0.08, 0.03),
-            TextHit("4", 0.95, cal.shop_slot_regions[0][0] + 0.06, cal.shop_slot_regions[0][1] + 0.20, 0.03, 0.03),
+            TextHit(
+                "腐蚀斩击",
+                0.95,
+                cal.shop_slot_regions[0][0] + 0.05,
+                cal.shop_slot_regions[0][1] + 0.05,
+                0.08,
+                0.03,
+            ),
+            TextHit(
+                "4",
+                0.95,
+                cal.shop_slot_regions[0][0] + 0.06,
+                cal.shop_slot_regions[0][1] + 0.14,
+                0.03,
+                0.03,
+            ),
         ],
     )
     # Note: drag_with_rotate doesn't call game.tap, so we intercept drag advancement via a subclass below.
@@ -438,7 +521,14 @@ async def test_full_fsm_from_overworld_to_match_and_rewards_and_back():
             _hit("0胜", cal.hud_wins_region),
             _hit("刷新 2", cal.shop_refresh_button_region),
             _hit("开始战斗", cal.shop_start_battle_region),
-            TextHit("已售罄", 0.95, cal.shop_slot_regions[0][0] + 0.05, cal.shop_slot_regions[0][1] + 0.10, 0.08, 0.03),
+            TextHit(
+                "已售罄",
+                0.95,
+                cal.shop_slot_regions[0][0] + 0.05,
+                cal.shop_slot_regions[0][1] + 0.10,
+                0.08,
+                0.03,
+            ),
         ],
     )
     # Scene 7: IN_BATTLE -> transitions to ROUND_RESULT
@@ -457,8 +547,8 @@ async def test_full_fsm_from_overworld_to_match_and_rewards_and_back():
     expand_img = np.zeros((1080, 1920, 3), dtype=np.uint8)
     gx, gy, gw, gh = cal.backpack_grid_region
     x0, y0, w_px, h_px = int(gx * 1920), int(gy * 1080), int(gw * 1920), int(gh * 1080)
-    cw, ch = w_px / 8, h_px / 5
-    for er, ec in ((1, 1), (2, 1), (0, 7)):
+    cw, ch = w_px / 7, h_px / 5
+    for er, ec in ((1, 1), (2, 1), (0, 6)):
         cx0, cy0 = int(x0 + ec * cw), int(y0 + er * ch)
         cx1, cy1 = int(x0 + (ec + 1) * cw), int(y0 + (er + 1) * ch)
         expand_img[cy0:cy1, cx0:cx1] = (40, 220, 50)  # vivid green BGR -> expandable
@@ -569,6 +659,7 @@ async def test_full_fsm_from_overworld_to_match_and_rewards_and_back():
     )
 
     cfg = AnomalyChessConfig(
+        run_mode="fixed_runs",
         mode="regular",
         archetype="decomposer",
         max_matches=1,
@@ -585,9 +676,10 @@ async def test_full_fsm_from_overworld_to_match_and_rewards_and_back():
     assert result.details["stage_reached"] == 2
     assert result.details["bought_items"] == 1
     assert result.details["expansions"] >= 1
-    assert result.details["rewards_claimed"] == 1
+    assert result.details["rewards_claimed"] == 0
     assert "anomaly_chess_complete" in game.evidence
     assert ("scroll", 500) in game.actions
+    assert ("dismiss_reward",) not in game.actions
 
     history = result.details["state_history"]
     for expected in (
@@ -599,7 +691,6 @@ async def test_full_fsm_from_overworld_to_match_and_rewards_and_back():
         "ROUND_RESULT",
         "EXPAND_GRID",
         "MATCH_END",
-        "REWARDS",
         "OVERWORLD",
     ):
         assert expected in history
@@ -631,8 +722,22 @@ async def test_dev_console_reload_observe_enter_and_step_actions(monkeypatch):
             _hit("3胜", cal.hud_wins_region),
             _hit("刷新 2", cal.shop_refresh_button_region),
             _hit("开始战斗", cal.shop_start_battle_region),
-            TextHit("怀表", 0.95, cal.shop_slot_regions[0][0] + 0.05, cal.shop_slot_regions[0][1] + 0.05, 0.08, 0.03),
-            TextHit("4", 0.95, cal.shop_slot_regions[0][0] + 0.06, cal.shop_slot_regions[0][1] + 0.20, 0.03, 0.03),
+            TextHit(
+                "怀表",
+                0.95,
+                cal.shop_slot_regions[0][0] + 0.05,
+                cal.shop_slot_regions[0][1] + 0.05,
+                0.08,
+                0.03,
+            ),
+            TextHit(
+                "4",
+                0.95,
+                cal.shop_slot_regions[0][0] + 0.06,
+                cal.shop_slot_regions[0][1] + 0.14,
+                0.03,
+                0.03,
+            ),
         ],
     )
     game = ScriptedGame([scene])
@@ -647,6 +752,7 @@ async def test_dev_console_reload_observe_enter_and_step_actions(monkeypatch):
         "cloud_nte.game.modules.anomaly_chess.vision",
         "cloud_nte.game.modules.anomaly_chess.strategy",
         "cloud_nte.game.modules.anomaly_chess.controls",
+        "cloud_nte.game.modules.anomaly_chess.rewards",
         "cloud_nte.game.modules.anomaly_chess.task",
     ]
 
@@ -660,8 +766,8 @@ async def test_dev_console_reload_observe_enter_and_step_actions(monkeypatch):
     assert observed["archetype"] == "cotton_fluff"
     assert observed["target_character"] == "棉绒绒"
     assert observed["shop_slots"][0]["item_name"] == "怀表"
-    assert observed["backpack"]["rows"] == 5 and observed["backpack"]["cols"] == 8
-    assert observed["warehouse"]["rows"] == 3 and observed["warehouse"]["cols"] == 8
+    assert observed["backpack"]["rows"] == 5 and observed["backpack"]["cols"] == 7
+    assert observed["warehouse"]["rows"] == 3 and observed["warehouse"]["cols"] == 7
 
     # Single-step enter from OVERWORLD -> EVENT_HUB -> EVENT_HOME -> CHARACTER_SELECT
     enter_game = ScriptedGame(
@@ -685,8 +791,8 @@ async def test_dev_console_reload_observe_enter_and_step_actions(monkeypatch):
                 map_ready=False,
                 hits=[
                     _hit("选择角色", cal.character_select_title_region),
-                    TextHit("分解者", 0.96, 0.30, 0.45, 0.10, 0.05),
-                    TextHit("棉绒绒", 0.96, 0.65, 0.45, 0.10, 0.05),
+                    TextHit("分解者", 0.96, 0.11, 0.20, 0.10, 0.05),
+                    TextHit("棉绒绒", 0.96, 0.11, 0.45, 0.10, 0.05),
                 ],
             ),
         ]
@@ -714,3 +820,129 @@ async def test_dev_console_reload_observe_enter_and_step_actions(monkeypatch):
     stepped = await inspection_dispatch(step_game, {"name": "anomaly_chess_step"})
     assert stepped["state"] == "PREP_SHOP"
     assert stepped["started_battle"] is True
+
+
+def test_real_result_labels_do_not_mistake_win_counter_for_victory():
+    from cloud_nte.game.modules.anomaly_chess.task import round_outcome
+    from cloud_nte.game.modules.anomaly_chess.vision import BoardObservation
+
+    cal = CALIBRATION
+    hits = [
+        _hit("失败", cal.round_result_region),
+        _hit("胜利场数", cal.match_end_region),
+        _hit("重来机会", cal.match_end_region),
+        _hit("下一回合", cal.round_result_continue_region),
+    ]
+    assert classify_screen(hits) == GameState.ROUND_RESULT
+    assert (
+        round_outcome(
+            BoardObservation(state=GameState.ROUND_RESULT, raw_texts=[h.text for h in hits])
+        )
+        is False
+    )
+    hits.pop()
+    hits.extend([_hit(name, cal.settlement_actions_region) for name in ("挑战赛", "离开")])
+    assert classify_screen(hits) == GameState.MATCH_END
+
+
+@pytest.mark.asyncio
+async def test_eighth_win_leaves_regular_match_without_starting_challenge():
+    cal = CALIBRATION
+    final = ScriptedScene(
+        map_ready=False,
+        hits=[
+            _hit("胜利", cal.round_result_region),
+            _hit("结算奖励", cal.match_end_region),
+            TextHit("挑战赛", 0.99, 0.396, 0.826, 0.06, 0.04),
+            TextHit("离开", 0.99, 0.604, 0.826, 0.06, 0.04),
+        ],
+    )
+    game = ScriptedGame([final, ScriptedScene(map_ready=True, hits=[])])
+    result = await anomaly_chess(game, AnomalyChessConfig(run_mode="fixed_runs"))
+    assert result.details["wins"] == 1 and result.details["matches"] == 1
+    assert [a for a in game.actions if a[0] == "tap"] == [("tap", 0.604, 0.826)]
+
+
+@pytest.mark.asyncio
+async def test_hotkey_does_not_open_neighboring_event():
+    from cloud_nte.runtime.browser import TaskError
+
+    cal = CALIBRATION
+    game = ScriptedGame(
+        [
+            ScriptedScene(map_ready=False, hits=[_hit("异象竞逐", cal.event_hub_sidebar_region)]),
+            ScriptedScene(
+                map_ready=False,
+                hits=[
+                    _hit("活动", cal.event_hub_title_region),
+                    _hit("其他活动", cal.event_home_title_region),
+                    _hit("前往竞技", cal.event_hub_enter_button_region),
+                ],
+            ),
+        ]
+    )
+    with pytest.raises(TaskError, match="活动标题"):
+        await anomaly_chess(game)
+    assert len([a for a in game.actions if a[0] == "tap"]) == 1
+
+
+def test_shop_icon_at_two_stream_sizes_and_unknown_icon():
+    import cv2
+
+    from cloud_nte.game.modules.anomaly_chess.vision import _shop_icons
+
+    pixels = np.full((1080, 1920, 3), 170, dtype=np.uint8)
+    pixels[200:320, 142:262] = cv2.resize(
+        _shop_icons()[0], (120, 120), interpolation=cv2.INTER_NEAREST
+    )
+    for width, height in [(1920, 1080), (1280, 720)]:
+        slots = parse_shop_slots([], cv2.resize(pixels, (width, height)))
+        assert slots[0].item_name == "腐蚀斩击"
+        assert slots[1].item_name is None
+
+
+@pytest.mark.asyncio
+async def test_resume_uses_continue_not_settle_and_restart():
+    from cloud_nte.game.modules.anomaly_chess.task import handle_character_select
+
+    resume = ScriptedScene(
+        map_ready=False,
+        hits=[
+            TextHit("分解者", 0.99, 110 / 960, 102 / 540, 0.06, 0.04),
+            TextHit("分解者", 0.99, 864 / 960, 287 / 540, 0.08, 0.05),
+            TextHit("结算重开", 0.99, 685 / 960, 509 / 540, 0.08, 0.04),
+            TextHit("继续竞技", 0.99, 853 / 960, 509 / 540, 0.08, 0.04),
+        ],
+    )
+    game = ScriptedGame([resume])
+    await handle_character_select(game, AnomalyChessConfig())
+    assert [a for a in game.actions if a[0] == "tap"][-1] == ("tap", 0.889, 0.943)
+
+
+@pytest.mark.asyncio
+async def test_retry_start_neither_repeats_purchases_nor_counts_a_second_round(monkeypatch):
+    from cloud_nte.game.modules.anomaly_chess import task
+
+    prep = ScriptedScene(
+        map_ready=False,
+        hits=[
+            _hit("开始战斗", CALIBRATION.shop_start_battle_region),
+            _hit("第6回合", CALIBRATION.hud_round_region),
+            _hit("胜4/8", CALIBRATION.hud_wins_region),
+        ],
+    )
+    end = ScriptedScene(
+        map_ready=False,
+        hits=[
+            _hit("胜利", CALIBRATION.round_result_region),
+            _hit("结算奖励", CALIBRATION.match_end_region),
+            _hit("离开", CALIBRATION.settlement_actions_region),
+        ],
+    )
+    game = ScriptedGame([prep, prep, end, ScriptedScene(map_ready=True, hits=[])])
+    monkeypatch.setattr(task.asyncio, "sleep", AsyncMock())
+    result = await task.anomaly_chess(game, {"run_mode": "fixed_runs"})
+    assert result.details["rounds"] == 1
+    assert result.details["wins"] == 5
+    assert result.details["bought_items"] == 0
+    assert ("emit", "retry_start") in game.actions

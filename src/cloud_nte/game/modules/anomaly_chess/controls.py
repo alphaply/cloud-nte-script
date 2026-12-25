@@ -48,9 +48,7 @@ def _grid_item_center(
     height: int = 1,
 ) -> Point:
     if width < 1 or height < 1 or row < 0 or col < 0 or row + height > rows or col + width > cols:
-        raise ValueError(
-            f"Item footprint ({row},{col}) {width}x{height} outside {rows}x{cols}"
-        )
+        raise ValueError(f"Item footprint ({row},{col}) {width}x{height} outside {rows}x{cols}")
     gx, gy, gw, gh = region
     cx = gx + (col + width / 2.0) * (gw / cols)
     cy = gy + (row + height / 2.0) * (gh / rows)
@@ -59,7 +57,9 @@ def _grid_item_center(
 
 def shop_slot_center(slot_index: int, cal: CalibrationConfig = CALIBRATION) -> Point:
     if not 0 <= slot_index < len(cal.shop_slot_regions):
-        raise ValueError(f"Shop slot index {slot_index} out of range 0..{len(cal.shop_slot_regions) - 1}")
+        raise ValueError(
+            f"Shop slot index {slot_index} out of range 0..{len(cal.shop_slot_regions) - 1}"
+        )
     cx, cy = region_center(cal.shop_slot_regions[slot_index])
     return (round(cx, 5), round(cy, 5))
 
@@ -155,7 +155,7 @@ async def drag_with_rotate(
     steps: int = 14,
     step_delay: float = 0.025,
     right_click_hold: float = 0.04,
-    settle: float = 0.45,
+    settle: float = 0.95,
     cal: CalibrationConfig = CALIBRATION,
 ) -> None:
     """Drag an item from ``start`` to ``end`` and rotate it ``rotate_times % 4`` times.
@@ -188,9 +188,10 @@ async def drag_with_rotate(
     mid_step = total_steps // 2
 
     await mouse.move(sx, sy)
-    await asyncio.sleep(0.05)
+    await asyncio.sleep(0.1)
     await mouse.down(button="left")
     try:
+        await asyncio.sleep(0.14)
         for idx in range(1, total_steps + 1):
             t = idx / total_steps
             cx = sx + (ex - sx) * t
@@ -201,12 +202,17 @@ async def drag_with_rotate(
             if rotate_mode == "right_click_mid_drag" and turns > 0 and idx == mid_step:
                 for _ in range(turns):
                     await mouse.down(button="right")
+                    try:
+                        await asyncio.sleep(right_click_hold)
+                    finally:
+                        await mouse.up(button="right")
                     if right_click_hold > 0:
                         await asyncio.sleep(right_click_hold)
-                    await mouse.up(button="right")
-                    if right_click_hold > 0:
-                        await asyncio.sleep(right_click_hold)
-        # Brief settle before drop so cloud cursor reaches exact target cell.
+        # Welink can drop the last interpolated point. Keep the last few
+        # samples within a small radius of the intended cell before release.
+        for offset in (2, 0, 2):
+            await mouse.move(ex + offset, ey + offset)
+            await asyncio.sleep(0.07)
         await asyncio.sleep(0.12)
     finally:
         await mouse.up(button="left")
@@ -219,10 +225,13 @@ async def drag_with_rotate(
     if rotate_mode == "click_rotate_button" and turns > 0:
         # Tap placed item to open its action popup, then tap 「旋转」 button.
         await game.tap(end[0], end[1], settle=0.25)
-        rotate_hit = await game.find(["旋转"], cal.item_rotate_button_region, contains=True, fresh=True)
-        rx, ry = (rotate_hit.x, rotate_hit.y) if rotate_hit is not None else rotate_button_point(cal)
+        rotate_hit = await game.find(
+            ["旋转"], cal.item_rotate_button_region, contains=True, fresh=True
+        )
+        if rotate_hit is None:
+            raise TaskError("anomaly_chess_no_rotate", "未识别到旋转按钮，停止操作")
         for _ in range(turns):
-            await game.tap(rx, ry, settle=0.22)
+            await game.tap(rotate_hit.x, rotate_hit.y, settle=0.22)
 
 
 # ---------------------------------------------------------------------------
@@ -288,14 +297,18 @@ class AnomalyChessControls:
         )
 
     async def click_refresh(self) -> None:
-        hit = await self.game.find(["刷新"], self.cal.shop_refresh_button_region, contains=True, fresh=False)
+        hit = await self.game.find(
+            ["刷新"], self.cal.shop_refresh_button_region, contains=True, fresh=False
+        )
         x, y = (hit.x, hit.y) if hit is not None else refresh_button_point(self.cal)
         await self.game.tap(x, y, settle=0.6)
 
     async def click_start_battle(self) -> None:
-        hit = await self.game.find(["开始战斗", "开战"], self.cal.shop_start_battle_region, contains=True, fresh=False)
+        hit = await self.game.find(
+            ["开始战斗", "开战"], self.cal.shop_start_battle_region, contains=True, fresh=False
+        )
         x, y = (hit.x, hit.y) if hit is not None else start_battle_button_point(self.cal)
-        await self.game.tap(x, y, settle=0.8)
+        await self.game.tap(x, y, settle=2.2)
 
     async def click_expand_cell(self, row: int, col: int) -> None:
         x, y = backpack_cell_center(row, col, self.cal)

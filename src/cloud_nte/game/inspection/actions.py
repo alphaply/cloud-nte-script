@@ -207,7 +207,7 @@ def reload_anomaly_chess():
     from importlib import import_module, reload
 
     prefix = "cloud_nte.game.modules.anomaly_chess."
-    for name in ("config", "blueprints", "vision", "strategy", "controls", "task"):
+    for name in ("config", "blueprints", "vision", "strategy", "controls", "rewards", "task"):
         reload(import_module(prefix + name))
     return import_module(prefix + "task")
 

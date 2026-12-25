@@ -1,3 +1,4 @@
+import { describeChess } from './modules/anomaly_chess/settings'
 import { auctionSummary } from './auction'
 import type { Routine } from './api'
 import { cloneData, instanceId, type ModuleInstance, type ModuleDefinition } from './plans'
@@ -147,12 +148,7 @@ export function moduleSummary(module: ModuleInstance, definition?: ModuleDefinit
       if (v?.mode === 'experience') return '刷经验'
       return v?.limit === 'minutes' ? `自动闯关 · ${v.minutes} 分钟` : `自动闯关 · ${v?.matches ?? 3} 局`
     }
-    case 'anomaly_chess': {
-      const ac = p.anomaly_chess ?? {}
-      const modeLabel = ac.mode === 'challenge' ? '挑战赛' : ac.mode === 'auto' ? '自动模式' : '常规赛'
-      const buildLabel = ac.archetype === 'cotton_fluff' ? '棉绒绒 · 最强之矛' : '分解者 · 最强之盾'
-      return [modeLabel, buildLabel, `${ac.max_matches ?? 1} 局`].join(' · ')
-    }
+    case 'anomaly_chess': return describeChess(p.anomaly_chess ?? {})
     case 'witch': return p.witch.choice
     case 'gifts': {
       const names = (p.gifts || []).map((g:{character:string;count:number})=>`${g.character} × ${g.count}`).join('、')

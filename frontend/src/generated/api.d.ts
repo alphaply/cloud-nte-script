@@ -1680,6 +1680,12 @@ export interface components {
          */
         AnomalyChessConfig: {
             /**
+             * Run Mode
+             * @default clear_shop
+             * @enum {string}
+             */
+            run_mode: "clear_shop" | "fixed_runs";
+            /**
              * Mode
              * @default regular
              * @enum {string}

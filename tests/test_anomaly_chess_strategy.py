@@ -43,7 +43,7 @@ def _slot(
 
 def test_shadow_board_rotation_and_collision_detection():
     # Only a 1-col x 2-row vertical slit is unlocked at col=3, rows 1..2.
-    mask = [[False] * 8 for _ in range(5)]
+    mask = [[False] * 7 for _ in range(5)]
     mask[1][3] = True
     mask[2][3] = True
     board = ShadowBoard(backpack_unlocked=mask)
@@ -76,12 +76,12 @@ def test_anchor_preference_and_link_weighted_selection():
     assert (cand.row, cand.col) == (1, 1)
 
     # Now lock 怀表's anchor (2,2) and test pure link-synergy placement:
-    # Place 腐蚀斩击 at (1, 4) on a sparse board with (1, 6) and (4, 7) free.
-    mask = [[False] * 8 for _ in range(5)]
+    # Place 腐蚀斩击 at (1, 4) on a sparse board with (1, 6) and (4, 6) free.
+    mask = [[False] * 7 for _ in range(5)]
     mask[1][4] = True
     mask[1][5] = True
     mask[1][6] = True  # Adjacent to 腐蚀斩击!
-    mask[4][7] = True  # Isolated corner far away.
+    mask[4][6] = True  # Isolated corner far away.
     board = ShadowBoard(backpack_unlocked=mask)
     board.place("backpack", "腐蚀斩击", 1, 4, rotation=0)
 
@@ -128,7 +128,7 @@ def test_warehouse_staging_and_promotion_after_expansion():
     cfg = AnomalyChessConfig(archetype="decomposer", mode="regular", allow_paid_refresh=False)
 
     # Backpack has only 2x1 unlocked and is occupied by a core piece (腐蚀斩击, cannot sell).
-    mask = [[False] * 8 for _ in range(5)]
+    mask = [[False] * 7 for _ in range(5)]
     mask[1][1] = True
     mask[1][2] = True
     board = ShadowBoard(backpack_unlocked=mask)
@@ -169,12 +169,12 @@ def test_sell_transitional_item_for_high_priority_core():
     cfg = AnomalyChessConfig(archetype="decomposer", mode="regular")
 
     # Backpack has only 2 cells unlocked, filled with two secondary transitional items.
-    mask = [[False] * 8 for _ in range(5)]
+    mask = [[False] * 7 for _ in range(5)]
     mask[1][1] = True
     mask[1][2] = True
     board = ShadowBoard(backpack_unlocked=mask)
     board.place("backpack", "大肉包", 1, 1)
-    board.place("backpack", "治疗宝石", 1, 2)
+    board.place("backpack", "冰点冷萃", 1, 2)
 
     obs = BoardObservation(
         state=GameState.PREP_SHOP,
@@ -220,7 +220,7 @@ def test_refresh_budget_free_vs_paid_vs_reserve():
         ("火腿", (3, 3)),
         ("垃圾袋", (3, 1)),
     ):
-        board.place("backpack", name, r, c, level=3)
+        board.place("backpack", name, r, c, level=5)
     assert engine.should_refresh(10, 2, empty_slots, board, bp, "early_1_4", cfg_paid) is False
     obs = BoardObservation(
         state=GameState.PREP_SHOP,
@@ -235,8 +235,8 @@ def test_refresh_budget_free_vs_paid_vs_reserve():
 def test_expand_cell_selection_prefers_core_anchors():
     bp = get_blueprint("decomposer")
     board = ShadowBoard()  # default center rows 1..3, cols 2..5
-    # (1, 1) is 腐蚀斩击 anchor & adjacent to unlocked (1, 2); (0, 7) is a distant corner.
-    chosen = board.choose_expand_cells([(0, 7), (4, 7), (1, 1), (2, 1)], count=2, blueprint=bp)
+    # (1, 1) is 腐蚀斩击 anchor & adjacent to unlocked (1, 2); (0, 6) is a distant corner.
+    chosen = board.choose_expand_cells([(0, 6), (4, 6), (1, 1), (2, 1)], count=2, blueprint=bp)
     assert set(chosen) == {(1, 1), (2, 1)}
 
 

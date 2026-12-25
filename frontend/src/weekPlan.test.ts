@@ -139,9 +139,9 @@ describe('每周计划', ()=>{
       kind: 'anomaly_chess' as const,
       params: { anomaly_chess: p },
     })
-    expect(moduleSummary(make({}))).toBe('常规赛 · 分解者 · 最强之盾 · 1 局')
-    expect(moduleSummary(make({ mode: 'challenge', archetype: 'cotton_fluff', max_matches: 3 }))).toBe(
-      '挑战赛 · 棉绒绒 · 最强之矛 · 3 局',
+    expect(moduleSummary(make({}))).toBe('拿满奖励并清空商店 · 常规赛 · 分解者 · 最强之盾')
+    expect(moduleSummary(make({ run_mode: 'fixed_runs', mode: 'challenge', archetype: 'cotton_fluff', max_matches: 3 }))).toBe(
+      '固定 3 局，不兑换 · 挑战赛 · 棉绒绒 · 最强之矛',
     )
   })
 })

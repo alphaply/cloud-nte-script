@@ -1,4 +1,4 @@
-"""Shadow Board (8x5 backpack + 8x3 warehouse) & pure-Python 2D packing/decision solver.
+"""Shadow Board (7x5 backpack + 7x3 warehouse) & pure-Python 2D packing/decision solver.
 
 Zero LLM calls, deterministic, millisecond-level execution compatible with ``low_cpu``.
 """
@@ -24,10 +24,10 @@ from cloud_nte.game.modules.anomaly_chess.config import AnomalyChessConfig
 from cloud_nte.game.modules.anomaly_chess.vision import BoardObservation, ShopSlotView
 
 BACKPACK_ROWS = 5
-BACKPACK_COLS = 8
+BACKPACK_COLS = 7
 WAREHOUSE_ROWS = 3
-WAREHOUSE_COLS = 8
-MAX_ITEM_LEVEL = 3
+WAREHOUSE_COLS = 7
+MAX_ITEM_LEVEL = 5
 
 ZoneKind = Literal["backpack", "warehouse"]
 
@@ -145,11 +145,8 @@ PrepAction = Union[
 
 
 def _default_backpack_mask() -> list[list[bool]]:
-    """Initial 4x3 unlocked center on an 8x5 board (rows 1..3, cols 2..5)."""
-    return [
-        [1 <= r <= 3 and 2 <= c <= 5 for c in range(BACKPACK_COLS)]
-        for r in range(BACKPACK_ROWS)
-    ]
+    """The upper-left 5×3 area is open at the start."""
+    return [[r < 3 and c < 5 for c in range(BACKPACK_COLS)] for r in range(BACKPACK_ROWS)]
 
 
 def _full_mask(rows: int, cols: int) -> list[list[bool]]:
@@ -158,7 +155,7 @@ def _full_mask(rows: int, cols: int) -> list[list[bool]]:
 
 @dataclass
 class ShadowBoard:
-    """In-memory mirror of the 8x5 backpack and 8x3 warehouse."""
+    """In-memory mirror of the 7x5 backpack and 7x3 warehouse."""
 
     backpack_unlocked: list[list[bool]] = field(default_factory=_default_backpack_mask)
     warehouse_unlocked: list[list[bool]] = field(
@@ -255,9 +252,7 @@ class ShadowBoard:
         instance_id: str | None = None,
     ) -> PlacedItem:
         if not self.can_place(zone, item_name, row, col, rotation):
-            raise ValueError(
-                f"Cannot place {item_name} at {zone}({row},{col}) rot={rotation}"
-            )
+            raise ValueError(f"Cannot place {item_name} at {zone}({row},{col}) rot={rotation}")
         if instance_id is None:
             self._seq += 1
             instance_id = f"item_{self._seq}"
@@ -315,7 +310,9 @@ class ShadowBoard:
         ]
         if not candidates:
             return None
-        candidates.sort(key=lambda it: (0 if it.zone == "backpack" else 1, -it.level, it.instance_id))
+        candidates.sort(
+            key=lambda it: (0 if it.zone == "backpack" else 1, -it.level, it.instance_id)
+        )
         return candidates[0]
 
     def upgrade_item(self, instance_id: str, *, max_level: int = MAX_ITEM_LEVEL) -> PlacedItem:
@@ -328,10 +325,7 @@ class ShadowBoard:
         mask = self._mask(zone)
         occupied = self.occupancy_map(zone)
         return sum(
-            1
-            for r in range(rows)
-            for c in range(cols)
-            if mask[r][c] and (r, c) not in occupied
+            1 for r in range(rows) for c in range(cols) if mask[r][c] and (r, c) not in occupied
         )
 
     def adjacent_items(
@@ -395,7 +389,7 @@ class ShadowBoard:
         score += link_score * 3.0
 
         # Compactness: reward touching existing items or unlocked-region borders,
-        # and prefer keeping core items near the center of the 8x5 board.
+        # and prefer keeping core items near the center of the 7x5 board.
         occupied = self.occupancy_map(zone, ignore_id=ignore_id)
         rows, cols = self._dims(zone)
         mask = self._mask(zone)
@@ -501,7 +495,7 @@ class ShadowBoard:
                 and self.backpack_unlocked[r + dr][c + dc]
             )
             anchor_bonus = anchor_weights.get(cell, 0.0)
-            center_dist = abs(r - 2.0) + abs(c - 3.5)
+            center_dist = abs(r - 2.0) + abs(c - 3.0)
             return (anchor_bonus + adj_unlocked * 4.0, -center_dist, -r * 0.01 - c * 0.001)
 
         ranked = sorted(dict.fromkeys(candidates), key=cell_score, reverse=True)
@@ -538,7 +532,9 @@ class ShadowBoard:
             # Never sell starred-up core pieces.
             if rank >= 3:
                 continue
-            expendable.append(((rank, item.level, item.width * item.height, item.instance_id), item))
+            expendable.append(
+                ((rank, item.level, item.width * item.height, item.instance_id), item)
+            )
         expendable.sort(key=lambda pair: pair[0])
         return [item for _, item in expendable]
 
@@ -562,8 +558,8 @@ class PrepDecisionEngine:
         if slot.sold_out or not slot.item_name or slot.item_name not in ITEMS:
             return None
         meta = ITEMS[slot.item_name]
-        price = slot.price if slot.price is not None else meta.base_cost
-        if price > gold:
+        price = slot.price
+        if price is None or price > gold:
             return None
 
         upgrade_target = board.find_upgrade_target(slot.item_name)
@@ -571,7 +567,7 @@ class PrepDecisionEngine:
         is_upgrade = bool(slot.has_up_badge or upgrade_target is not None)
 
         # If owned and already maxed out, skip buying extra copies for keep_base_only or maxed core.
-        if is_owned and upgrade_target is None:
+        if is_owned and (upgrade_target is None or not should_upgrade(blueprint, stage, meta)):
             return None
 
         score = item_priority_score(
@@ -660,7 +656,13 @@ class PrepDecisionEngine:
         warehouse_items = board.items_in("warehouse")
         if not warehouse_items:
             return None
-        role_weight = {"max_out": 4, "priority": 3, "keep_base_only": 2, "secondary": 1, "ignore": 0}
+        role_weight = {
+            "max_out": 4,
+            "priority": 3,
+            "keep_base_only": 2,
+            "secondary": 1,
+            "ignore": 0,
+        }
         warehouse_items.sort(
             key=lambda it: (role_weight[item_role(blueprint, stage, it.meta)], it.level),
             reverse=True,
@@ -708,7 +710,8 @@ class PrepDecisionEngine:
         for _, slot in scored:
             assert slot.item_name is not None
             meta = ITEMS[slot.item_name]
-            price = slot.price if slot.price is not None else meta.base_cost
+            assert slot.price is not None
+            price = slot.price
 
             # 2a. Merge/upgrade onto an existing copy (requires no extra grid space!).
             target = board.find_upgrade_target(slot.item_name)
@@ -723,7 +726,7 @@ class PrepDecisionEngine:
                     price=price,
                 )
 
-            # 2b. Place directly in the 8x5 backpack.
+            # 2b. Place directly in the 7x5 backpack.
             bp_place = board.find_best_placement(slot.item_name, blueprint, stage, zone="backpack")
             if bp_place is not None:
                 return BuyAndPlaceAction(
@@ -743,7 +746,10 @@ class PrepDecisionEngine:
                 for victim in sellables:
                     sim = board.clone()
                     sim.remove(victim.instance_id)
-                    if sim.find_best_placement(slot.item_name, blueprint, stage, zone="backpack") is not None:
+                    if (
+                        sim.find_best_placement(slot.item_name, blueprint, stage, zone="backpack")
+                        is not None
+                    ):
                         return SellItemAction(
                             instance_id=victim.instance_id,
                             item_name=victim.item_name,
@@ -752,9 +758,11 @@ class PrepDecisionEngine:
                             col=victim.col,
                         )
 
-            # 2d. Backpack full: hoard core/keep-base pieces in the 8x3 warehouse.
+            # 2d. Backpack full: hoard core/keep-base pieces in the 7x3 warehouse.
             if role in ("max_out", "priority", "keep_base_only"):
-                wh_place = board.find_best_placement(slot.item_name, blueprint, stage, zone="warehouse")
+                wh_place = board.find_best_placement(
+                    slot.item_name, blueprint, stage, zone="warehouse"
+                )
                 if wh_place is not None:
                     return BuyAndPlaceAction(
                         slot_index=slot.index,

@@ -1,6 +1,6 @@
 """Screen observation, HUD/shop/grid parsing, and centralized calibration ROIs for 「异象竞逐」.
 
-All uncalibrated screen regions, keywords, and HSV thresholds live inside
+Screen regions, keywords, and HSV thresholds live inside
 ``CalibrationConfig`` at the top of this module so live Dev Console sessions
 only need to update one block and trigger ``reload_anomaly_chess``.
 """
@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import lru_cache
+from pathlib import Path
 from typing import Any, Literal
 
 from cloud_nte.game.common.visual import FULL, Region, TextHit, normalized_text, pixel_roi
@@ -33,56 +35,65 @@ class HSVRange:
 class CalibrationConfig:
     """Single source of truth for normalized ROIs, keywords & color thresholds."""
 
-    # --- Overworld & Event Hub navigation ---
-    overworld_event_entry_button: Region = (0.76, 0.02, 0.08, 0.08)  # TODO(calibrate)
-    phone_event_icon_region: Region = (0.70, 0.18, 0.28, 0.55)  # TODO(calibrate)
-    event_hub_title_region: Region = (0.02, 0.02, 0.26, 0.10)  # TODO(calibrate)
-    event_hub_sidebar_region: Region = (0.03, 0.14, 0.22, 0.76)  # TODO(calibrate)
-    event_hub_scroll_point: tuple[float, float] = (0.14, 0.55)  # TODO(calibrate)
-    event_hub_enter_button_region: Region = (0.68, 0.78, 0.28, 0.16)  # TODO(calibrate)
+    # 1920x1080 国服 1.6。F4 与手机「活动」共用左侧限时列表。
+    overworld_event_entry_button: Region = (0.815, 0.015, 0.044, 0.085)
+    phone_event_icon_region: Region = (0.772, 0.37, 0.078, 0.15)
+    event_hub_title_region: Region = (0.015, 0.01, 0.147, 0.09)
+    event_hub_sidebar_region: Region = (0.020, 0.22, 0.143, 0.64)
+    event_hub_scroll_point: tuple[float, float] = (0.103, 0.56)
+    event_hub_enter_button_region: Region = (0.795, 0.896, 0.187, 0.09)
+    event_home_title_region: Region = (0.75, 0.12, 0.22, 0.10)
+    event_home_actions_region: Region = (0.79, 0.89, 0.19, 0.095)
+    event_home_mode_region: Region = (0.33, 0.024, 0.325, 0.075)
+    event_home_rewards_button_region: Region = (0.20, 0.71, 0.11, 0.16)
+    cards_earned_region: Region = (0.837, 0.816, 0.127, 0.066)
+    character_select_title_region: Region = (0.70, 0.68, 0.25, 0.09)
+    character_cards_region: Region = (0.013, 0.12, 0.19, 0.40)
+    selected_character_region: Region = (0.77, 0.48, 0.205, 0.105)
+    character_confirm_region: Region = (0.796, 0.894, 0.183, 0.09)
+    expand_grid_title_region: Region = (0.28, 0.06, 0.44, 0.12)
+    expand_grid_confirm_region: Region = (0.38, 0.82, 0.24, 0.12)
 
-    # --- Event Home / Mode & Character Select ---
-    event_home_title_region: Region = (0.04, 0.03, 0.34, 0.12)  # TODO(calibrate)
-    event_home_actions_region: Region = (0.55, 0.65, 0.42, 0.30)  # TODO(calibrate)
-    event_home_mode_region: Region = (0.12, 0.20, 0.76, 0.55)  # TODO(calibrate)
-    event_home_rewards_button_region: Region = (0.04, 0.76, 0.24, 0.18)  # TODO(calibrate)
-    character_select_title_region: Region = (0.28, 0.04, 0.44, 0.12)  # TODO(calibrate)
-    character_cards_region: Region = (0.12, 0.20, 0.76, 0.56)  # TODO(calibrate)
-    character_confirm_region: Region = (0.68, 0.82, 0.26, 0.13)  # TODO(calibrate)
-
-    # --- Grid Expansion Overlay ---
-    expand_grid_title_region: Region = (0.28, 0.06, 0.44, 0.12)  # TODO(calibrate)
-    expand_grid_confirm_region: Region = (0.38, 0.82, 0.24, 0.12)  # TODO(calibrate)
-
-    # --- Prep / Shop HUD & Grids ---
-    hud_gold_region: Region = (0.05, 0.02, 0.14, 0.08)  # TODO(calibrate)
-    hud_round_region: Region = (0.38, 0.02, 0.14, 0.08)  # TODO(calibrate)
-    hud_wins_region: Region = (0.52, 0.02, 0.14, 0.08)  # TODO(calibrate)
-    shop_panel_region: Region = (0.04, 0.14, 0.30, 0.76)  # TODO(calibrate)
-    shop_slot_regions: tuple[Region, Region, Region, Region] = (
-        (0.05, 0.18, 0.13, 0.26),  # TODO(calibrate): slot 0 (top-left)
-        (0.19, 0.18, 0.13, 0.26),  # TODO(calibrate): slot 1 (top-right)
-        (0.05, 0.46, 0.13, 0.26),  # TODO(calibrate): slot 2 (bottom-left)
-        (0.19, 0.46, 0.13, 0.26),  # TODO(calibrate): slot 3 (bottom-right)
+    hud_gold_region: Region = (0.131, 0.127, 0.045, 0.045)
+    hud_round_region: Region = (0.428, 0.034, 0.08, 0.054)
+    hud_wins_region: Region = (0.511, 0.034, 0.06, 0.054)
+    shop_panel_region: Region = (0.024, 0.12, 0.164, 0.765)
+    shop_slot_regions: tuple[Region, ...] = tuple(
+        (37 / 960, (96 + 88 * i) / 540, 128 / 960, 85 / 540) for i in range(4)
     )
-    shop_refresh_button_region: Region = (0.05, 0.76, 0.13, 0.09)  # TODO(calibrate)
-    shop_refresh_cost_region: Region = (0.05, 0.76, 0.13, 0.09)  # TODO(calibrate)
-    shop_start_battle_region: Region = (0.76, 0.84, 0.20, 0.12)  # TODO(calibrate)
-    shop_sell_zone: tuple[float, float] = (0.25, 0.80)  # TODO(calibrate)
-    item_rotate_button_region: Region = (0.42, 0.78, 0.16, 0.10)  # TODO(calibrate)
+    shop_refresh_button_region: Region = (0.034, 0.825, 0.073, 0.049)
+    shop_refresh_cost_region: Region = (0.112, 0.824, 0.062, 0.051)
+    shop_start_battle_region: Region = (0.737, 0.904, 0.162, 0.077)
+    shop_sell_zone: tuple[float, float] = (101 / 960, 263 / 540)
+    # 「旋转」随拖动的物品移动，只点实际识别到的按钮。
+    item_rotate_button_region: Region = (0.22, 0.12, 0.60, 0.73)
 
-    # 8 cols x 5 rows backpack outer frame & 8 cols x 3 rows warehouse outer frame.
-    backpack_grid_region: Region = (0.38, 0.15, 0.56, 0.46)  # TODO(calibrate)
-    warehouse_grid_region: Region = (0.38, 0.64, 0.56, 0.24)  # TODO(calibrate)
+    # 原帧格距 76.8 px，实测两区均为七列，初始左上角 5×3 自动扩容。
+    backpack_grid_region: Region = (0.28, 95.7 / 540, 0.28, 192 / 540)
+    warehouse_grid_region: Region = (0.28, 323 / 540, 0.28, 115.2 / 540)
+    battle_hud_region: Region = (0.41, 0.00, 0.18, 0.144)
+    round_result_region: Region = (0.28, 0.14, 0.44, 0.20)
+    round_result_continue_region: Region = (0.394, 0.773, 0.21, 0.105)
+    settlement_actions_region: Region = (0.295, 0.77, 0.412, 0.112)
+    match_end_region: Region = (0.17, 0.08, 0.66, 0.82)
+    rewards_panel_region: Region = (0.14, 0.12, 0.72, 0.76)
 
-    # --- Battle, Round Result, Match End & Rewards ---
-    battle_hud_region: Region = (0.30, 0.02, 0.40, 0.12)  # TODO(calibrate)
-    round_result_region: Region = (0.25, 0.14, 0.50, 0.34)  # TODO(calibrate)
-    round_result_continue_region: Region = (0.34, 0.76, 0.32, 0.16)  # TODO(calibrate)
-    match_end_region: Region = (0.22, 0.12, 0.56, 0.56)  # TODO(calibrate)
-    rewards_panel_region: Region = (0.14, 0.12, 0.72, 0.76)  # TODO(calibrate)
+    # First visit only. Use a distinctive fragment of each tooltip rather
+    # than blindly advancing the whole tutorial over an already active board.
+    tutorial_prompts: tuple[tuple[str, int, int], ...] = (
+        ("选择想要使用", 110, 102),
+        ("可以查看当前选择", 526, 347),
+        ("选定异象后点击", 853, 506),
+        ("游戏分为常规赛", 225, 90),
+        ("每个回合战斗开始", 302, 274),
+        ("如果没有心仪", 232, 447),
+        ("这里是异象战斗", 701, 201),
+        ("这里是仓库", 675, 390),
+        ("这里可以查看当前", 510, 385),
+        ("当准备完毕", 583, 494),
+    )
 
-    # --- State OCR Keywords ---  # TODO(calibrate)
+    # --- State OCR Keywords ---
     state_keywords: dict[str, tuple[str, ...]] = field(
         default_factory=lambda: {
             "event_hub": ("活动", "限时活动", "活动中心", "异象竞逐"),
@@ -91,18 +102,26 @@ class CalibrationConfig:
             "expand_grid": ("扩容", "扩展背包", "选择格子", "解锁格位", "确认扩容"),
             "prep_shop": ("开始战斗", "刷新", "商店", "备战"),
             "in_battle": ("战斗中", "自动战斗", "回合战斗", "加速", "跳过战斗"),
-            "round_result": ("回合胜利", "回合失败", "本回合胜利", "本回合失败", "战斗胜利", "战斗失败"),
+            "round_result": (
+                "回合胜利",
+                "回合失败",
+                "本回合胜利",
+                "本回合失败",
+                "战斗胜利",
+                "战斗失败",
+            ),
             "match_end": ("对局结束", "挑战结束", "最终结算", "本次战绩", "返回大厅", "再来一局"),
             "rewards": ("活动奖励", "任务奖励", "积分奖励", "一键领取", "全部领取"),
         }
     )
 
-    # --- Color / HSV Thresholds for Badges & Grid Cells ---  # TODO(calibrate)
-    up_badge_hsv: HSVRange = HSVRange((15, 130, 150), (38, 255, 255), min_ratio=0.03)
-    shop_lock_hsv: HSVRange = HSVRange((95, 110, 110), (130, 255, 255), min_ratio=0.04)
+    # --- Color / HSV Thresholds for Badges & Grid Cells ---
+    up_red_blue_delta: float = 25
+    lock_white_ratio: float = 0.30
+    icon_max_error: float = 9
     expandable_cell_hsv: HSVRange = HSVRange((40, 90, 120), (85, 255, 255), min_ratio=0.14)
     occupied_cell_hsv: HSVRange = HSVRange((0, 55, 85), (179, 255, 255), min_ratio=0.28)
-    locked_cell_max_v: float = 58.0  # Mean V below this indicates locked/dark grid cell.
+    locked_cell_max_v: float = 104.0  # Mean V below this indicates locked/dark grid cell.
 
 
 CALIBRATION = CalibrationConfig()
@@ -121,12 +140,12 @@ CALIBRATION_CHECKLIST: tuple[dict[str, str], ...] = (
     {
         "item": "event_home_* & character_select_*",
         "target": "活动主页模式切换、领奖与选角界面",
-        "verify": "确认「常规赛」「挑战赛」「继续对局」「开始对局」「分解者」「棉绒绒」及确认按钮 ROI",
+        "verify": "核对前往竞技、开始竞技和选角。常规赛八胜后可选挑战赛或离开",
     },
     {
         "item": "expand_grid_title_region & expand_grid_confirm_region & expandable_cell_hsv",
         "target": "回合背包扩容界面",
-        "verify": "确认扩容提示标题、高亮可选格 HSV 阈值以及确认按钮位置",
+        "verify": "实测第 3、5 回合自动扩至 6×4、7×5，只有可选格明确高亮才执行手选",
     },
     {
         "item": "hud_gold_region / hud_round_region / hud_wins_region",
@@ -139,8 +158,8 @@ CALIBRATION_CHECKLIST: tuple[dict[str, str], ...] = (
         "verify": "核对 4 格卡片名称/价格/UP 角标/锁定态与刷新费用识别",
     },
     {
-        "item": "backpack_grid_region (8x5) & warehouse_grid_region (8x3)",
-        "target": "8×5 背包与 8×3 仓库外框坐标",
+        "item": "backpack_grid_region (7x5) & warehouse_grid_region (7x3)",
+        "target": "7×5 背包与 7×3 仓库外框坐标",
         "verify": "确认外框四边紧贴网格，(row,col) 格心准确落在每格正中",
     },
     {
@@ -156,7 +175,7 @@ CALIBRATION_CHECKLIST: tuple[dict[str, str], ...] = (
     {
         "item": "battle_hud_region / round_result_* / match_end_region / rewards_panel_region",
         "target": "战斗等待、回合结算、整局结算与活动领奖",
-        "verify": "确认战斗态不会误判为备战态，胜负结算与一键领奖可安全闭环返回大世界",
+        "verify": "确认战斗态不会误判为备战态，核对结算奖励和离开后大世界状态",
     },
 )
 
@@ -171,6 +190,7 @@ class GameState(StrEnum):
     EVENT_HUB = "EVENT_HUB"
     EVENT_HOME = "EVENT_HOME"
     CHARACTER_SELECT = "CHARACTER_SELECT"
+    TUTORIAL = "TUTORIAL"
     EXPAND_GRID = "EXPAND_GRID"
     PREP_SHOP = "PREP_SHOP"
     IN_BATTLE = "IN_BATTLE"
@@ -242,6 +262,7 @@ class BoardObservation:
     backpack: GridObservation | None = None
     warehouse: GridObservation | None = None
     raw_texts: list[str] = field(default_factory=list)
+    cards_earned: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -266,6 +287,7 @@ class BoardObservation:
             "backpack": self.backpack.summary() if self.backpack else None,
             "warehouse": self.warehouse.summary() if self.warehouse else None,
             "raw_texts": self.raw_texts[:40],
+            "cards_earned": self.cards_earned,
         }
 
 
@@ -314,10 +336,19 @@ def classify_screen(
 
     kw = cal.state_keywords
 
+    if _contains_any(valid, tuple(p[0] for p in cal.tutorial_prompts)):
+        return GameState.TUTORIAL
     # Highest specificity modal / terminal screens first.
+    if _contains_any(valid, ("结算奖励", "胜利场数", "重来机会")) and _contains_any(
+        _hits_in(valid, cal.settlement_actions_region), ("离开",)
+    ):
+        return GameState.MATCH_END
     if _contains_any(_hits_in(valid, cal.match_end_region), kw["match_end"]):
         return GameState.MATCH_END
-    if _contains_any(_hits_in(valid, cal.round_result_region), kw["round_result"]):
+    if _contains_any(_hits_in(valid, cal.round_result_region), kw["round_result"]) or (
+        _contains_any(valid, ("胜利场数", "重来机会"))
+        and _contains_any(valid, ("下一回合", "继续挑战", "结算"))
+    ):
         return GameState.ROUND_RESULT
     if _contains_any(_hits_in(valid, cal.expand_grid_title_region), kw["expand_grid"]):
         return GameState.EXPAND_GRID
@@ -327,7 +358,7 @@ def classify_screen(
     # Character select before event home (both may mention activity title).
     char_title = _hits_in(valid, cal.character_select_title_region)
     char_cards = _hits_in(valid, cal.character_cards_region)
-    if _contains_any(char_title, ("选择角色", "选择参赛角色")) or (
+    if _contains_any(char_title, ("选择角色", "选择参赛角色", "出生核心道具")) or (
         _contains_any(char_cards, ("分解者",)) and _contains_any(char_cards, ("棉绒绒",))
     ):
         return GameState.CHARACTER_SELECT
@@ -342,6 +373,11 @@ def classify_screen(
     # Active combat HUD.
     if _contains_any(_hits_in(valid, cal.battle_hud_region), kw["in_battle"]) or _contains_any(
         valid, ("战斗中", "自动战斗", "跳过战斗")
+    ):
+        return GameState.IN_BATTLE
+
+    if _contains_any(_hits_in(valid, cal.battle_hud_region), ("回合",)) and _contains_any(
+        valid, ("增益", "减益")
     ):
         return GameState.IN_BATTLE
 
@@ -364,6 +400,19 @@ def classify_screen(
         return GameState.EVENT_HUB
 
     return GameState.UNKNOWN
+
+
+CARD_LIMIT = 4200
+
+
+def earned_cards(hits: list[TextHit], cal: CalibrationConfig = CALIBRATION) -> int | None:
+    """Lifetime progress on the event page. The store balance decreases on redemption."""
+    for hit in _hits_in(hits, cal.cards_earned_region):
+        text = re.sub(r"[，,\s]", "", hit.text)
+        match = re.fullmatch(r"(\d{1,4})/4200", text)
+        if match and int(match[1]) <= CARD_LIMIT:
+            return int(match[1])
+    return None
 
 
 def parse_hud_metrics(
@@ -397,7 +446,9 @@ def parse_hud_metrics(
             wins = int(match.group(1))
             break
 
-    for hit in _hits_in(hits, cal.shop_refresh_cost_region):
+    for hit in _hits_in(hits, cal.shop_refresh_cost_region) + _hits_in(
+        hits, cal.shop_refresh_button_region
+    ):
         text = normalized_text(hit.text)
         if "免费" in text:
             refresh_cost = 0
@@ -410,24 +461,66 @@ def parse_hud_metrics(
     return gold, round_no, wins, refresh_cost
 
 
-def _hsv_match_ratio(pixels: Any, region: Region, hsv_range: HSVRange) -> float:
-    if pixels is None:
-        return 0.0
-    try:
-        import cv2
-        import numpy as np
-    except Exception:
-        return 0.0
-    h, w = pixels.shape[:2]
-    x, y, rw, rh = pixel_roi(region, w, h)
-    if rw <= 0 or rh <= 0:
-        return 0.0
-    crop = pixels[y : y + rh, x : x + rw]
-    if crop.size == 0:
-        return 0.0
-    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-    mask = cv2.inRange(hsv, np.array(hsv_range.low, dtype=np.uint8), np.array(hsv_range.high, dtype=np.uint8))
-    return float((mask > 0).mean())
+# 同一件物品在商店只有图标，点击弹窗才有名称。以下顺序对应 shop.png
+# 中各 18×18 裁剪，只包含图标，不含价格、稀有度、锁定、UP 或玩家信息。
+SHOP_ICONS = (
+    "腐蚀斩击",
+    "绵绵护符",
+    "怀表",
+    "大防御家！",
+    "大肉包",
+    "净化守护含片",
+    "噗卡好梦棉花糖",
+    "火腿",
+    "托盘",
+    "垃圾袋",
+    "腐朽护符",
+    "原木书桌",
+    "分解射线",
+    "武器架",
+    "剑士肩甲",
+    "冰点冷萃",
+    "坂井蜜瓜包",
+    "锈迹护腕",
+    "陨铁",
+    "大摆钟",
+    "盾纹徽章",
+    "学识宝石",
+    "双效针",
+    "柠檬水",
+    "治疗宝石",
+    "解毒丸",
+    "动感冰川",
+    "清凉凉提神药",
+)
+
+
+@lru_cache(maxsize=1)
+def _shop_icons():
+    import cv2
+    import numpy as np
+
+    data = Path(__file__).with_name("shop.png").read_bytes()
+    sheet = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    return np.stack(np.hsplit(sheet, len(SHOP_ICONS))).astype(np.float32)
+
+
+def _read_card(pixels, region, cal):
+    import cv2
+    import numpy as np
+
+    height, width = pixels.shape[:2]
+    x, y, w, h = pixel_roi(region, width, height)
+    card = cv2.resize(pixels[y : y + h, x : x + w], (256, 170))
+    icon = cv2.resize(card[8:128, 68:188], (18, 18), interpolation=cv2.INTER_AREA)
+    errors = np.mean(np.abs(_shop_icons() - icon), axis=(1, 2, 3))
+    index = int(errors.argmin())
+    name = SHOP_ICONS[index] if errors[index] < cal.icon_max_error else None
+    badge = card[8:32, 222:246].astype(np.float32)
+    has_up = float((badge[:, :, 2] - badge[:, :, 0]).mean()) > cal.up_red_blue_delta
+    locked = float((card[144:164, 221:236].min(axis=2) > 180).mean()) > cal.lock_white_ratio
+    sold = float(card[17:42, 24:54].mean()) < 125
+    return name, has_up, locked, sold
 
 
 def parse_shop_slots(
@@ -441,14 +534,16 @@ def parse_shop_slots(
         slot_hits = _hits_in(hits, region, min_score=0.55)
         center = region_center(region)
         sold_out = _contains_any(slot_hits, ("已售罄", "售罄", "已购买"))
-        locked = _contains_any(slot_hits, ("已锁定", "锁定")) or (
-            _hsv_match_ratio(frame_pixels, region, cal.shop_lock_hsv) >= cal.shop_lock_hsv.min_ratio
+        icon_name, up_icon, lock_icon, sold_icon = (
+            _read_card(frame_pixels, region, cal)
+            if frame_pixels is not None
+            else (None, False, False, False)
         )
-        has_up = any(
+        sold_out |= sold_icon
+        locked = lock_icon or _contains_any(slot_hits, ("已锁定", "锁定"))
+        has_up = up_icon or any(
             re.search(r"(?<![a-z])up(?![a-z])|升级|可合成", normalized_text(h.text).lower())
             for h in slot_hits
-        ) or (
-            _hsv_match_ratio(frame_pixels, region, cal.up_badge_hsv) >= cal.up_badge_hsv.min_ratio
         )
 
         price: int | None = None
@@ -457,16 +552,16 @@ def parse_shop_slots(
             txt = normalized_text(hit.text)
             if not txt or txt.lower() in {"up", "已锁定", "锁定", "已售罄", "售罄", "已购买"}:
                 continue
-            if re.fullmatch(r"[\$¥￥]?\d+金?", txt):
+            if re.fullmatch(r"[xX×*\$¥￥]?\d+金?", txt):
                 price = _extract_first_int(txt)
                 continue
             name_candidates.append(hit.text.strip())
 
-        raw_name = " ".join(name_candidates).strip()
-        resolved = resolve_item(raw_name) if raw_name else None
+        raw_name = icon_name or " ".join(name_candidates).strip()
+        resolved = resolve_item(raw_name) if len(raw_name) > 1 else None
         if resolved is None:
             for candidate in name_candidates:
-                resolved = resolve_item(candidate)
+                resolved = resolve_item(candidate) if len(candidate) > 1 else None
                 if resolved is not None:
                     raw_name = candidate
                     break
@@ -530,8 +625,11 @@ def detect_grid_cells(
             mean_v = float(hsv[:, :, 2].mean())
             exp_ratio = float((cv2.inRange(hsv, exp_low, exp_high) > 0).mean())
             occ_ratio = float((cv2.inRange(hsv, occ_low, occ_high) > 0).mean())
-            if exp_ratio >= cal.expandable_cell_hsv.min_ratio:
+            if exp_ratio >= cal.expandable_cell_hsv.min_ratio and hsv[:, :, 2].std() < 14:
                 row_states.append("expandable")
+            elif float(crop.std()) > 24:
+                # 白色、黑色和棕色道具也有高对比图标，不能仅靠饱和度。
+                row_states.append("occupied")
             elif mean_v < cal.locked_cell_max_v:
                 row_states.append("locked")
             elif occ_ratio >= cal.occupied_cell_hsv.min_ratio:
@@ -551,24 +649,36 @@ async def observe_board(
 ) -> BoardObservation:
     """Capture one frame and parse state, HUD metrics, 4 shop slots, and both grids."""
     frame = await game.frame(fresh=fresh)
-    hits = await game.texts(FULL, fresh=False)
-    is_map = False
-    if hasattr(game, "map_ready"):
-        try:
-            is_map = bool(await game.map_ready())
-        except Exception:
-            is_map = False
-    state = classify_screen(hits, map_ready=is_map, cal=cal)
-    gold, round_no, wins, refresh_cost = parse_hud_metrics(hits, cal=cal)
     pixels = getattr(frame, "pixels", None)
+    # On low_cpu the battlefield is expensive to OCR. During prep detect the
+    # turquoise shop frame, then only read its column, header and start button.
+    hits = []
+    if pixels is not None and hasattr(game, "strip_texts"):
+        h, w = pixels.shape[:2]
+        border = pixels[int(0.15 * h) : int(0.25 * h), int(0.028 * w) : int(0.034 * w)]
+        if border.size and border[:, :, 0].mean() - border[:, :, 2].mean() > 32:
+            hits = await game.strip_texts(cal.shop_panel_region)
+            hits += await game.strip_texts(cal.event_home_mode_region)
+            hits += await game.strip_texts(cal.shop_start_battle_region)
+    state = classify_screen(hits, map_ready=False, cal=cal)
+    if state != GameState.PREP_SHOP:
+        hits = await game.texts(FULL, fresh=False)
+        state = classify_screen(hits, map_ready=False, cal=cal)
+        if state == GameState.UNKNOWN and hasattr(game, "map_ready") and await game.map_ready():
+            state = GameState.OVERWORLD
+    gold, round_no, wins, refresh_cost = (
+        parse_hud_metrics(hits, cal=cal)
+        if state == GameState.PREP_SHOP
+        else (None, None, None, None)
+    )
     shop_slots = parse_shop_slots(hits, pixels, cal=cal) if state == GameState.PREP_SHOP else []
     backpack = (
-        detect_grid_cells(pixels, cal.backpack_grid_region, rows=5, cols=8, cal=cal)
+        detect_grid_cells(pixels, cal.backpack_grid_region, rows=5, cols=7, cal=cal)
         if state in (GameState.PREP_SHOP, GameState.EXPAND_GRID)
         else None
     )
     warehouse = (
-        detect_grid_cells(pixels, cal.warehouse_grid_region, rows=3, cols=8, cal=cal)
+        detect_grid_cells(pixels, cal.warehouse_grid_region, rows=3, cols=7, cal=cal)
         if state == GameState.PREP_SHOP
         else None
     )

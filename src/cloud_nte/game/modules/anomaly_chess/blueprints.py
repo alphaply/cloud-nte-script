@@ -26,9 +26,9 @@ def normalize_item_key(raw: str) -> str:
 class ItemMeta:
     """Standard metadata for an 「异象竞逐」 shop/board item.
 
-    Note: Grid sizes (width, height) follow initial design assumptions and are
-    isolated here so live dev-console calibration can adjust individual items
-    without touching strategy code.  # TODO(calibrate): verify exact cell shapes
+    The desk and weapon rack reserve their bounding rectangles to prevent
+    overlaps at the expense of a few unused slots. Prices vary by quality.
+    Shop purchases always require a current price read from the live frame.
     """
 
     id: str
@@ -55,7 +55,7 @@ class ItemMeta:
 
 @dataclass(frozen=True)
 class AnchorSpec:
-    """Recommended graduation grid placement on the 8x5 backpack."""
+    """Recommended graduation grid placement on the 7x5 backpack."""
 
     item_name: str
     row: int
@@ -115,23 +115,23 @@ _ITEM_LIST: tuple[ItemMeta, ...] = (
         rotatable=True,
         tags=("weapon", "poison", "decomposer_core"),
         link_preferences={"clock": 4.0, "poison": 3.0, "原木书桌": 3.5, "腐朽护符": 4.5},
-        base_cost=4,
+        base_cost=3,
     ),
     ItemMeta(
         id="pocket_watch",
         name="怀表",
-        aliases=("怀表表", "老怀表"),
+        aliases=("老旧怀表", "怀表表", "老怀表"),
         width=1,
         height=1,
         rotatable=False,
         tags=("clock", "relic", "universal_core"),
         link_preferences={"weapon": 4.0, "poison": 3.0, "burst": 4.0, "原木书桌": 2.5},
-        base_cost=4,
+        base_cost=2,
     ),
     ItemMeta(
         id="ham",
         name="火腿",
-        aliases=("大火腿", "烤火腿"),
+        aliases=("发霉的火腿", "大火腿", "烤火腿"),
         width=2,
         height=1,
         rotatable=True,
@@ -143,18 +143,18 @@ _ITEM_LIST: tuple[ItemMeta, ...] = (
         id="trash_bag",
         name="垃圾袋",
         aliases=("黑垃圾袋", "垃圾代"),
-        width=2,
-        height=2,
+        width=1,
+        height=1,
         rotatable=False,
         tags=("relic", "poison", "decomposer_core"),
         link_preferences={"poison": 3.5, "food": 2.0, "腐朽护符": 4.0, "腐蚀斩击": 3.5},
-        base_cost=4,
+        base_cost=2,
     ),
     ItemMeta(
         id="decompose_ray",
         name="分解射线",
         aliases=("分解线", "分解射"),
-        width=2,
+        width=3,
         height=1,
         rotatable=True,
         tags=("weapon", "poison"),
@@ -195,12 +195,24 @@ _ITEM_LIST: tuple[ItemMeta, ...] = (
         base_cost=2,
     ),
     ItemMeta(
+        id="melon_bun",
+        name="坂井蜜瓜包",
+        tags=("food",),
+        base_cost=2,
+    ),
+    ItemMeta(id="candy", name="噗卡好梦棉花糖", tags=("food",), base_cost=2),
+    ItemMeta(id="lozenge", name="净化守护含片", tags=("medicine",), base_cost=2),
+    ItemMeta(id="stimulant", name="清凉凉提神药", tags=("medicine",), base_cost=2),
+    ItemMeta(id="antidote", name="解毒丸", tags=("medicine",), base_cost=2),
+    ItemMeta(id="dual_injection", name="双效针", width=2, rotatable=True, tags=("medicine",)),
+    ItemMeta(id="defense", name="大防御家！", tags=("medicine",), base_cost=2),
+    ItemMeta(
         id="iced_cold_brew",
         name="冰点冷萃",
         aliases=("冷萃", "冰点冷", "冰点冷翠"),
         width=1,
-        height=2,
-        rotatable=True,
+        height=1,
+        rotatable=False,
         tags=("food", "drink", "medicine", "decomposer_core"),
         link_preferences={"food": 2.5, "medicine": 2.5, "原木书桌": 3.5, "托盘": 3.0},
         base_cost=4,
@@ -209,7 +221,7 @@ _ITEM_LIST: tuple[ItemMeta, ...] = (
         id="wooden_desk",
         name="原木书桌",
         aliases=("书桌", "原木桌", "原木书"),
-        width=2,
+        width=4,
         height=2,
         rotatable=False,
         tags=("furniture", "support", "universal_core"),
@@ -227,18 +239,18 @@ _ITEM_LIST: tuple[ItemMeta, ...] = (
         name="锈迹护腕",
         aliases=("锈迹腕", "护腕"),
         width=1,
-        height=1,
-        rotatable=False,
+        height=2,
+        rotatable=True,
         tags=("armor", "shield"),
         link_preferences={"armor": 2.5, "原木书桌": 2.0},
-        base_cost=3,
+        base_cost=4,
     ),
     ItemMeta(
         id="swordsman_pauldron",
         name="剑士肩甲",
         aliases=("肩甲", "剑士肩"),
-        width=2,
-        height=1,
+        width=1,
+        height=2,
         rotatable=True,
         tags=("armor", "shield"),
         link_preferences={"weapon": 2.5, "armor": 2.5, "原木书桌": 2.5},
@@ -248,9 +260,9 @@ _ITEM_LIST: tuple[ItemMeta, ...] = (
         id="healing_gem",
         name="治疗宝石",
         aliases=("治愈宝石", "治疗石"),
-        width=1,
+        width=2,
         height=1,
-        rotatable=False,
+        rotatable=True,
         tags=("gem", "medicine", "sustain"),
         link_preferences={"food": 2.0, "medicine": 2.5, "armor": 2.0},
         base_cost=4,
@@ -258,7 +270,7 @@ _ITEM_LIST: tuple[ItemMeta, ...] = (
     ItemMeta(
         id="dynamic_glacier",
         name="动感冰川",
-        aliases=("冰川", "动感冰"),
+        aliases=("劲爽「冰川」", "冰川", "动感冰"),
         width=1,
         height=2,
         rotatable=True,
@@ -269,10 +281,10 @@ _ITEM_LIST: tuple[ItemMeta, ...] = (
     ItemMeta(
         id="lemonade",
         name="柠檬水",
-        aliases=("冰柠檬水", "柠檬"),
+        aliases=("柠檬气泡水", "冰柠檬水", "柠檬"),
         width=1,
-        height=1,
-        rotatable=False,
+        height=2,
+        rotatable=True,
         tags=("food", "drink"),
         link_preferences={"托盘": 3.0, "food": 2.0},
         base_cost=2,
@@ -315,9 +327,9 @@ _ITEM_LIST: tuple[ItemMeta, ...] = (
         id="knowledge_gem",
         name="学识宝石",
         aliases=("知识宝石", "学识石"),
-        width=1,
+        width=2,
         height=1,
-        rotatable=False,
+        rotatable=True,
         tags=("gem", "support"),
         link_preferences={"原木书桌": 3.0, "clock": 2.5, "relic": 2.0},
         base_cost=4,
@@ -326,9 +338,9 @@ _ITEM_LIST: tuple[ItemMeta, ...] = (
         id="shield_emblem",
         name="盾纹徽章",
         aliases=("盾徽章", "盾纹徽"),
-        width=1,
+        width=2,
         height=1,
-        rotatable=False,
+        rotatable=True,
         tags=("armor", "relic"),
         link_preferences={"armor": 2.5, "原木书桌": 2.5, "武器架": 2.0},
         base_cost=3,
@@ -463,7 +475,7 @@ def resolve_item(raw_text: str, *, min_similarity: float = 0.72) -> ItemMeta | N
         return _ALIAS_INDEX[key]
     # Substring check (longer keys first to avoid short accidental hits).
     for alias_key, meta in sorted(_ALIAS_INDEX.items(), key=lambda kv: len(kv[0]), reverse=True):
-        if len(alias_key) >= 2 and (alias_key in key or key in alias_key):
+        if len(alias_key) >= 2 and alias_key in key:
             return meta
     best_meta: ItemMeta | None = None
     best_ratio = 0.0
@@ -493,6 +505,7 @@ DECOMPOSER_BLUEPRINT = ArchetypeBlueprint(
             stage="early_1_4",
             priority_items=("腐蚀斩击", "怀表", "火腿", "垃圾袋"),
             secondary_items=("分解射线", "托盘", "腐朽护符", "大肉包", "冰点冷萃"),
+            secondary_tags=("food",),
             max_out_items=("腐蚀斩击", "怀表", "火腿", "垃圾袋"),
         ),
         "mid_4_8": StageRule(
@@ -526,21 +539,21 @@ DECOMPOSER_BLUEPRINT = ArchetypeBlueprint(
         ),
     },
     anchors=(
-        AnchorSpec("原木书桌", row=1, col=3, rotation=0, priority=20),
+        AnchorSpec("原木书桌", row=3, col=3, rotation=0, priority=20),
         AnchorSpec("腐蚀斩击", row=1, col=1, rotation=0, priority=22),
         AnchorSpec("怀表", row=2, col=2, rotation=0, priority=21),
         AnchorSpec("腐朽护符", row=2, col=1, rotation=0, priority=20),
         AnchorSpec("垃圾袋", row=3, col=1, rotation=0, priority=19),
-        AnchorSpec("火腿", row=3, col=3, rotation=0, priority=18),
+        AnchorSpec("火腿", row=0, col=1, rotation=0, priority=18),
         AnchorSpec("冰点冷萃", row=1, col=5, rotation=0, priority=18),
-        AnchorSpec("托盘", row=4, col=3, rotation=0, priority=14),
-        AnchorSpec("大肉包", row=3, col=5, rotation=0, priority=12),
-        AnchorSpec("治疗宝石", row=4, col=5, rotation=0, priority=10),
-        AnchorSpec("分解射线", row=0, col=1, rotation=0, priority=11),
-        AnchorSpec("锈迹护腕", row=0, col=3, rotation=0, priority=10),
-        AnchorSpec("剑士肩甲", row=0, col=4, rotation=0, priority=10),
+        AnchorSpec("托盘", row=4, col=0, rotation=0, priority=14),
+        AnchorSpec("大肉包", row=3, col=2, rotation=0, priority=12),
+        AnchorSpec("治疗宝石", row=2, col=0, rotation=1, priority=10),
+        AnchorSpec("分解射线", row=0, col=4, rotation=0, priority=11),
+        AnchorSpec("锈迹护腕", row=1, col=3, rotation=0, priority=10),
+        AnchorSpec("剑士肩甲", row=1, col=4, rotation=0, priority=10),
         AnchorSpec("动感冰川", row=1, col=6, rotation=0, priority=9),
-        AnchorSpec("柠檬水", row=3, col=6, rotation=0, priority=8),
+        AnchorSpec("柠檬水", row=0, col=0, rotation=0, priority=8),
     ),
 )
 
@@ -584,9 +597,9 @@ COTTON_FLUFF_BLUEPRINT = ArchetypeBlueprint(
         AnchorSpec("大摆钟", row=1, col=5, rotation=0, priority=21),
         AnchorSpec("原木书桌", row=3, col=3, rotation=0, priority=20),
         AnchorSpec("薄荷料理", row=3, col=1, rotation=0, priority=16),
-        AnchorSpec("托盘", row=4, col=1, rotation=0, priority=12),
-        AnchorSpec("学识宝石", row=3, col=5, rotation=0, priority=14),
-        AnchorSpec("盾纹徽章", row=4, col=5, rotation=0, priority=13),
+        AnchorSpec("托盘", row=4, col=0, rotation=0, priority=12),
+        AnchorSpec("学识宝石", row=0, col=0, rotation=0, priority=14),
+        AnchorSpec("盾纹徽章", row=1, col=0, rotation=1, priority=13),
         AnchorSpec("碎甲风暴", row=0, col=3, rotation=0, priority=15),
         AnchorSpec("竹本！Vitamin！", row=0, col=2, rotation=0, priority=12),
         AnchorSpec("陨铁", row=0, col=5, rotation=0, priority=11),
@@ -660,7 +673,10 @@ def should_upgrade(blueprint: ArchetypeBlueprint, stage: StageKind, item: ItemMe
         challenge_rule = blueprint.stage_rule("challenge")
         if item.name in rule.max_out_items or item.name in challenge_rule.max_out_items:
             return True
-        if set(item.tags) & set(challenge_rule.max_out_tags) and item.name not in challenge_rule.keep_base_only_items:
+        if (
+            set(item.tags) & set(challenge_rule.max_out_tags)
+            and item.name not in challenge_rule.keep_base_only_items
+        ):
             return True
     return False
 
