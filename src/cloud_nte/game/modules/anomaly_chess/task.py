@@ -848,7 +848,13 @@ async def anomaly_chess(
         if obs.state == GameState.PREP_SHOP:
             if rounds_this_match == 0 and obs.round_no and obs.round_no > 1:
                 # The game preserves wins when a run resumes from 继续竞技.
-                metrics.wins += obs.wins or 0
+                # Even in challenge the banner says 常规赛. The denominator
+                # changes from eight to four only after winning regular play.
+                challenge = challenge or (
+                    obs.round_no >= 9
+                    and any("/4" in t.replace(" ", "") for t in obs.raw_texts if "胜" in t)
+                )
+                metrics.wins += (obs.wins or 0) + (8 if challenge else 0)
                 rounds_this_match = obs.round_no - 1
             if rounds_this_match >= cfg.max_rounds_per_match:
                 raise TaskError("anomaly_chess_round_limit", "已达单局回合上限，保留当前对局")

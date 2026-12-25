@@ -1010,3 +1010,14 @@ async def test_battle_fade_cannot_reopen_activities_before_settlement(monkeypatc
     obs = await task.wait_battle_end(SimpleNamespace(), AnomalyChessConfig(), poll_interval=0)
     assert obs.state == GameState.ROUND_RESULT
     assert sequence.await_count == 2
+
+
+@pytest.mark.parametrize("caption", ["取消匹配", "匹配进行中"])
+def test_matchmaking_keeps_the_shop_visible_but_requires_no_more_input(caption):
+    cal = CALIBRATION
+    hits = [
+        _hit("常规赛", cal.event_home_mode_region), _hit("第13回合", cal.hud_round_region),
+        _hit("胜3/4", cal.hud_wins_region), _hit("商店", cal.shop_panel_region),
+        _hit("刷新", cal.shop_refresh_button_region), _hit(caption, cal.shop_start_battle_region),
+    ]
+    assert classify_screen(hits) == GameState.IN_BATTLE

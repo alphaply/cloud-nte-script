@@ -832,7 +832,7 @@ class PrepDecisionEngine:
         """Choose the single highest-priority next action for the current prep screen."""
         blueprint = get_blueprint(config.archetype)
         stage = stage_for_round(obs.round_no, config.mode)
-        if "常规赛" in obs.raw_texts and (obs.round_no or 0) > 8:
+        if config.mode != "challenge" and "常规赛" in obs.raw_texts and (obs.round_no or 0) > 8:
             stage = "mid_4_8"
         gold = obs.gold if obs.gold is not None else 0
 

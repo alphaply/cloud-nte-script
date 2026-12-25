@@ -370,6 +370,13 @@ def classify_screen(
     ):
         return GameState.CHARACTER_SELECT
 
+    # The matchmaking overlay retains the whole shop for several seconds.
+    # It replaces Start with Cancel. Wait passively just like in combat.
+    if _contains_any(_hits_in(valid, cal.shop_start_battle_region), ("取消匹配",)) or _contains_any(
+        valid, ("匹配进行中",)
+    ):
+        return GameState.IN_BATTLE
+
     # Prep / shop screen: require Start Battle or Refresh button in expected areas.
     if _contains_any(_hits_in(valid, cal.shop_start_battle_region), ("开始战斗", "开战")) or (
         _contains_any(_hits_in(valid, cal.shop_refresh_button_region), ("刷新",))
@@ -690,7 +697,7 @@ async def observe_board(
             hits += await game.strip_texts(cal.event_home_mode_region)
             hits += await game.strip_texts(cal.shop_start_battle_region)
     state = classify_screen(hits, map_ready=False, cal=cal)
-    if state != GameState.PREP_SHOP:
+    if state not in (GameState.PREP_SHOP, GameState.IN_BATTLE):
         hits = await game.texts(FULL, fresh=False)
         state = classify_screen(hits, map_ready=False, cal=cal)
         if state == GameState.UNKNOWN and hasattr(game, "map_ready") and await game.map_ready():
