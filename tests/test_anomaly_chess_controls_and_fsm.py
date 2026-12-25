@@ -899,6 +899,52 @@ async def test_hotkey_does_not_open_neighboring_event():
     assert len([a for a in game.actions if a[0] == "tap"]) == 1
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("after_click", "expected_retries"),
+    [("same", 1), ("stuck", 2), ("other_event", 0), ("other_progress", 0), ("other_button", 0)],
+)
+async def test_entry_rechecks_the_same_activity_before_retry(monkeypatch, after_click, expected_retries):
+    from cloud_nte.game.modules.anomaly_chess import task
+    from cloud_nte.runtime.browser import TaskError
+
+    cal = CALIBRATION
+
+    def hub(title="异象竞逐", cards="4,200/4,200", button="前往竞技"):
+        return ScriptedScene(
+            map_ready=False,
+            hits=[
+                _hit("活动", cal.event_hub_title_region),
+                _hit("异象竞逐", cal.event_hub_sidebar_region),
+                _hit(title, cal.event_home_title_region),
+                _hit(button, cal.event_hub_enter_button_region),
+                _hit(cards, cal.cards_earned_region),
+            ],
+        )
+
+    scenes = [hub(), hub(), {
+        "same": hub(),
+        "stuck": hub(),
+        "other_event": hub(title="其他活动"),
+        "other_progress": hub(cards="2,600/4,200"),
+        "other_button": hub(button="继续竞技"),
+    }[after_click]]
+    if after_click == "same":
+        scenes.append(ScriptedScene(False, [_hit("选择角色", cal.character_select_title_region)]))
+    game = ScriptedGame(scenes)
+    monkeypatch.setattr(task.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(task, "time", SimpleNamespace(monotonic=Mock(side_effect=range(0, 70, 5))))
+    config = AnomalyChessConfig(run_mode="fixed_runs")
+    if after_click == "same":
+        result = await task.find_and_enter_activity(game, config)
+        assert result.state == GameState.CHARACTER_SELECT
+    else:
+        with pytest.raises(TaskError, match="未进入活动界面"):
+            await task.find_and_enter_activity(game, config)
+    assert game.actions.count(("emit", "retry_entry")) == expected_retries
+    assert len([a for a in game.actions if a[0] == "tap"]) == 2 + expected_retries
+
+
 def test_shop_icon_at_two_stream_sizes_and_unknown_icon():
     import cv2
 

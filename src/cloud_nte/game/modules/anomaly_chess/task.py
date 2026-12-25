@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from cloud_nte.game.common.results import StepResult, complete
-from cloud_nte.game.common.visual import FULL
+from cloud_nte.game.common.visual import FULL, TextHit
 from cloud_nte.game.modules.anomaly_chess.blueprints import ITEMS, get_blueprint
 from cloud_nte.game.modules.anomaly_chess.config import AnomalyChessConfig
 from cloud_nte.game.modules.anomaly_chess.controls import (
@@ -154,6 +154,24 @@ async def open_event_hub(
     return obs
 
 
+def _activity_entry(hits: list[TextHit], cal: CalibrationConfig) -> TextHit | None:
+    if not any(
+        h.score >= 0.65 and ACTIVITY_TITLE in h.text and in_region(h, cal.event_home_title_region)
+        for h in hits
+    ):
+        return None
+    return next(
+        (
+            h
+            for h in hits
+            if h.score >= 0.65
+            and h.text in ("前往竞技", "继续竞技")
+            and in_region(h, cal.event_hub_enter_button_region)
+        ),
+        None,
+    )
+
+
 async def find_and_enter_activity(
     game: Any,
     config: AnomalyChessConfig,
@@ -187,24 +205,9 @@ async def find_and_enter_activity(
     if obs.state == GameState.EVENT_HUB:
         for attempt in range(3):
             hits = await game.texts(FULL, fresh=attempt > 0)
-            title = any(
-                h.score >= 0.65
-                and ACTIVITY_TITLE in h.text
-                and in_region(h, cal.event_home_title_region)
-                for h in hits
-            )
-            enter_btn = next(
-                (
-                    h
-                    for h in hits
-                    if h.score >= 0.65
-                    and h.text in ("前往竞技", "继续竞技")
-                    and in_region(h, cal.event_hub_enter_button_region)
-                ),
-                None,
-            )
+            enter_btn = _activity_entry(hits, cal)
             cards = earned_cards(hits, cal)
-            if title and enter_btn and (not config.clear_shop or cards is not None):
+            if enter_btn and (not config.clear_shop or cards is not None):
                 break
             await asyncio.sleep(0.5)
         else:
@@ -218,6 +221,7 @@ async def find_and_enter_activity(
             return obs
         await game.tap(enter_btn.x, enter_btn.y, settle=3)
         deadline = time.monotonic() + 50
+        unchanged = retries = 0
         while True:
             obs = await observe_board(game, fresh=True, cal=cal)
             if (
@@ -225,6 +229,23 @@ async def find_and_enter_activity(
                 or time.monotonic() >= deadline
             ):
                 break
+            # A low_cpu stream can miss the first click. Only retry this free
+            # navigation button after two fresh frames of the same activity.
+            if obs.state == GameState.EVENT_HUB and retries < 2 and cards is not None:
+                hits = await game.texts(FULL, fresh=False)
+                current = _activity_entry(hits, cal)
+                if current and current.text == enter_btn.text and earned_cards(hits, cal) == cards:
+                    unchanged += 1
+                    if unchanged == 2:
+                        retries += 1
+                        unchanged = 0
+                        _emit_phase(game, "retry_entry", f"活动入口未响应，第 {retries} 次重试")
+                        await game.tap(current.x, current.y, settle=3)
+                        continue
+                else:
+                    unchanged = 0
+            else:
+                unchanged = 0
             await asyncio.sleep(0.75)
 
     if obs.state not in {
