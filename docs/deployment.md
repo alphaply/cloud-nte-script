@@ -78,6 +78,7 @@ flowchart TD
 | --- | --- |
 | `--port 8876` | 指定监听端口（默认 `8765`） |
 | `--no-open` | 启动后不自动打开浏览器 |
+| `--no-update` | 本次启动跳过自动更新检查（等同于设置 `CLOUD_NTE_AUTO_UPDATE=0`） |
 | `--data-dir "路径"` | 指定账号数据库、登录态、计划与诊断文件目录（也可通过 `CLOUD_NTE_DATA_DIR` 设置） |
 | `--runtime-dir "路径"` | 指定 Chrome 与 OCR 模型目录 |
 | `--prepare-only` | 仅下载/复用依赖并构建 WebUI，完成后退出 |
@@ -101,12 +102,13 @@ Windows 双击 `Start-CloudNTE.cmd`，macOS 双击 `Start.command`，Linux 双�
 
 ## 源码 ZIP 更新
 
-从 v0.1.4.19 起，使用同一个解压目录中的 `start.bat` 或 `sh start.sh` 新启动服务前，启动器会检查 GitHub 正式版本标签。复用正在运行的 WebUI 时跳过更新。它按版本号选择新版，将该提交的源码和依赖准备在原目录的 `.bootstrap/releases/`，准备成功后才记为启用。下载或准备失败会提示并继续启动上次可用版本。需要更新正在运行的服务时，等任务结束后关闭启动窗口，再从原入口启动。服务运行期间不会自行重启。
+使用 `start.bat`、`./start.sh` 或 `cloud-nte` 新启动服务前，自动更新按运行形态分流（复用正在运行的 WebUI 或传入 `--prepare-only` 时跳过）：
 
-- **账号和端口**：默认继续使用原解压目录的 `.data/` 和 `.runtime/`。自定义的 `--data-dir`、`--runtime-dir`、`--port` 等启动参数也会传给新版。后续一直从原目录启动，无需进入缓存目录。
-- **固定当前版本**：在启动前设置环境变量 `CLOUD_NTE_AUTO_UPDATE=0`。已成功启用的版本仍会运行；清除此变量后恢复检查。Git 工作副本沿用开发者自己的更新流程。
-- **从旧 ZIP 迁移**：等任务完成，关闭旧服务，备份旧目录中的 `.data/`。把 v0.1.4.19 或以上版本解压到新目录，将备份的 `.data/` 放入新目录再启动。原来用外置数据目录的用户继续传原来的绝对路径。原目录可留作备份。
-- **空间与恢复**：更新保留已下载的版本。要恢复到旧版，在独立目录解压对应源码，使用升级前备份的数据，并设置 `CLOUD_NTE_AUTO_UPDATE=0` 后启动。
+- **`zip` 预构建包**：从 GitHub Release 拉取预构建 ZIP（已含主 WebUI 与诊断台静态产物，无需 Node.js），经多镜像测速与强制 SHA256 校验后覆盖应用代码；白名单保护 `data/`、`.data/`、`.env`、`.venv`、`.runtime/`、`.bootstrap/` 等用户与运行数据。新版本启动自检失败时，自动从 `.update_backup/` 回滚并跳过该故障版本。
+- **`git` 工作副本**：仅在干净的 `main` 分支上走 `git merge --ff-only`；位于其他分支或存在未提交改动时自动跳过，避免干扰本地开发。
+- **`docker` 容器**：仅检测并提示镜像更新命令（`docker compose pull app && docker compose up -d --wait app`），不在容器内覆盖文件。
+- **跳过或固定版本**：启动时传 `--no-update`，或设置环境变量 `CLOUD_NTE_AUTO_UPDATE=0`；也可在 WebUI「系统设置」调整自动更新开关与自定义镜像前缀。服务运行期间不会自行重启，需等任务结束并关闭旧窗口后再启动。
+- **从旧 ZIP 迁移**：等任务完成，关闭旧服务，备份旧目录中的 `.data/`；解压新版预构建 ZIP 后放回 `.data/` 启动即可，原有外置 `--data-dir` 路径继续沿用。
 
 ## Docker Compose
 
@@ -264,9 +266,11 @@ docker compose -p nte-arm64 down
 
 ## 发版与镜像推送
 
-本项目默认在功能或修复通过验收后直接发版。维护者递增版本号，将提交和版本标签推送到 GitHub，并在同一次发布中更新 GHCR 的版本标签和 `latest`。用户明确指定仅做本地验证或暂缓发布时，按当次要求执行。
+本项目默认在功能或修复通过验收后直接发版。维护者递增版本号，将提交和 `v*` 版本标签推送到 GitHub（或手动触发 `.github/workflows/release.yml`），并在同一次发布中同步 GitHub Release 预构建包与 GHCR 镜像。用户明确指定仅做本地验证或暂缓发布时，按当次要求执行。
 
-发布维护者从 Git 标签指向的提交同时构建 `linux/amd64` 和 `linux/arm64` 镜像，将完整提交 SHA 作为 `BUILD_SHA` 写入镜像。以同名版本标签推送至 `ghcr.io/alphaply/cloud-nte-script`，同时将 `latest` 标签更新到同一摘要。发版时核对两个标签的清单摘要、两个架构的版本与提交，以及管理页的构建提交。单文件 [compose.yaml](../compose.yaml) 默认追踪 `latest`。
+- **GitHub Release 预构建包**：推送 `v*` 标签或触发 `.github/workflows/release.yml` 后，CI 自动构建主 WebUI 与诊断台静态产物，生成预构建 ZIP、`latest.json` 与 `SHA256SUMS.txt` 并发布到 GitHub Release。本地发版前可执行 `uv run python scripts/build_release_zip.py` 验包。
+- **国内加速镜像清单**：加速节点列表托管在 `cloud-nte-docs` 仓库的 `docs/public/downloads/updater/mirrors.json`（体积 <1KB，推送 `main` 即同步 CNB / Netlify / GitHub Pages）。**绝不将大体积 release zip 放进 `cloud-nte-docs` 或 Netlify**。
+- **GHCR Docker 镜像**：从同一 Git 标签指向的提交同时构建 `linux/amd64` 和 `linux/arm64` 镜像，将完整提交 SHA 作为 `BUILD_SHA` 写入镜像。以同名版本标签推送至 `ghcr.io/alphaply/cloud-nte-script`，同时将 `latest` 标签更新到同一摘要。发版时核对两个标签的清单摘要、两个架构的版本与提交，以及管理页的构建提交。单文件 [compose.yaml](../compose.yaml) 默认追踪 `latest`。
 
 手动推送前，执行 `docker login ghcr.io -u <GitHub 用户名>`，在密码提示中输入带 `write:packages` 权限的 GitHub Personal Access Token (classic)。[GHCR 认证说明](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry)
 

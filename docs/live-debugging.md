@@ -51,7 +51,7 @@ uv run python scripts/inspect_game_ui.py --data-dir .data --no-open
 **F8、双击 Esc 或顶栏急停**会中断编排、Agent 或人工输入。交还、切出操控窗口、断开控制连接或心跳超时都会释放键鼠。交还后会话保存新截图，核对现场后手动选择续跑位置。已发出的领奖、赠礼、扣费、扣次数操作先读回执，切勿直接重放。「结束诊断」关闭会话；暂停脚本不会暂停联网游戏。
 
 - **ROI / OCR**：安全观看时在左侧拖框，识别下一张原始游戏帧的归一化 `(x,y,w,h)` 区域，点击命中项复制 `await game.find(...)`。模板以 1920×1080 基准裁剪至 `game-inspection/draft-templates/<name>.png`，可同时对同一帧多尺度测分，最多显示五个候选。自身命中不代表跨场景匹配可靠。
-- **示范录制**：先填名称、接管，再点「录制示范」。可标记检查点，松开键鼠后点「停止并导出」，即可复制编排 JSON、Python 骨架，或填入步骤列表。技能文件在 `agent-skills/macros/<name>.json`，不自动执行。拖动按起终点还原，转向合并短时位移。交还会放弃未保存录制。警车专用「录制营地路线」仍单独校验停车和地图。
+- **示范录制**：先填名称、接管，再点「录制示范」，默认勾选「同步保存操作前后原帧」与「脱敏遮挡 UID/聊天」（已修复左键拖拽中右键并发）。可标记检查点，松开键鼠后点「停止并导出」，即可复制编排 JSON、Python 骨架或填入步骤列表。启用原帧录制时数据包落盘于 `<数据目录>/game-inspection/recordings/<name>_<timestamp>/`（含 `manifest.json`、`events.jsonl`、`macro.json`、`frames/*.png`），意外交还控制会自动保留 `draft` 草稿；未启用原帧时交还会放弃未保存录制。技能文件在 `agent-skills/macros/<name>.json`，不自动执行。拖动按起终点还原，转向合并短时位移。警车专用「录制营地路线」仍单独校验停车和地图。严禁将录制数据包或原始截图提交进 Git。
 - **脱敏 Fixture**：导出到 `game-inspection/fixtures/<主题>_<时间戳>/`，先遮挡底栏 UID 和左下聊天区，再写 `frame.png`、`meta.json` 和可选 `ocr.json`。分享前人工复查其他区域。普通预览、草稿模板不自动遮挡。
 
 ## 右栏「游戏 Agent」

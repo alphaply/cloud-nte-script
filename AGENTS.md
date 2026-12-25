@@ -24,7 +24,8 @@
 
 ### 专项活动与跨仓更新
 
-- 开发专项活动时，在诊断台拉框标记 ROI、录制示范、热重载验证，将稳定流程沉淀为模块或 Tool。导出脱敏 Fixture 编写单测，再回主 WebUI 按实际生产入口做回归。
+- 诊断台「示范录制」支持勾选「同步保存操作前后原帧」与「脱敏遮挡 UID/聊天」（已修复左键拖拽中右键并发）。录制数据包落盘于 `<data_dir>/game-inspection/recordings/<name>_<timestamp>/`（含 `manifest.json`、`events.jsonl`、`macro.json`、`frames/*.png`），意外释放控制时自动保留 `draft` 草稿。
+- **严禁将录制数据包、原始截图或大型二进制文件提交进 Git**（保持仓库轻量）。新版本专项活动统一作为 `ModuleKind` 挂入 `routine_plan`，优先用诊断台录 1 局样本驱动离线 ROI 标定、模板裁剪（严控小图体积）与脱敏 Fixture 单测，热重载验证后再回主 WebUI 按实际生产入口回归。
 - 普通新角色的出招策略与兑换码在 `cloud-nte-docs` 维护并导出，遵循[远端目录 v2 契约](docs/contracts/remote-catalog-v2.md)。主 WebUI 在线同步后即可生效，主程序无需改代码。需要新增动作原语或特殊机制适配器时，在本仓库实现并验收，远端目录始终只提供数据。
 
 ## 警车定位的实机验收
@@ -53,10 +54,12 @@
 - OK-NTE 录制的是本机游戏输入。浏览器端在游戏画面内使用项目的相对鼠标接口 `InputController.move_relative` 或已有的 `CameraSweep` 转动视角，菜单使用绝对坐标点击。鼠标中键执行游戏的锁定或回正，角色被技能带着转身后，中键不能指定电梯的方向。
 - 粉爪 B 在下完楼梯、面对第一部电梯时记录小地图视锥朝向。清场后先对比朝向，原地转回电梯，再前进开门。实机曾从约 0° 转到约 180°，此时直接按 W 会走回楼梯。用转动前后的新画面、门灯或视锥核对结果，浏览器收到输入事件只表示输入已送出。
 
-## Git 发版与 Docker 镜像
+## Git 发版、自动更新与 Docker 镜像
 
-- 功能或修复开发完成并通过本次验收后，默认立即发版：递增版本号，将提交和版本标签推送到 GitHub，并发布下述 GHCR 镜像。用户已授权此流程，无需逐次确认。用户明确要求暂缓发布或仅做本地验证时，按当次要求执行。
-- 每次 Git 发版都从同一提交构建 `linux/amd64` Docker 镜像并推送到 GHCR 仓库 `ghcr.io/alphaply/cloud-nte-script`。镜像标签与 Git 发版标签一致并同步更新 `latest`，`BUILD_SHA` 填写完整提交 SHA。[发版与镜像推送](docs/deployment.md#发版与镜像推送)
+- 功能或修复开发完成并通过本次验收后，默认立即发版：递增版本号，推送提交与 `v*` 标签到 GitHub（或手动触发 `.github/workflows/release.yml`），自动构建主 WebUI 与诊断台静态产物，生成预构建 ZIP、`latest.json`、`SHA256SUMS.txt` 发布至 GitHub Release；本地可用 `uv run python scripts/build_release_zip.py` 验包。用户已授权此流程，无需逐次确认；明确要求暂缓发布或仅做本地验证时按当次要求执行。
+- 每次 Git 发版都从同一提交构建 `linux/amd64` / `linux/arm64` Docker 镜像并推送到 GHCR 仓库 `ghcr.io/alphaply/cloud-nte-script`。镜像标签与 Git 发版标签一致并同步更新 `latest`，`BUILD_SHA` 填写完整提交 SHA。[发版与镜像推送](docs/deployment.md#发版与镜像推送)
+- 自动更新按运行形态分流：`docker` 仅提示镜像更新命令；`git` 仅干净 `main` 分支走 `git merge --ff-only`，非 `main` 或脏工作区自动跳过；`zip` 消费预构建包（免 Node.js），强制校验 SHA256，白名单保护 `data/`、`.data/`、`.env`、`.venv`、`.runtime/` 等用户与运行数据，启动自检失败时自动从 `.update_backup/` 回滚。启动支持 `--no-update` 参数与 `CLOUD_NTE_AUTO_UPDATE=0` 环境变量禁用自动更新。
+- 国内加速镜像节点列表托管在 `cloud-nte-docs` 仓库的 `docs/public/downloads/updater/mirrors.json`（<1KB，推 `main` 即同步 CNB / Netlify / GitHub Pages）；**绝不把大体积 release zip 放进 `cloud-nte-docs` 或 Netlify**。
 - 本地从同一提交重新构建 Compose 镜像。Windows 和 macOS 优先源码运行。更新本地容器时保留已有数据卷、端口和登录配置，确认容器健康后核对管理页面的构建提交。
-- 交付时列出 Git 标签及提交、远端镜像标签及摘要、本地重建结果。远端推送与本地运行状态都核对后再报告发版完成。
+- 交付时列出 Git 标签及提交、Release/远端镜像标签及摘要、本地重建结果。远端推送与本地运行状态都核对后再报告发版完成。
 - Git 提交说明使用中文，按 Conventional Commits 约定加 `feat`、`fix` 等类型前缀。
