@@ -59,7 +59,8 @@ def _extract_config(config: Any) -> AnomalyChessConfig:
 
 
 def _emit_phase(game: Any, phase: str, message: str, **details: Any) -> None:
-    emit = getattr(getattr(game, "ctx", None), "emit", None)
+    ctx = getattr(game, "ctx", None)
+    emit = getattr(ctx, "emit", None)
     if callable(emit):
         emit(
             {
@@ -68,7 +69,9 @@ def _emit_phase(game: Any, phase: str, message: str, **details: Any) -> None:
                 "details": {"phase": phase, "step": "anomaly_chess", **details},
             }
         )
-    log = getattr(getattr(game, "ctx", None), "log", None)
+        # The WebUI already persists task_phase as a visible run event.
+        return
+    log = getattr(ctx, "log", None)
     if callable(log):
         log(f"[异象竞逐] {message}")
 

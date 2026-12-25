@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 import pytest
@@ -959,3 +959,23 @@ async def test_retry_start_neither_repeats_purchases_nor_counts_a_second_round(m
     assert result.details["wins"] == 5
     assert result.details["bought_items"] == 0
     assert ("emit", "retry_start") in game.actions
+
+
+@pytest.mark.parametrize("phase", ["purchase", "battle_start", "round_result"])
+def test_phase_emits_one_visible_message_with_log_only_fallback(phase):
+    from cloud_nte.game.modules.anomaly_chess.task import _emit_phase
+
+    ctx = SimpleNamespace(emit=Mock(), log=Mock())
+    game = SimpleNamespace(ctx=ctx)
+    message = "第 6 回合购入托盘，剩余 58 金币"
+    _emit_phase(game, phase, message, round_no=6)
+    ctx.emit.assert_called_once_with({
+        "type": "task_phase",
+        "message": message,
+        "details": {"step": "anomaly_chess", "phase": phase, "round_no": 6},
+    })
+    ctx.log.assert_not_called()
+
+    del ctx.emit
+    _emit_phase(game, phase, message)
+    ctx.log.assert_called_once_with(f"[异象竞逐] {message}")
