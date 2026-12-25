@@ -10,7 +10,6 @@ import pytest
 from cloud_nte.game.common import event_store
 from cloud_nte.game.common.event_store import EventStore, Offer, StoreLayout
 from cloud_nte.game.common.visual import TextHit
-from cloud_nte.runtime.browser import TaskError
 
 
 def hit(value, point):
@@ -28,7 +27,7 @@ def shop(tmp_path, monkeypatch):
         maximum=(750, 350),
         confirm=(640, 400),
     )
-    store = EventStore("春日商店", "花瓣", tmp_path / "flower.png", (Offer("种子", 8, 5),), layout)
+    store = EventStore("春日商店", "花瓣", tmp_path / "flower.png", (Offer("种子", 8, 5, bundle=5),), layout)
     template = np.random.default_rng(2).integers(0, 255, (12, 12, 3), dtype=np.uint8)
     monkeypatch.setattr(event_store, "currency_icon", lambda _: template)
     monkeypatch.setattr(event_store.asyncio, "sleep", AsyncMock())
@@ -68,7 +67,7 @@ async def test_other_event_partial_inventory_max_quantity_and_verified_debit(sho
     game.texts = AsyncMock(
         side_effect=[inventory, dialog, [inventory[0], hit(0, store.layout.balance)]]
     )
-    assert await store.redeem_all(game) == 1
+    assert await store.redeem_all(game) == event_store.StoreResult(1)
     assert [(round(c.args[0] * 960), round(c.args[1] * 540)) for c in game.tap.await_args_list] == [
         (180, 244),
         store.layout.maximum,
@@ -105,10 +104,10 @@ async def test_other_currency_or_stale_balance_never_retries_payment(shop, where
         x, y = store.layout.balance_icon if where == "balance" else store.layout.payment_icon
         game.current.pixels[y - 8 : y + 8, x - 8 : x + 8] = 0
     game.texts = AsyncMock(
-        side_effect=[inventory] * 3 if where == "balance" else [inventory, dialog] + [inventory] * 3
+        side_effect=[inventory] * 3 if where == "balance" else [inventory] + [dialog] * 3 + [inventory] * 3
     )
-    with pytest.raises(TaskError):
-        await store.redeem_all(game)
+    result = await store.redeem_all(game)
+    assert result.pending and not result.redeemed
     assert game.tap.await_count == {"balance": 0, "payment": 2, "debit": 3}[where]
 
 
@@ -124,11 +123,11 @@ def prompt(store, question):
 async def test_extra_confirmation_requires_exact_verified_order_and_debit(shop):
     store, game, inventory, dialog = shop
     game.dismiss_reward.side_effect = [False, True]
-    order = prompt(store, "是否花费 15 花瓣购买 3 个【种子】？")
+    order = prompt(store, "是否花费 15 花瓣购买 3 个【种子×5】？")
     game.texts = AsyncMock(side_effect=[
         inventory, dialog, order, [inventory[0], hit(0, store.layout.balance)],
     ])
-    assert await store.redeem_all(game) == 1
+    assert await store.redeem_all(game) == event_store.StoreResult(1)
     assert game.tap.await_count == 4
     assert game.tap.await_args.args == (580 / 960, 356 / 540)
 
@@ -142,15 +141,30 @@ async def test_extra_confirmation_requires_exact_verified_order_and_debit(shop):
 async def test_extra_confirmation_does_not_accept_another_order(shop, change, value):
     store, game, inventory, dialog = shop
     game.dismiss_reward.return_value = False
-    order = prompt(store, "是否花费15花瓣购买3个【种子】？")
+    order = prompt(store, "是否花费15花瓣购买3个【种子×5】？")
     if change == "置信度":
         order[1] = replace(order[1], score=value)
     else:
         order = [replace(h, text=h.text.replace(change, value)) for h in order]
-    game.texts = AsyncMock(side_effect=[inventory, dialog, order])
-    with pytest.raises(TaskError, match="二次确认"):
-        await store.redeem_all(game)
+    game.texts = AsyncMock(side_effect=[inventory, dialog, order, order, order])
+    result = await store.redeem_all(game)
+    assert "二次确认" in result.pending and not result.redeemed
+    game.press.assert_awaited_once()
     assert game.tap.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_refreshes_obscured_inventory_price_quantity_prompt_and_receipt(shop):
+    store, game, inventory, dialog = shop
+    order = prompt(store, "是否花费15花瓣购买3个【种子x5】？")
+    game.find.side_effect = [None, True]
+    game.dismiss_reward.return_value = False
+    game.texts = AsyncMock(side_effect=[
+        [], inventory[:2], inventory, [], dialog, [], order, inventory, [],
+        [inventory[0], hit(0, store.layout.balance)],
+    ])
+    assert await store.redeem_all(game) == event_store.StoreResult(1)
+    assert game.tap.await_count == 4
 
 
 def test_conflicting_currency_catalog_rejected(shop):
@@ -162,3 +176,12 @@ def test_conflicting_currency_catalog_rejected(shop):
         replace(store, offers=(*store.offers, Offer("花籽", 3, 5, aliases=("种子",))))
     with pytest.raises(ValueError):
         Offer("种子", 1, -1)
+
+
+@pytest.mark.asyncio
+async def test_all_sold_out_overlays_identify_a_missing_zero(shop):
+    store, game, inventory, dialog = shop
+    sold_out = [inventory[0], hit("售罄", (180, 168))]
+    game.texts = AsyncMock(side_effect=[inventory, dialog, sold_out])
+    assert await store.redeem_all(game) == event_store.StoreResult(1)
+    assert not store.sold_out([inventory[0]])

@@ -1071,3 +1071,56 @@ def test_matchmaking_keeps_the_shop_visible_but_requires_no_more_input(caption):
         _hit("刷新", cal.shop_refresh_button_region), _hit(caption, cal.shop_start_battle_region),
     ]
     assert classify_screen(hits) == GameState.IN_BATTLE
+
+
+@pytest.mark.asyncio
+async def test_two_stale_results_advance_once_after_ocr_fade(monkeypatch):
+    from cloud_nte.game.modules.anomaly_chess import task
+    from cloud_nte.game.modules.anomaly_chess.vision import BoardObservation
+
+    cal = CALIBRATION
+    state = GameState.ROUND_RESULT
+    frames = [GameState.UNKNOWN, state, state, GameState.PREP_SHOP]
+    monkeypatch.setattr(task, "observe_board", AsyncMock(side_effect=[
+        BoardObservation(state=value) for value in frames
+    ]))
+    monkeypatch.setattr(task.asyncio, "sleep", AsyncMock())
+    game = SimpleNamespace(
+        texts=AsyncMock(return_value=[_hit("下一回合", cal.round_result_continue_region)]),
+        tap=AsyncMock(),
+    )
+    result = await task._after_settlement(game, state, ("下一回合",), cal.round_result_continue_region, cal)
+    assert result.state == GameState.PREP_SHOP
+    game.tap.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_read_prep_waits_for_changed_refresh_without_resending(monkeypatch):
+    from cloud_nte.game.modules.anomaly_chess import task
+    from cloud_nte.game.modules.anomaly_chess.vision import BoardObservation
+
+    frames = AsyncMock(side_effect=[
+        BoardObservation(state=GameState.UNKNOWN),
+        BoardObservation(state=GameState.PREP_SHOP, gold=62),
+        BoardObservation(state=GameState.PREP_SHOP, gold=58),
+    ])
+    monkeypatch.setattr(task, "observe_board", frames)
+    monkeypatch.setattr(task.asyncio, "sleep", AsyncMock())
+    game = SimpleNamespace(tap=AsyncMock())
+    result = await task._read_prep(game, CALIBRATION, changed=lambda obs: obs.gold != 62)
+    assert result.gold == 58 and frames.await_count == 3
+    game.tap.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_rotation_button_can_appear_after_initial_miss(monkeypatch):
+    from cloud_nte.game.modules.anomaly_chess import controls
+
+    monkeypatch.setattr(controls.asyncio, "sleep", AsyncMock())
+    game = _make_drag_game(RecordingMouse())
+    game.find.side_effect = [None, TextHit("旋转", 0.97, 0.6, 0.45, 0.06, 0.03)]
+    await drag_with_rotate(
+        game, (0.1, 0.2), (0.5, 0.6), rotate_mode="click_rotate_button", rotate_times=1,
+    )
+    assert game.find.await_count == 2
+    assert [c.args for c in game.tap.await_args_list] == [(0.5, 0.6), (0.6, 0.45)]

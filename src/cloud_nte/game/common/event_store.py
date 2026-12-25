@@ -13,7 +13,6 @@ from functools import lru_cache
 from pathlib import Path
 
 from cloud_nte.game.common.visual import FULL, TextHit, normalized_text
-from cloud_nte.runtime.browser import TaskError
 
 Point = tuple[int, int]
 
@@ -24,14 +23,21 @@ class Offer:
     limit: int
     price: int
     aliases: tuple[str, ...] = ()
+    bundle: int = 1
 
     def __post_init__(self):
-        if not self.name or self.limit <= 0 or self.price <= 0:
+        if not self.name or self.limit <= 0 or self.price <= 0 or self.bundle <= 0:
             raise ValueError("商品名称不能为空，限购数量与单价必须为正数")
 
     def matches(self, text: str) -> bool:
         # The displayed bundle size is separate from the number of purchases.
-        return re.sub(r"[xX×]\d+$", "", normalized_text(text)) in (self.name, *self.aliases)
+        label = normalized_text(text)
+        match = re.search(r"[xX×](\d+)$", label)
+        if match:
+            if int(match[1]) != self.bundle:
+                return False
+            label = label[:match.start()]
+        return label in (self.name, *self.aliases)
 
 
 @dataclass(frozen=True)
@@ -86,6 +92,20 @@ async def _tap(game, point: Point, settle: float):
 
 
 @dataclass(frozen=True)
+class StoreResult:
+    redeemed: int = 0
+    pending: str = ""
+
+
+async def retry_frames():
+    """Retry observations only. Never repeat a payment on a stale or missing frame."""
+    for attempt in range(3):
+        if attempt:
+            await asyncio.sleep(0.75)
+        yield attempt
+
+
+@dataclass(frozen=True)
 class EventStore:
     title: str
     currency: str
@@ -113,6 +133,18 @@ class EventStore:
         ):
             return int(value)
         return None
+
+    def sold_out(self, hits: list[TextHit]) -> bool:
+        # The detector sometimes drops a single "0" on the balance strip.
+        # Count distinct sold-out overlays only inside configured product rows.
+        markers = {
+            (round(h.x * 960 / 50), row)
+            for row in self.layout.rows
+            for h in hits
+            if h.score >= 0.75 and normalized_text(h.text) in ("售罄", "已售罄")
+            and row - 90 < h.y * 540 < row + 36
+        }
+        return len(markers) == len(self.offers)
 
     def next_offer(self, hits: list[TextHit], balance: int) -> tuple[Offer, int, Point] | None:
         dx, dy = self.layout.price_offset
@@ -167,76 +199,97 @@ class EventStore:
             and near(hits, p.confirm) == "购买"
         )
 
-    async def _finish_purchase(self, game, offer: Offer, count: int):
-        if await game.dismiss_reward(fresh=True):
-            return
-        # Some orders require an additional text-only confirmation. The two
-        # currency icons were verified on the immediately preceding order.
-        # Never repeat the first payment or approve a generic confirmation.
-        hits = await game.texts(FULL, fresh=True)
+    def confirmed_prompt(self, hits, offer: Offer, count: int) -> bool:
+        # Large orders also display a text-only order after the two icon checks.
         p = self.layout
-        if near(hits, p.prompt_title) != "提示":
-            return  # A direct return to the store still requires a verified debit.
-        expected = f"是否花费{offer.price * count}{self.currency}购买{count}个【{offer.name}】?"
-        x, y = p.prompt_message
-        message = [
-            h for h in hits if abs(h.x * 960 - x) < 260 and abs(h.y * 540 - y) < 16
-        ]
-        if not (
-            len(message) == 1
-            and message[0].score >= 0.85
-            and normalized_text(message[0].text) == expected
+        name = offer.name + (f"×{offer.bundle}" if offer.bundle > 1 else "")
+        expected = f"是否花费{offer.price * count}{self.currency}购买{count}个【{name}】?"
+        message = near(hits, p.prompt_message, 260, 16)
+        return (
+            near(hits, p.prompt_title) == "提示"
+            and re.sub(r"[xX](?=\d+】)", "×", message) == expected
             and near(hits, p.prompt_cancel) == "取消"
             and near(hits, p.prompt_confirm) == "确认"
-        ):
-            raise TaskError("event_order_unverified", f"未核实{offer.name}二次确认内容，停止兑换")
-        await _tap(game, p.prompt_confirm, 1.6)
-        await game.dismiss_reward(fresh=True)
+            and all(h.score >= 0.85 for h in hits if abs(h.y * 540 - p.prompt_message[1]) < 16)
+        )
 
-    async def _read(self, game, expected: int | None = None):
-        for _ in range(3):
+    async def _read(self, game, expected, redeemed):
+        verified = None
+        async for attempt in retry_frames():
             hits = await game.texts(FULL, fresh=True)
             balance = self.balance(hits)
             if (
-                balance is not None
-                and (expected is None or expected == balance)
-                and self.currency_matches(game.current, dialog=False)
+                balance is None and expected in (None, 0)
+                and near(hits, self.layout.title) == self.title
+                and self.sold_out(hits)
             ):
-                return hits, balance
-            await asyncio.sleep(0.75)
-        raise TaskError(
-            "event_store_unverified", f"未能核实{self.title}的{self.currency}余额，停止兑换"
-        )
-
-    async def redeem_all(self, game) -> int:
-        """Verify the post-purchase debit without replaying an unconfirmed payment."""
-        hits, balance = await self._read(game)
-        redeemed = set()
-        while balance:
+                balance = 0
+            if balance is None or not self.currency_matches(game.current, dialog=False):
+                if not attempt:
+                    await game.dismiss_reward(fresh=True)
+                continue
+            if expected is not None and balance != expected:
+                continue
+            verified = balance
+            if not balance:
+                break
             candidate = self.next_offer(hits, balance)
-            if candidate is None or candidate[0] in redeemed:
-                raise TaskError(
-                    "event_offer_unverified", f"无法核对剩余库存，保留 {balance} {self.currency}"
-                )
+            if candidate and candidate[0] not in redeemed:
+                return balance, candidate
+        return verified, None
+
+    async def _buy(self, game, offer: Offer, count: int, balance: int) -> str:
+        p = self.layout
+        async for _ in retry_frames():
+            if await game.find("购买数量", p.quantity_region, fresh=True, score=0.65):
+                break
+        else:
+            return f"未识别到{offer.name}购买数量"
+        await _tap(game, p.maximum, 0.85)
+        async for _ in retry_frames():
+            dialog = await game.texts(FULL, fresh=True)
+            if self.confirmed_dialog(dialog, offer, count, balance) and self.currency_matches(
+                game.current, dialog=True
+            ):
+                break
+        else:
+            return f"未核实{offer.name}的数量、币种或总价，已取消"
+        await _tap(game, p.confirm, 1.6)
+        if await game.dismiss_reward(fresh=True):
+            return ""
+        async for _ in retry_frames():
+            hits = await game.texts(FULL, fresh=True)
+            if self.balance(hits) is not None:
+                return ""  # Direct return still requires verification of the debit.
+            if self.confirmed_prompt(hits, offer, count):
+                await _tap(game, p.prompt_confirm, 1.6)
+                await game.dismiss_reward(fresh=True)
+                return ""
+        return f"未核实{offer.name}二次确认内容，未追加确认"
+
+    async def redeem_all(self, game) -> StoreResult:
+        """Return only verified purchases. Leave any uncertain payment for the next inventory check."""
+        redeemed = set()
+        pending = ""
+        balance, candidate = await self._read(game, None, redeemed)
+        while candidate:
             offer, count, point = candidate
             await _tap(game, point, 1)
-            if not await game.find("购买数量", self.layout.quantity_region, fresh=True, score=0.65):
-                raise TaskError("event_quantity_missing", "未识别到购买数量")
-            await _tap(game, self.layout.maximum, 0.85)
-            dialog = await game.texts(FULL, fresh=True)
-            if not self.confirmed_dialog(
-                dialog, offer, count, balance
-            ) or not self.currency_matches(game.current, dialog=True):
-                raise TaskError(
-                    "event_price_unverified",
-                    f"无法核对{offer.name}数量或{self.currency}总价，未确认购买",
-                )
-            await _tap(game, self.layout.confirm, 1.6)
-            await self._finish_purchase(game, offer, count)
-            hits, balance = await self._read(game, balance - count * offer.price)
+            pending = await self._buy(game, offer, count, balance)
+            if pending:
+                break
+            expected = balance - count * offer.price
+            balance, candidate = await self._read(game, expected, redeemed | {offer})
+            if balance is None:
+                pending = f"{offer.name}扣款结果待核对，未重复支付"
+                break
             redeemed.add(offer)
             game.ctx.log(
                 f"{self.title}已兑换{offer.name} {count} 份，{self.currency}余额 {balance}"
             )
+        if not pending and balance is None:
+            pending = f"未核实{self.title}的{self.currency}余额"
+        elif not pending and balance:
+            pending = f"剩余库存未识别，保留 {balance} {self.currency}"
         await game.press("Escape", settle=1)
-        return len(redeemed)
+        return StoreResult(len(redeemed), pending)

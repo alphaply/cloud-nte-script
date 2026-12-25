@@ -297,13 +297,15 @@ async def handle_event_home(
         if mode_hit is not None:
             await game.tap(mode_hit.x, mode_hit.y, settle=0.5)
 
-    start_btn = await game.find(
-        ["开始对局", "开始挑战", "开始游戏", "开始"],
-        cal.event_home_actions_region,
-        contains=True,
-        fresh=False,
-    )
-    if start_btn is None:
+    for attempt in range(3):
+        start_btn = await game.find(
+            ["开始对局", "开始挑战", "开始游戏", "开始"],
+            cal.event_home_actions_region, contains=True, fresh=attempt > 0,
+        )
+        if start_btn:
+            break
+        await asyncio.sleep(0.7)
+    else:
         raise TaskError("anomaly_chess_start_missing", "活动主页未识别到开始/继续对局按钮")
     _emit_phase(game, "start_match", f"开始新对局（模式：{config.mode}，流派：{config.archetype}）")
     await game.tap(start_btn.x, start_btn.y, settle=1.0)
@@ -318,15 +320,18 @@ async def handle_character_select(
 ) -> str:
     """Select the configured character (default 分解者, optional 棉绒绒) and confirm."""
     target = config.target_character
-    char_hit = next(
-        (
-            h
-            for h in await game.texts(FULL)
-            if h.score >= 0.65 and target in h.text and in_region(h, cal.character_cards_region)
-        ),
-        None,
-    )
-    if char_hit is None:
+    for attempt in range(3):
+        char_hit = next(
+            (
+                h for h in await game.texts(FULL, fresh=attempt > 0)
+                if h.score >= 0.65 and target in h.text and in_region(h, cal.character_cards_region)
+            ),
+            None,
+        )
+        if char_hit:
+            break
+        await asyncio.sleep(0.7)
+    else:
         raise TaskError(
             "anomaly_chess_character_missing",
             f"选角界面未找到目标角色「{target}」",
@@ -434,6 +439,29 @@ async def execute_prep_action(
         await controls.click_start_battle()
 
 
+def _movement_visible(obs, source, target) -> bool:
+    vacated = set(source.cells())
+    if target:
+        dest = obs.backpack if target.zone == "backpack" else obs.warehouse
+        if not dest or not all(dest.cells[r][c] == "occupied" for r, c in target.cells()):
+            return False
+        if source.zone == target.zone:
+            vacated.difference_update(target.cells())
+    grid = obs.backpack if source.zone == "backpack" else obs.warehouse
+    return bool(grid and all(grid.cells[r][c] == "empty" for r, c in vacated))
+
+
+async def _read_prep(game, cal, *, changed=None):
+    # Re-read the result of a drag/refresh, never issue the paid input again.
+    for attempt in range(3):
+        if attempt:
+            await asyncio.sleep(0.7)
+        obs = await observe_board(game, fresh=True, cal=cal)
+        if obs.state == GameState.PREP_SHOP and (not changed or changed(obs)):
+            break
+    return obs
+
+
 async def run_prep_shop_phase(
     game: Any,
     board: ShadowBoard,
@@ -450,6 +478,7 @@ async def run_prep_shop_phase(
     controls = AnomalyChessControls(game, rotate_mode=config.rotate_mode, cal=cal)
     executed: list[str] = []
     bought = refreshes = 0
+    started = False
     deadline = time.monotonic() + prep_timeout
     obs = initial or await observe_board(game, fresh=True, cal=cal)
     # The first challenge frame can still be fading in. Do not treat a
@@ -474,7 +503,9 @@ async def run_prep_shop_phase(
     reread = False
     for step in range(max_substeps + 1):
         if obs.state != GameState.PREP_SHOP:
-            raise TaskError("anomaly_chess_prep_lost", "备战界面已改变，停止购物")
+            obs = await _read_prep(game, cal)
+            if obs.state != GameState.PREP_SHOP:
+                break
         if (
             obs.backpack
             and obs.round_no == 1
@@ -519,6 +550,7 @@ async def run_prep_shop_phase(
         executed.append(type(action).__name__)
         await execute_prep_action(controls, board, action, cal=cal)
         if isinstance(action, StartBattleAction):
+            started = True
             start_gold = starting_gold if starting_gold is not None else "未知"
             end_gold = obs.gold if obs.gold is not None else "未知"
             _emit_phase(
@@ -536,9 +568,26 @@ async def run_prep_shop_phase(
             )
             break
 
-        after = await observe_board(game, fresh=True, cal=cal)
+        source = target = None
+        if isinstance(action, (MoveItemAction, SellItemAction)):
+            source = board.items[action.instance_id]
+            if isinstance(action, MoveItemAction):
+                target = PlacedItem(
+                    "", action.item_name, action.to_zone, action.to_row, action.to_col, action.rotation
+                )
+
+        def changed(frame):
+            if source:
+                return _movement_visible(frame, source, target)
+            if isinstance(action, RefreshShopAction):
+                return (frame.gold, frame.refresh_cost, frame.shop_slots) != (
+                    obs.gold, obs.refresh_cost, obs.shop_slots
+                )
+            return True
+
+        after = await _read_prep(game, cal, changed=changed)
         if after.state != GameState.PREP_SHOP:
-            raise TaskError("anomaly_chess_shop_changed", "购物后界面未确认")
+            break
         if isinstance(action, (BuyAndMergeAction, BuyAndPlaceAction)):
             slot = after.shop_slots[action.slot_index]
             verified = (
@@ -563,48 +612,22 @@ async def run_prep_shop_phase(
                     obs = after
                     continue
         elif isinstance(action, RefreshShopAction):
-            if (after.gold, after.refresh_cost, after.shop_slots) == (
-                obs.gold,
-                obs.refresh_cost,
-                obs.shop_slots,
-            ):
-                await asyncio.sleep(0.8)
-                after = await observe_board(game, fresh=True, cal=cal)
-                if (after.gold, after.refresh_cost, after.shop_slots) == (
-                    obs.gold,
-                    obs.refresh_cost,
-                    obs.shop_slots,
-                ):
-                    # Only a confirmed free refresh may be retried once.
-                    if not retried_free and after.refresh_cost == 0:
-                        retried_free = True
-                    else:
-                        refresh_blocked = True
-                    obs = after
-                    continue
+            if not changed(after):
+                if not retried_free and after.refresh_cost == 0:
+                    retried_free = True
+                else:
+                    refresh_blocked = True
+                obs = after
+                continue
             refreshes += 1
             reread = False
             ignored.clear()
-        elif isinstance(action, (MoveItemAction, SellItemAction)):
-            source = board.items[action.instance_id]
-            grid = after.backpack if source.zone == "backpack" else after.warehouse
-            vacated = set(source.cells())
-            if isinstance(action, MoveItemAction):
-                dest = after.backpack if action.to_zone == "backpack" else after.warehouse
-                target = PlacedItem(
-                    "",
-                    action.item_name,
-                    action.to_zone,
-                    action.to_row,
-                    action.to_col,
-                    action.rotation,
-                )
-                if source.zone == target.zone:
-                    vacated.difference_update(target.cells())
-                if not dest or not all(dest.cells[r][c] == "occupied" for r, c in target.cells()):
-                    raise TaskError("anomaly_chess_move_unverified", "未确认道具进入目标格位")
-            if not grid or not all(grid.cells[r][c] == "empty" for r, c in vacated):
-                raise TaskError("anomaly_chess_move_unverified", "未确认原格位已腾空")
+        elif source:
+            if not changed(after):
+                # Unknown occupied cells are masked on the next observation.
+                board.items.pop(action.instance_id, None)
+                obs = after
+                continue
             if isinstance(action, MoveItemAction):
                 _emit_phase(
                     game,
@@ -620,7 +643,7 @@ async def run_prep_shop_phase(
         "stop_reason": stop_reason,
         "bought": bought,
         "refreshes": refreshes,
-        "started_battle": True,
+        "started_battle": started,
         "actions": executed,
         "backpack_items": len(board.items_in("backpack")),
         "warehouse_items": len(board.items_in("warehouse")),
@@ -674,6 +697,26 @@ async def result_button(game, labels, region):
             return button
         await asyncio.sleep(0.5)
     return None
+
+
+async def _after_settlement(game, previous, labels, region, cal):
+    """Allow a slow fade without crediting a round twice or leaving a challenge."""
+    unchanged = 0
+    for _ in range(7):
+        obs = await observe_board(game, fresh=True, cal=cal)
+        if obs.state in (GameState.UNKNOWN, GameState.OVERWORLD):
+            unchanged = 0
+        elif obs.state != previous:
+            return obs
+        else:
+            unchanged += 1
+            if unchanged in (2, 4):
+                button = await result_button(game, labels, region)
+                if button:
+                    await game.tap(button.x, button.y, settle=1.5)
+                    continue
+        await asyncio.sleep(0.7)
+    raise TaskError("anomaly_chess_settlement_timeout", "多次等待结算翻页仍未推进，保留本局")
 
 
 async def handle_round_result(
@@ -780,6 +823,7 @@ async def anomaly_chess(
     metrics = RunMetrics()
     target_matches = None if cfg.clear_shop else cfg.max_matches
     cards_earned = None
+    store_pending = ""
     unknown_streak = 0
     rounds_this_match = 0
     challenge = False
@@ -804,7 +848,9 @@ async def anomaly_chess(
             cards_earned = CARD_LIMIT
             _emit_phase(game, "reward_cap", "已获得全部 4,200 张炫光卡牌，停止对局并核对库存")
             try:
-                metrics.rewards_claimed += await redeem_completed_store(game)
+                store = await redeem_completed_store(game)
+                metrics.rewards_claimed += store.redeemed
+                store_pending = store.pending
             finally:
                 await game.ensure_map()
             break
@@ -885,16 +931,23 @@ async def anomaly_chess(
             turn = await run_prep_shop_phase(
                 game, board, strategy, engine=engine, cal=cal, initial=obs
             )
-            rounds_this_match += 1
-            metrics.rounds += 1
             metrics.bought_items += turn["bought"]
             metrics.refreshes += turn["refreshes"]
+            if not turn["started_battle"]:
+                obs = await observe_board(game, fresh=True, cal=cal)
+                record_state(obs.state)
+                continue
+            rounds_this_match += 1
+            metrics.rounds += 1
             if turn["round_no"] is not None:
                 metrics.stage_reached = max(metrics.stage_reached, turn["round_no"])
             # A stale prep frame can survive Start for >1 second on Welink.
             # Do not submit another purchase or count a second round.
             for attempt in range(6):
                 obs = await observe_board(game, fresh=True, cal=cal)
+                if obs.state in (GameState.UNKNOWN, GameState.OVERWORLD):
+                    await asyncio.sleep(0.7)
+                    continue
                 if obs.state != GameState.PREP_SHOP:
                     break
                 if (
@@ -912,7 +965,9 @@ async def anomaly_chess(
                 else:
                     await asyncio.sleep(0.6)
             else:
-                raise TaskError("anomaly_chess_start_unconfirmed", "点击开始战斗后未离开备战页")
+                # Slow matchmaking can fade to black. Wait for the actual
+                # settlement rather than starting a second round of purchases.
+                obs = await wait_battle_end(game, cfg, poll_interval=battle_poll_interval, cal=cal)
             record_state(obs.state)
             unknown_streak = 0
             continue
@@ -928,7 +983,9 @@ async def anomaly_chess(
             if won is True:
                 metrics.wins += 1
             _emit_phase(game, "round_result", f"回合结算，累计 {metrics.wins} 胜")
-            obs = await observe_board(game, fresh=True, cal=cal)
+            obs = await _after_settlement(
+                game, obs.state, ("下一回合", "点击继续", "继续"), cal.round_result_continue_region, cal
+            )
             record_state(obs.state)
             unknown_streak = 0
             continue
@@ -946,7 +1003,9 @@ async def anomaly_chess(
                     _emit_phase(game, "challenge", "常规赛八胜，进入挑战赛")
                     await game.tap(button.x, button.y, settle=1.5)
                     challenge = True
-                    obs = await observe_board(game, fresh=True, cal=cal)
+                    obs = await _after_settlement(
+                        game, obs.state, ("挑战赛",), cal.settlement_actions_region, cal
+                    )
                     record_state(obs.state)
                     continue
             metrics.matches += 1
@@ -960,7 +1019,17 @@ async def anomaly_chess(
             if ("结算奖励" in obs.raw_texts or "离开" in obs.raw_texts) and hasattr(
                 game, "wait_map"
             ):
-                await game.wait_map(timeout=60)
+                try:
+                    await game.wait_map(timeout=60)
+                except TaskError as exc:
+                    if exc.code != "map_not_ready":
+                        raise
+                    current = await observe_board(game, fresh=True, cal=cal)
+                    if current.state == GameState.MATCH_END and "离开" in current.raw_texts:
+                        await handle_match_end(game, current, cal=cal)
+                        await game.wait_map(timeout=30)
+                    else:
+                        await game.ensure_map()
                 obs = BoardObservation(state=GameState.OVERWORLD)
             else:
                 obs = await observe_board(game, fresh=True, cal=cal)
@@ -1003,12 +1072,14 @@ async def anomaly_chess(
         f"异象竞逐完成 {metrics.matches} 局（{cfg.target_character} · {cfg.mode}），"
         f"累计胜场 {metrics.wins}，最高到达第 {metrics.stage_reached} 回合"
     )
-    if cards_earned == CARD_LIMIT:
+    if store_pending:
+        summary += f"，竞逐商店部分完成，{store_pending}"
+    elif cards_earned == CARD_LIMIT:
         summary += "，炫光卡牌已满且竞逐商店已清空"
     if metrics.rewards_claimed:
         summary += f"，领取奖励 {metrics.rewards_claimed} 次"
 
-    return complete(
+    result = complete(
         summary,
         matches=metrics.matches,
         wins=metrics.wins,
@@ -1025,6 +1096,11 @@ async def anomaly_chess(
         cards_earned=cards_earned,
         state_history=metrics.state_history,
     )
+    if store_pending:
+        result.status = "partial"
+        result.verified = False
+        result.details["store_pending"] = store_pending
+    return result
 
 
 # ---------------------------------------------------------------------------

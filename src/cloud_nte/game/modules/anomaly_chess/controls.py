@@ -225,11 +225,19 @@ async def drag_with_rotate(
     if rotate_mode == "click_rotate_button" and turns > 0:
         # Tap placed item to open its action popup, then tap 「旋转」 button.
         await game.tap(end[0], end[1], settle=0.25)
-        rotate_hit = await game.find(
-            ["旋转"], cal.item_rotate_button_region, contains=True, fresh=True
-        )
-        if rotate_hit is None:
-            raise TaskError("anomaly_chess_no_rotate", "未识别到旋转按钮，停止操作")
+        for attempt in range(3):
+            if attempt:
+                await asyncio.sleep(0.7)
+            rotate_hit = await game.find(
+                ["旋转"], cal.item_rotate_button_region, contains=True, fresh=True
+            )
+            if rotate_hit:
+                break
+        else:
+            # Keep the unrotated placement. The board reader checks its actual
+            # footprint before recording it and blocks unverified occupied cells.
+            await game.press("Escape", settle=0.6)
+            return
         for _ in range(turns):
             await game.tap(rotate_hit.x, rotate_hit.y, settle=0.22)
 

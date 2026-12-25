@@ -1,7 +1,6 @@
 """Sanitized text and box centres from the 1920×1080 live event and store pages.
 
-Only the first item's quantity dialog was inspected in game and cancelled.
-Other dialogs, card balances and sold-out transitions below are simulated.
+Quantity dialogs, card balances and sold-out transitions below are simulated.
 """
 
 from types import SimpleNamespace
@@ -16,7 +15,6 @@ from cloud_nte.game.common.visual import TextHit
 from cloud_nte.game.modules.anomaly_chess import rewards, task
 from cloud_nte.game.modules.anomaly_chess.config import AnomalyChessConfig
 from cloud_nte.game.modules.anomaly_chess.vision import BoardObservation, GameState, earned_cards
-from cloud_nte.runtime.browser import TaskError
 
 
 def hit(value, x, y):
@@ -161,7 +159,7 @@ async def test_store_full_redemption_then_idempotent_stop(monkeypatch):
 @pytest.mark.asyncio
 async def test_partial_inventory_redemption():
     shop = Store([7, 0, 0, 0, 0, 0, 0, 0, 31])
-    assert await rewards.redeem_completed_store(shop) == 2
+    assert await rewards.redeem_completed_store(shop) == event_store.StoreResult(2)
     assert shop.purchases == [0, 8] and shop.balance == 0
 
 
@@ -170,8 +168,8 @@ async def test_partial_inventory_redemption():
 async def test_wrong_total_and_unverified_payment_cannot_be_replayed(monkeypatch, stale):
     monkeypatch.setattr(event_store.asyncio, "sleep", AsyncMock())
     shop = Store(stale=stale, mismatch=not stale)
-    with pytest.raises(TaskError):
-        await rewards.redeem_completed_store(shop)
+    result = await rewards.redeem_completed_store(shop)
+    assert result.pending and result.redeemed == 0
     assert shop.purchases == ([0] if stale else [])
 
 
@@ -193,11 +191,12 @@ async def test_fixed_runs_never_spend_cards_and_ignore_cap(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_correct_total_but_different_currency_is_blocked():
+async def test_correct_total_but_different_currency_is_blocked(monkeypatch):
+    monkeypatch.setattr(event_store.asyncio, "sleep", AsyncMock())
     shop = Store()
     shop.current.pixels[380:422, 449:512] = 120
-    with pytest.raises(TaskError, match="总价"):
-        await rewards.redeem_completed_store(shop)
+    result = await rewards.redeem_completed_store(shop)
+    assert "币种" in result.pending and not result.redeemed
     assert shop.purchases == []
 
 
@@ -218,3 +217,29 @@ async def test_clear_shop_plays_until_earned_cap_not_fixed_count(monkeypatch):
     assert result.details["matches"] == 2 and result.details["wins"] == 1
     assert result.details["rewards_claimed"] == 9
     assert shop.balance == 0 and entry.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_missing_inventory_preserves_confirmed_purchases_and_returns_partial(monkeypatch):
+    monkeypatch.setattr(event_store.asyncio, "sleep", AsyncMock())
+    shop = Store()
+    original = shop.inventory
+    shop.inventory = lambda: original()[:2] if shop.purchases else original()
+    entry = AsyncMock(return_value=BoardObservation(state=GameState.EVENT_HUB, cards_earned=4200))
+    monkeypatch.setattr(task, "find_and_enter_activity", entry)
+    result = await task.anomaly_chess(shop)
+    assert result.status == "partial"
+    assert result.details["rewards_claimed"] == 1 and shop.purchases == [0]
+    assert "已清空" not in result.message and "库存" in result.message
+    assert result.details["state_history"][-1] == "OVERWORLD"
+
+
+def test_secondary_prompt_with_actual_bundle_size():
+    order = [
+        hit("提示", 480, 186), hit("是否花费560炫光卡牌购买70个【扩容核心×2】？", 477, 271),
+        hit("取消", 380, 356), hit("确认", 580, 356),
+    ]
+    offer = rewards.STORE.offers[6]
+    assert rewards.STORE.confirmed_prompt(order, offer, 70)
+    order[1] = hit("是否花费560炫光卡牌购买70个【扩容核心×3】？", 477, 271)
+    assert not rewards.STORE.confirmed_prompt(order, offer, 70)
