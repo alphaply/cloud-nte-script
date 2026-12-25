@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
+from cloud_nte.game.common import event_store
 from cloud_nte.game.common.visual import TextHit
 from cloud_nte.game.modules.anomaly_chess import rewards, task
 from cloud_nte.game.modules.anomaly_chess.config import AnomalyChessConfig
@@ -59,7 +60,7 @@ class Store:
         self.ctx = SimpleNamespace(log=lambda _: None)
         pixels = np.full((540, 960, 3), 35, dtype=np.uint8)
         for x, y in ((811, 31), (480, 398)):
-            pixels[y - 10 : y + 10, x - 8 : x + 8] = rewards.card_icon()
+            pixels[y - 10 : y + 10, x - 8 : x + 8] = event_store.currency_icon(rewards.STORE.icon)
         self.current = SimpleNamespace(pixels=pixels)
 
     @property
@@ -167,7 +168,7 @@ async def test_partial_inventory_redemption():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stale", [True, False])
 async def test_wrong_total_and_unverified_payment_cannot_be_replayed(monkeypatch, stale):
-    monkeypatch.setattr(rewards.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(event_store.asyncio, "sleep", AsyncMock())
     shop = Store(stale=stale, mismatch=not stale)
     with pytest.raises(TaskError):
         await rewards.redeem_completed_store(shop)
