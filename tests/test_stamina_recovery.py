@@ -1,3 +1,4 @@
+import json
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -5,6 +6,7 @@ from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import pytest
+from PIL import Image
 from pydantic import ValidationError
 
 from cloud_nte.game.common import navigation
@@ -75,12 +77,38 @@ def test_weekly_catalog_and_material_ocr():
     assert catalog.TARGET_NAMES["weekly"][-1] == "审判官"
     info, = catalog.material_sources("未熄的燃枝")
     assert info["id"] == "weekly.inquisitor" and info["name"] == "审判官"
-    assert info["icon"] == "items/Mapicon_wboss5.webp"
+    assert info["icon"] == "items/Mapicon_wboss5.png"
     assert info["materials"][0]["icon"] == "items/Weekly5.webp"
+    assert info["entrance"] == "审判官" and info["stamina_cost"] == 60
+    assert info["runnable"] and not info["supports_double"]
+    assert info["panel_verified"] and not info["reward_verified"]
+    assert info["drops"] == "未熄的燃枝"
+    assert [m["name"] for m in info["materials"] if m["common"]] == [
+        "猎人等级经验", "资深猎人攻略", "无彩染剂", "甲硬币",
+    ]
+    assert cultivation.source_target("异象巡礼「审判官」", "养成材料") == FarmTarget(
+        category="weekly", target_name="审判官"
+    )
+    for name, category in [("甲硬币", "coins"), ("资深猎人攻略", "character_exp"), ("无彩染剂", "arc_exp")]:
+        assert [row["category"] for row in catalog.material_sources(name)] == [category]
+    assert not catalog.material_sources("猎人等级经验")
     for item in [info, *info["materials"]]:
         assert (Path("frontend/public/stamina-icons") / item["icon"]).is_file()
     assert catalog.material_sources("名为炫耀的裙诀") == catalog.material_sources("名为炫耀的裙袂")
     assert catalog.material_sources("名为炫耀的裙诀")[0]["name"] == "永不谢幕的阿拉克涅"
+
+
+def test_inquisitor_captures_follow_weekly_icon_formats():
+    root = Path("frontend/public/stamina-icons")
+    manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    entry = catalog.TARGET_INFO["weekly"]["审判官"]
+    for item, size, fmt in [(entry, 64, "PNG"), (entry["materials"][0], 75, "WEBP")]:
+        path = root / item["icon"]
+        assert manifest["game_captures"][item["name"]] == item["icon"]
+        assert path.name in manifest["items"]
+        with Image.open(path) as image:
+            assert image.format == fmt and image.size == (size, size)
+            assert image.mode == "RGBA" and image.getextrema()[3] == (0, 255)
 
 
 @pytest.mark.parametrize("category", catalog.DESTINATIONS)

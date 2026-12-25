@@ -15,7 +15,7 @@
   },
   "wiki_source": "https://www.ntestation.com/副本关卡 & https://www.ntestation.com/物品数据库",
   "game_captures": {
-    "审判官": "items/Mapicon_wboss5.webp",
+    "审判官": "items/Mapicon_wboss5.png",
     "未熄的燃枝": "items/Weekly5.webp"
   },
   "items": [
@@ -138,7 +138,7 @@
     "Mapicon_wboss1.png",
     "Mapicon_wboss2.png",
     "Mapicon_wboss3.png",
-    "Mapicon_wboss5.webp",
+    "Mapicon_wboss5.png",
     "Material_bianxingshufu.webp",
     "Material_chaoyanwangning.webp",
     "Material_huafang3.webp",

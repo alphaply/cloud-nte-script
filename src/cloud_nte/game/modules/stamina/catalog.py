@@ -77,9 +77,15 @@ def target_labels(name: str) -> list[str]:
 
 
 COMMON_DROPS = {"console": ["萝卜币", "空幕强化资源"]}
+# Extra rewards observed on the named map panel. They are useful for display
+# but must not turn a currency or XP deficit into a weekly boss selection.
+TARGET_COMMON_DROPS = {
+    "weekly.inquisitor": ["猎人等级经验", "资深猎人攻略", "无彩染剂", "甲硬币"],
+}
 
 MATERIAL_ICONS: dict[str, str] = {
     # 经验与货币
+    "猎人等级经验": "items/Hunterexp.webp",
     "新锐猎人攻略": "items/CharacterExp1.webp",
     "资深猎人攻略": "items/CharacterExp2.webp",
     "特级猎人攻略": "items/CharacterExp3.webp",
@@ -181,7 +187,7 @@ TARGET_ICONS: dict[str, str] = {
     "永不谢幕的阿拉克涅": "items/Mapicon_wboss2.png",
     "讨债人": "items/Mapicon_wboss3.png",
     "贵腐巢母": "items/Weekly4.webp",
-    "审判官": "items/Mapicon_wboss5.webp",
+    "审判官": "items/Mapicon_wboss5.png",
 }
 
 
@@ -212,6 +218,11 @@ TARGET_COVERAGE = [
         "detail": "Linux 无头：单人挑战成功；当时周次数为 0，领奖未验证。匹配仅验证到入场。",
     },
     {
+        "name": "审判官",
+        "status": "单人模拟领奖已实测",
+        "detail": "macOS 单人难度 VII 通关。本周剩余 0/3，已核对 60 体力领奖框并退出，未提交领奖。",
+    },
+    {
         "name": "音霸魔王",
         "status": "完整领奖已实测",
         "detail": "Windows 无头：自动战斗、收容获得物品、体力 251→191、传送撤离。其余追猎 Boss 尚未实测。",
@@ -220,7 +231,7 @@ TARGET_COVERAGE = [
 
 
 RECEIPTS = {"硬币记", "小心鸽子", "钟表把戏", "音霸魔王"}
-PANELS = RECEIPTS | {"合订本", "万花筒", "泡影罐头·苹果核"}
+PANELS = RECEIPTS | {"合订本", "万花筒", "泡影罐头·苹果核", "审判官"}
 # OK-NTE AnomalyTask.do_combat_and_claim uses the same F-to-open sequence
 # for all four ordinary categories. A separate panel click spends stamina.
 # https://github.com/BnanZ0/ok-nte/blob/c78d58d52b4398715eddfb23eb1e6446f8e464a9/src/tasks/AnomalyTask.py#L353-L375
@@ -238,8 +249,10 @@ ROUTE_NOTES: dict[str, str] = {}
 
 def describe_target(category, key, name, drops):
     aliases = [alias for alias, canonical in TARGET_ALIASES.get(category, {}).items() if canonical == name]
+    target_id = f"{category}.{key}"
+    common = TARGET_COMMON_DROPS.get(target_id, COMMON_DROPS.get(category, ()))
     return {
-        "id": f"{category}.{key}", "category": category, "name": name, "aliases": aliases,
+        "id": target_id, "category": category, "name": name, "aliases": aliases,
         "entrance": ENTRANCES.get(category, name), "support_state": "verified",
         "stamina_cost": 60 if category in ("weekly", "hunter") else 40,
         "supports_double": category not in ("weekly", "hunter"),
@@ -248,9 +261,9 @@ def describe_target(category, key, name, drops):
                 "id": "material." + material,
                 "name": material,
                 "icon": MATERIAL_ICONS.get(material, category),
-                "common": material in COMMON_DROPS.get(category, ()),
+                "common": material in common,
             }
-            for material in [*drops, *COMMON_DROPS.get(category, ())]
+            for material in [*drops, *common]
         ],
         "drops": "、".join(drops), "icon": TARGET_ICONS.get(name, category), "status_note": "",
         "panel_verified": name in PANELS, "reward_verified": name in RECEIPTS, "runnable": True,
@@ -289,7 +302,7 @@ def material_sources(name):
     name = name.strip().strip("「」『』")
     return [
         info for group in TARGET_INFO.values() for info in group.values()
-        if any(name in target_labels(item["name"]) for item in info["materials"])
+        if any(not item["common"] and name in target_labels(item["name"]) for item in info["materials"])
     ]
 
 

@@ -119,7 +119,8 @@ def _preview(config, snapshot, *, resources, confirmed_weekly, now, weekday):
             budget -= cost or 0
             items.append({
                 "name": info["name"] if info else target.target_name or f"列表第 {target.stage} 项",
-                "icon": target.category, "portions": target.runs, "planned_portions": count,
+                "icon": info["icon"] if info else target.category,
+                "portions": target.runs, "planned_portions": count,
                 "unit_cost": unit, "cost": cost, "status": status, "pending": weekly_pending,
                 "materials": info["materials"] if info else [],
             })

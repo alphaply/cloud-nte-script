@@ -1,12 +1,13 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import numpy as np
 import pytest
 
 from cloud_nte.game.common import navigation
 from cloud_nte.game.common.visual import TextHit
-from cloud_nte.game.modules.stamina import farming, weekly
-from cloud_nte.planning.routine import FarmTarget, RoutineConfig
+from cloud_nte.game.modules.stamina import farming, treasure, weekly
+from cloud_nte.planning.routine import FarmTarget, RoutineConfig, WeeklyConfig
 from cloud_nte.runtime.browser import TaskError
 
 
@@ -166,6 +167,85 @@ async def test_weekly_entry_tolerates_missing_fee_without_replaying_input(monkey
         assert await entering == 2
     assert game.texts.await_count == len(frames)
     navigation.approach_interaction.assert_awaited_once()
+    game.click_text.assert_not_awaited()
+
+
+@pytest.fixture
+def inquisitor_entry(monkeypatch):
+    # Recreate the pink selected row and its F key without storing a game frame.
+    pixels = np.zeros((1080, 1920, 3), np.uint8)
+    pixels[575:605, 1200:1239] = (90, 0, 255)
+    key = treasure._keycap_template(1920)
+    pixels[577:577+key.shape[0], 1110:1110+key.shape[1]] = key[:, :, None]
+    game = SimpleNamespace(
+        ctx=SimpleNamespace(emit=Mock(), log=Mock()),
+        current=SimpleNamespace(width=1920, height=1080, pixels=pixels),
+        find=AsyncMock(return_value=TextHit("审判官", .99, .65, .546, .04, .02)),
+        wait_text=AsyncMock(), press=AsyncMock(), click_text=AsyncMock(),
+        texts=AsyncMock(),
+    )
+    monkeypatch.setattr(navigation, "approach_interaction", AsyncMock())
+    monkeypatch.setattr(navigation, "wait_domain_entry", AsyncMock(return_value={"wait_seconds": 5}))
+    monkeypatch.setattr(weekly.asyncio, "sleep", AsyncMock())
+    return game, {"arena_name": "审判官", "target_name": "审判官"}
+
+
+@pytest.mark.parametrize("mode,remaining", [("solo", 0), ("solo", 3), ("matchmaking", 1)])
+async def test_inquisitor_enters_only_after_selected_prompt_cost_and_counter(inquisitor_entry, mode, remaining):
+    game, info = inquisitor_entry
+    game.texts.side_effect = [
+        [TextHit("x60", .99, .86, .85, .02, .02)],
+        [],  # The yellow counter can appear after the entry title.
+        [TextHit(f"本周领取奖励次数：{remaining}/3", .99, .72, .59, .1, .02)],
+    ]
+    entry = await weekly.enter_weekly(
+        game, info, remaining, allow_zero=remaining == 0, settings=WeeklyConfig(mode=mode)
+    )
+    assert entry["mode"] == mode and info["entry_allowance"] == remaining
+    navigation.approach_interaction.assert_not_awaited()
+    game.press.assert_awaited_once_with("f", settle=.5)
+    assert game.wait_text.await_args_list[1].kwargs == {"contains": False}
+    assert [call.args[0] for call in game.click_text.await_args_list] == ["进入" if mode == "solo" else "匹配"]
+    assert navigation.wait_domain_entry.await_args.kwargs["allow_zero"] == (remaining == 0)
+
+
+@pytest.mark.parametrize(
+    "cost,counter,code",
+    [
+        ("", "1/3", "weekly_cost_unconfirmed"),
+        ("×40", "1/3", "weekly_cost_unconfirmed"),
+        ("×60", "0/3", "weekly_allowance_changed"),
+        ("×60", "1/3、2/3", "weekly_allowance_unreadable"),
+        ("×60", "1/5", "weekly_allowance_unreadable"),
+    ],
+)
+async def test_inquisitor_stops_before_match_if_entrance_uncertain(inquisitor_entry, cost, counter, code):
+    game, info = inquisitor_entry
+
+    async def texts(region, **kwargs):
+        if region == (.83, .82, .07, .06):
+            return [TextHit(cost, .99, .86, .85, .02, .02)]
+        assert region == (.661, .561, .2, .058)
+        return [TextHit(f"本周领取奖励次数：{counter}", .99, .72, .59, .1, .02)]
+
+    game.texts.side_effect = texts
+    with pytest.raises(TaskError) as failure:
+        await weekly.enter_weekly(game, info, 1, settings=WeeklyConfig(mode="matchmaking"))
+    assert failure.value.code == code
+    game.click_text.assert_not_awaited()
+    navigation.wait_domain_entry.assert_not_awaited()
+
+
+@pytest.mark.parametrize("key_visible", [False, True])
+async def test_inquisitor_never_replays_or_sends_an_unlit_f(inquisitor_entry, key_visible):
+    game, info = inquisitor_entry
+    if not key_visible:
+        game.current.pixels[:, :1200] = 0
+    game.wait_text.side_effect = TaskError("game_page_not_recognized", "未确认入口")
+    with pytest.raises(TaskError, match="未确认入口"):
+        await weekly.open_entry(game, info, 1)
+    assert game.press.await_count == int(key_visible)
+    assert navigation.approach_interaction.await_count == int(not key_visible)
     game.click_text.assert_not_awaited()
 
 

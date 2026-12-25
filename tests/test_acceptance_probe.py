@@ -1,10 +1,14 @@
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import numpy as np
 import pytest
 
 from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.inspection import actions
 from cloud_nte.game.modules.stamina import diagnostics as acceptance
+from cloud_nte.game.modules.stamina import reward_panel, weekly_reward
 from cloud_nte.planning.routine import FarmTarget, RoutineConfig
 from cloud_nte.runtime.browser import TaskError
 
@@ -128,6 +132,91 @@ async def test_all_domain_categories_stop_at_verified_reward_dialog(setup, categ
         assert acceptance.weekly.enter_weekly.await_args.args[2] == 3
         assert acceptance.weekly.enter_weekly.await_args.kwargs["allow_zero"]
         assert result["weekly_remaining"] == result["entry_allowance"] == 3
+
+
+@pytest.fixture
+def inquisitor_panel(setup, monkeypatch):
+    game, _, _ = setup
+    info = {"target_name": "审判官", "stamina": 103, "reward_cost": 60, "entry_allowance": 0}
+    acceptance.navigation.goto_domain.side_effect = None
+    acceptance.navigation.goto_domain.return_value = info
+    acceptance.weekly.read_allowance.return_value = 0
+    prompt = TextHit("炭团的谢礼", .99, .65, .54, .07, .03)
+    monkeypatch.setattr(acceptance, "record_approach", AsyncMock(return_value=prompt))
+    game.browser.page = SimpleNamespace(evaluate=AsyncMock(side_effect=[None, F_PRESS, None, []]))
+    game.frame = AsyncMock(return_value=SimpleNamespace(captured_at=123))
+    game.capture_evidence = AsyncMock(return_value="panel.png")
+    game.tap = AsyncMock()
+    game.find = AsyncMock(side_effect=lambda text, *a, **kw: TextHit(text, .99, .5, .4, .1, .02))
+    rows = {
+        (.36, .55, .28, .055): [
+            TextHit("本周领取奖励次数：", .998, .47, .58, .1, .02),
+            TextHit("0/3", .99, .55, .58, .03, .02),
+        ],
+        (.25, .58, .5, .14): [
+            TextHit("60", .998, .46, .648, .02, .02),
+            TextHit("领取", .994, .516, .648, .03, .02),
+        ],
+    }
+    game.texts = AsyncMock(side_effect=rows.__getitem__)
+    return game, info, rows
+
+
+@pytest.mark.parametrize("counter,code", [("0/3", None), ("1/3", "weekly_allowance_changed"), ("", "reward_panel_unknown")])
+async def test_inquisitor_rehearsal_compares_panel_counter_without_claiming(inquisitor_panel, counter, code):
+    game, info, rows = inquisitor_panel
+    rows[(.36, .55, .28, .055)][1] = TextHit(counter, .99, .55, .58, .03, .02)
+    result = await acceptance.probe(
+        game, FarmTarget(category="weekly", target_name="审判官"),
+        RoutineConfig(stamina_budget=60), rehearse=True, inspect_weekly_reward=True,
+    )
+    assert result["combat"]["cleared"] and result["interaction"] == "炭团的谢礼"
+    assert result["browser_boundary_events"] == F_PRESS and result["browser_input_after_panel"] == []
+    assert not result["claim_submitted"] and not result["reward_verified"]
+    if code:
+        assert result["failure_code"] == code and result["cleared_instance_retained"]
+        assert not result["reward_dialog_verified"] and "simulation" not in result
+    else:
+        assert result["reward_dialog_verified"] and result["last_safe_phase"] == "reward_panel"
+        assert result["simulation"]["mock_click"] == {
+            "label": "领取", "cost": 60, "portions": 1, "x": .516, "y": .648,
+        }
+        with pytest.raises(TaskError) as failure:
+            await reward_panel.submit(game, "weekly", info, None, 103)
+        assert failure.value.code == "weekly_allowance_changed"
+    game.press.assert_awaited_once_with("f", settle=.4)
+    game.tap.assert_not_awaited()
+
+
+@pytest.mark.parametrize("verified", [True, False])
+async def test_resume_inquisitor_requires_weekly_prompt_before_f(inquisitor_panel, tmp_path, verified):
+    game, info, _ = inquisitor_panel
+    game.ctx.artifact_dir = tmp_path
+    receipt = {
+        "target": {"target_name": "审判官", "category": "weekly"}, "entry": info,
+        "entry_allowance": 0, "claim_submitted": False, "combat": {"cleared": True},
+        "combat_only": True, "total_seconds": 130,
+    }
+    (tmp_path / "acceptance_probe_result.json").write_text(json.dumps(receipt), encoding="utf8")
+    frame = game.frame.return_value
+    frame.height, frame.width = 1080, 1920
+    frame.pixels = np.zeros((100, 100, 3), np.uint8)
+    icon = weekly_reward._exit_icon()
+    frame.pixels[:icon.shape[0], :icon.shape[1]] = icon[:, :, None]
+    if not verified:
+        acceptance.record_approach.return_value = TextHit("领取任务", .99, .65, .54, .07, .03)
+    resume = actions.weekly_recover_panel(game, {"target_name": "审判官"})
+    if verified:
+        result = await resume
+        assert result["reward_dialog_verified"] and result["simulation"]["estimated_cost"] == 60
+        assert result["browser_boundary_events"] == F_PRESS and not result["claim_submitted"]
+        game.press.assert_awaited_once_with("f", settle=.4)
+    else:
+        with pytest.raises(TaskError) as failure:
+            await resume
+        assert failure.value.code == "reward_interaction_unverified"
+        game.press.assert_not_awaited()
+    game.tap.assert_not_awaited()
 
 
 @pytest.mark.parametrize("remaining", [0, 3])

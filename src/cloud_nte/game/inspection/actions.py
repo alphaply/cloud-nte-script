@@ -549,7 +549,9 @@ async def weekly_recover_panel(game, command):
     from importlib import import_module, reload
 
     from cloud_nte.game.common.navigation import entry_phase
+    from cloud_nte.game.common.visual import normalized_text
     from cloud_nte.game.modules.stamina.budget import StaminaLedger
+    from cloud_nte.game.modules.stamina.catalog import CATEGORY_REWARD_PROMPTS
     from cloud_nte.game.modules.stamina.diagnostics import (
         exit_rehearsal,
         record_approach,
@@ -597,10 +599,11 @@ async def weekly_recover_panel(game, command):
             target_name = None if center_verified else name
             approach = partial(weekly.approach_weekly_reward, target_name=target_name)
             interaction = await record_approach(game, weekly_approach=approach)
+            result["interaction"] = normalized_text(interaction.text)
+            if result["interaction"] not in CATEGORY_REWARD_PROMPTS["weekly"]:
+                raise TaskError("reward_interaction_unverified", "未确认周本领奖交互，未发送 F")
             async with reward_input_audit(game, result, allow_f=True):
-                result["interaction"] = interaction.text
-                await open_reward_panel(game, interaction, read_prompt=weekly.weekly_prompt,
-                                        allowed=weekly.WEEKLY_REWARD_PROMPTS)
+                await open_reward_panel(game, interaction, read_prompt=weekly.weekly_prompt)
                 result["after_f_evidence"] = await game.capture_evidence("weekly_after_f")
         async with reward_input_audit(game, result, allow_f=False):
             panel = await inspect_panel(game, "weekly", info)

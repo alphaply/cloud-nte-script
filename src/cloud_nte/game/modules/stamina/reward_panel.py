@@ -109,6 +109,15 @@ async def inspect_panel_frame(game, kind, info, *, fresh=True):
                             details={"body_ocr": [{"text": h.text, "score": round(h.score, 3)} for h in body]})
         region, label = (0.52, 0.62, 0.18, 0.08), "确认"
     elif kind == "weekly":
+        if "entry_allowance" in info:
+            from cloud_nte.game.modules.stamina.weekly import parse_allowance
+
+            counter = await game.texts((.36, .55, .28, .055))
+            remaining = parse_allowance([hit.text for hit in counter if hit.score >= .85])
+            if remaining is None:
+                raise TaskError("reward_panel_unknown", "领奖面板未读到本周剩余次数")
+            if remaining != info["entry_allowance"]:
+                raise TaskError("weekly_allowance_changed", "周本领奖面板与入口剩余次数不符，未提交领奖")
         bottom = await game.texts((0.25, 0.58, 0.5, 0.14))
         lower = [hit for hit in bottom if hit.y <= .71]
         costs = numbers(lower)
@@ -157,6 +166,8 @@ def simulate(panel, offer):
 async def submit(game, kind, info, ledger, balance):
     if getattr(game.ctx, "pending_reward", None) or (getattr(game.ctx, "account_state", None) or {}).get("pending_reward"):
         raise TaskError("reward_pending", "上一笔领奖结果尚未核对")
+    if kind == "weekly" and info.get("entry_allowance") == 0:
+        raise TaskError("weekly_allowance_changed", "本周领奖次数已用尽，未提交领奖")
     panel = await inspect_panel(game, kind, info)
     expected = 60 if kind in {"weekly", "hunter"} else 40
     if any(item.cost != expected * item.portions for item in panel.offers):

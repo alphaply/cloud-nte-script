@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { buildMaterialIndex, lookupItemIcon, staminaIconUrl } from '../../staminaIcons'
 import { WIKI_ITEM_ICONS } from '../../wikiItemIcons'
 import { manualTarget, addTarget, matchesTarget, searchTargets, type Entry } from './targets'
 
@@ -37,14 +38,27 @@ describe('按材料选择关卡', () => {
   })
 })
 
-it('审判官可按材料搜索，手填新追猎和周本共用份数限制与排序',()=>{
+it('通过审判官或未熄的燃枝添加同一个周本，图标随目标和材料分别显示', () => {
   const icon = WIKI_ITEM_ICONS['审判官']
   const materialIcon = WIKI_ITEM_ICONS['未熄的燃枝']
-  expect(icon).toBe('items/Mapicon_wboss5.webp')
-  expect(materialIcon).toBe('items/Weekly5.webp')
-  const judge={...weekly,name:'审判官',icon,materials:[{id:'5',name:'未熄的燃枝',icon:materialIcon}]}
-  expect(searchTargets([judge],'审判官','all',[])).toEqual([judge])
-  expect(searchTargets([judge],'未熄的燃枝','all',[])).toEqual([judge])
+  const judge: Entry = {
+    ...weekly, id: 'weekly.inquisitor', name: '审判官', entrance: '审判官', icon,
+    materials: [{ id: 'material.未熄的燃枝', name: '未熄的燃枝', icon: materialIcon }],
+  }
+  const index = buildMaterialIndex({ weekly: { 审判官: judge } })
+  expect(staminaIconUrl(icon)).toBe('/stamina-icons/items/Mapicon_wboss5.png')
+  expect(staminaIconUrl(lookupItemIcon('未熄的燃枝', index))).toBe('/stamina-icons/items/Weekly5.webp')
+  const entries = [normal, weekly, judge]
+  expect(searchTargets(entries, '', 'weekly', [])).toEqual([weekly, judge])
+  const [boss] = searchTargets(entries, '审判官', 'all', [])
+  const [drop] = searchTargets(entries, '燃枝', 'all', [])
+  expect(addTarget(addTarget(addTarget([], normal), boss), drop)).toEqual([
+    { category: 'weekly', target_name: '审判官', stage: 1, runs: 2 },
+    { category: 'coins', target_name: '硬币记', stage: 1, runs: 1 },
+  ])
+})
+
+it('手填新追猎和周本共用份数限制与排序',()=>{
   const hunter=manualTarget('hunter','  新追猎  ')
   const extra=manualTarget('weekly','新周本')
   const chosen=addTarget(addTarget(addTarget([],hunter),extra),hunter)

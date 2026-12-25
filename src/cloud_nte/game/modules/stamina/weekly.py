@@ -106,33 +106,67 @@ async def boss_encounter(game, target_name, config):
 
 
 async def open_entry(game, info, remaining, *, allow_zero=False):
-    from cloud_nte.game.common.navigation import approach_interaction, entry_phase, read_entry_costs
+    from cloud_nte.game.common.navigation import (
+        approach_interaction,
+        entry_phase,
+        mark_stamina_probe,
+        read_entry_costs,
+    )
+    from cloud_nte.game.modules.stamina.treasure import interaction_key_visible
 
     entry_phase(game, "weekly_entrance", "正在打开并核对周本入口", info["target_name"])
     title = target_labels(info["target_name"])
     labels = [info["arena_name"], *title]
     if info["target_name"] == "墨菲克斯":
         labels.append("月光当铺")
-    await approach_interaction(game, labels, by_pointer=True, walk_seconds=10)
+    # The Inquisitor waypoint lands within F range of the tree. Alt-click
+    # can leave the same prompt on screen even after the cursor settles.
+    inquisitor = info["target_name"] == "审判官"
+    row = await game.find(title, (.60, .40, .26, .24), fresh=True, score=.85) if inquisitor else None
+    used_key = (
+        row is not None and _selected_entrance(game.current, row.y)
+        and interaction_key_visible(game.current, ready_row=row.y)
+    )
+    if used_key:
+        mark_stamina_probe(game, "entry_interaction")
+        await game.press("f", settle=.5)
+    else:
+        await approach_interaction(game, labels, by_pointer=True, walk_seconds=10)
     try:
         await game.wait_text("异象界域", (0, 0, 0.25, 0.12))
     except TaskError as error:
-        if error.code != "game_page_not_recognized":
+        if used_key or error.code != "game_page_not_recognized":
             raise
         # At the hotel the named arena and hotel door share the interaction list.
         # F is safe only while the named arena row is visibly selected.
         row = await game.find(labels, (.60, .40, .26, .24), fresh=True)
         if not row or not _selected_entrance(game.current, row.y):
             raise
+        if inquisitor and not interaction_key_visible(game.current, ready_row=row.y):
+            raise
         await game.press("f", settle=.5)
         await game.wait_text("异象界域", (0, 0, 0.25, 0.12))
-    await game.wait_text(title, (0.65, 0.1, 0.28, 0.1), contains=True)
+    await game.wait_text(title, (0.65, 0.1, 0.28, 0.1), contains=not inquisitor)
     await game.wait_text("本性像素消耗", (0.68, 0.82, 0.2, 0.06))
     if remaining <= 0 and not allow_zero:
         raise TaskError("weekly_allowance_changed", "本周领奖次数已用尽")
     costs = await read_entry_costs(game)
-    if costs and costs != [60]:
+    if (costs or inquisitor) and costs != [60]:
         raise TaskError("weekly_cost_unconfirmed", "周本入口消耗与预期不符")
+    if inquisitor:
+        # The yellow allowance row is above the recommended party level.
+        # Compare the actual entrance with the guide before either entry mode.
+        for attempt in range(3):
+            hits = await game.texts((.661, .561, .2, .058), fresh=bool(attempt))
+            actual = parse_allowance([hit.text for hit in hits if hit.score >= .85])
+            if actual is not None:
+                if actual != remaining:
+                    raise TaskError("weekly_allowance_changed", "审判官入口与指南的领奖次数不符，未进入挑战")
+                info["entry_allowance"] = actual
+                return actual
+            if attempt < 2:
+                await asyncio.sleep(.25)
+        raise TaskError("weekly_allowance_unreadable", "无法核对审判官入口的本周领奖次数，未进入挑战")
     return remaining
 
 

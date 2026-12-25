@@ -187,7 +187,9 @@ def normalized_digit_mask(crop):
 def counter_digit_templates():
     """Use same-renderer digit samples from the captured counter tiles."""
     templates = []
-    for sample in ("0", "2", "2_dessert", "4", "6", "6_white", "7"):
+    # The pink numerator and white denominator of 审判官's 1/1 have
+    # different stroke widths. Keep the strict per-glyph match threshold.
+    for sample in ("0", "0_surprise", "1", "1_white", "2", "2_dessert", "4", "6", "6_white", "7"):
         path = Path(__file__).resolve().parents[1] / "assets" / f"counter_digit_{sample}.png"
         if path.is_file():
             crop = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)

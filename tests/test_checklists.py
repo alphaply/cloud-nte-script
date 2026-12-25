@@ -209,6 +209,29 @@ async def test_priority_weekly_with_partial_stamina(farming_sim, remaining, week
         assert result.details["stop_reason"] == "weekly_allowance_unreadable"
 
 
+async def test_inquisitor_preview_and_checklist_share_weekly_allowance(farming_sim):
+    from cloud_nte.game.modules.stamina.catalog import target_info
+    from cloud_nte.game.modules.stamina.planning import preview
+
+    game, state, allowance = farming_sim
+    state.stamina, state.remaining = 180, 1
+    target = FarmTarget(category="weekly", target_name="审判官", runs=2)
+    config = RoutineConfig(
+        prefer_game_cultivation=False,
+        default_targets=[target, FarmTarget(category="coins", target_name="硬币记")],
+    )
+    resources = {"stamina": {"value": state.stamina}, "weekly_remaining": {"value": state.remaining}}
+    boss, coins = preview(config, None, resources=resources)["items"]
+    assert boss["icon"] == target_info(target)["icon"]
+    assert boss["materials"] == target_info(target)["materials"]
+    assert (boss["planned_portions"], boss["cost"], coins["cost"]) == (1, 60, 40)
+
+    result = await checklist_stamina(game, config)
+    allowance.assert_awaited_once_with(game)
+    assert state.order == ["审判官", "硬币记"]
+    assert state.remaining == 0 and result.details["stamina_spent"] == 100
+
+
 async def test_cultivation_does_not_inherit_manual_quota_and_then_runs_chain(farming_sim):
     game, state, _ = farming_sim
     state.stamina, state.cultivation = 280, 6

@@ -174,10 +174,10 @@ async def test_fallback_status_builds_visual_anchors_but_complete_count_needs_vi
 @pytest.mark.parametrize(
     "fixture,expected,calls",
     [
-        ("chessboard", (0, 4), 2),
-        ("surprise_party", (0, 6), 2),
+        ("chessboard", (0, 4), 1),
+        ("surprise_party", (0, 6), 1),
         ("cold_dessert", (2, 7), 1),
-        ("kaleidoscope", (0, 5), 2),
+        ("kaleidoscope", (0, 5), 1),
         ("liquid_dream_start", (0, 7), 1),
         ("liquid_dream_four", (4, 7), 1),
         ("apple", (1, 7), 1),
@@ -213,6 +213,28 @@ async def test_real_rapidocr_recognizes_recorded_counts(fixture, expected, calls
     assert await encounter_progress(game) == expected
     assert vision.text.call_count == calls
     game.frame.assert_awaited_once_with(fresh=True)
+
+
+@pytest.mark.parametrize("with_slash", [True, False])
+async def test_inquisitor_clear_uses_both_digit_masks_only_with_a_visible_slash(with_slash):
+    # A 37 x 22 foreground mask and the OCR boxes from the 1/1 frame.
+    # The whole-line reading was below threshold and misread the pink 1 as 0.
+    pixels = np.zeros((119, 270, 3), np.uint8)
+    mask = cv2.imread(str(FIXTURES / "combat_counter_inquisitor_mask.png"), cv2.IMREAD_GRAYSCALE)
+    pixels[85:107, 49:86] = mask[:, :, None]
+    if not with_slash:
+        pixels[:, 60:75] = 0
+    raw = {
+        "texts": ["剩余敌人数", "0/1"], "scores": [.995, .799],
+        "boxes": [
+            [[44, 44], [180, 44], [180, 72], [44, 72]],
+            [[51, 85], [88, 85], [88, 107], [51, 107]],
+        ],
+    }
+    observer = CombatObserver(SimpleNamespace(vision=SimpleNamespace(text=Mock(return_value=raw))))
+    result = await observer.read_counter(as_tiles(pixels))
+    assert counter_progress(result)[0] == ((1, 1) if with_slash else None)
+    assert observer.ocr_calls == 1
 
 
 @pytest.mark.parametrize("digit", [2, 6])

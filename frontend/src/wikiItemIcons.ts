@@ -37,7 +37,7 @@ export const WIKI_ITEM_ICONS: Record<string, string> = {
   "失落絮语": "items/OrdinaryMonMaterial_01_lv1.webp",
   "好狗狗印章": "items/Mofeikesi_yinzhang.webp",
   "妄想彼端的一页": "items/Worldboss_material_03.webp",
-  "审判官": "items/Mapicon_wboss5.webp",
+  "审判官": "items/Mapicon_wboss5.png",
   "尉官的谨慎": "items/SkillUpMaterial_02_lv2.webp",
   "已知的倦怠": "items/SkillUpMaterial_03_lv2.webp",
   "库霸兑换币": "items/LogisticsCoin.webp",
