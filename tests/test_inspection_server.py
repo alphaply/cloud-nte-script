@@ -403,6 +403,39 @@ async def test_real_websocket_lease_spoof_rejection_and_disconnect(tmp_path):
             assert not ctl.active and ctl.state == "WATCH_IDLE"
 
 
+async def test_initial_source_check_does_not_reject_ocr_or_profile_probe(tmp_path, monkeypatch):
+    import threading
+
+    from cloud_nte.game.inspection import studio_tools
+
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    finish = threading.Event()
+
+    def slow_check():
+        loop.call_soon_threadsafe(started.set)
+        assert finish.wait(5)
+        return {"ok": True}
+
+    monkeypatch.setattr(studio_tools, "reload_status", slow_check)
+    async with InspectionViewer(browser(), tmp_path, control=True, open_window=False) as viewer:
+        viewer.control.ready = True
+        viewer.game = SimpleNamespace(current=None, texts=AsyncMock(return_value=[]))
+        viewer.agent_profiles = AsyncMock(return_value={"message": "模拟连通成功"})
+        async with channel(viewer.console_url) as ws:
+            await read(ws, "hello")
+            await ws.send(json.dumps({"type": "reload_status", "rid": 1}))
+            try:
+                await asyncio.wait_for(started.wait(), 2)
+                assert not (await call(ws, "reload_status"))["ok"]
+                assert (await call(ws, "roi_ocr", region=[0, 0, 1, 1]))["ok"]
+                assert (await call(ws, "agent_profile_probe", id="offline"))["ok"]
+            finally:
+                finish.set()
+            reply = await read(ws, "reply")
+            assert reply["rid"] == 1 and reply["ok"]
+
+
 async def test_visual_analysis_never_blocks_takeover_or_emergency(tmp_path):
     started = asyncio.Event()
     finish = asyncio.Event()

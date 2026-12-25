@@ -341,7 +341,7 @@ class InspectionServer:
 
         # Never queue F8, handback or a heartbeat behind a full-frame OCR or compilation.
         # Keep all state-changing commands, especially key down/up pairs, in wire order.
-        analysis = discovery = None
+        analysis = discovery = source_check = None
         sender = asyncio.create_task(publish())
         try:
             while not self.viewer.closed:
@@ -368,15 +368,21 @@ class InspectionServer:
                     "reload_status",
                     "agent_profile_probe",
                 ):
-                    if analysis and not analysis.done():
+                    # The console checks sources on connect. This reads files only,
+                    # so it must not reject the first OCR or model probe.
+                    checking_source = event["type"] == "reload_status"
+                    pending = source_check if checking_source else analysis
+                    if pending and not pending.done():
                         await ws.send_json(
                             {
                                 "type": "reply",
                                 "rid": event.get("rid"),
                                 "ok": False,
-                                "error": "上一项分析尚未结束",
+                                "error": "正在检查源码" if checking_source else "上一项分析尚未结束",
                             }
                         )
+                    elif checking_source:
+                        source_check = asyncio.create_task(reply(event))
                     else:
                         analysis = asyncio.create_task(reply(event))
                 else:
@@ -385,7 +391,7 @@ class InspectionServer:
             pass
         finally:
             self.listeners.discard(changed)
-            tasks = [task for task in (sender, analysis, discovery) if task]
+            tasks = [task for task in (sender, analysis, discovery, source_check) if task]
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
