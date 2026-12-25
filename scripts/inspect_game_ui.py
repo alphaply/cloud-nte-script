@@ -391,6 +391,8 @@ async def inspect(args, *, hosted=None):
                             "reload",
                             "session_status",
                             "auction_observe",
+                            "reload_anomaly_chess",
+                            "anomaly_chess_observe",
                             "capture_stability",
                             "combat_hud",
                             "audio_probe",

@@ -294,6 +294,10 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
                 from cloud_nte.game.modules.auction.task import auction
 
                 result = asdict(await auction(game, config))
+            elif step == "anomaly_chess":
+                from cloud_nte.game.modules.anomaly_chess.task import anomaly_chess
+
+                result = asdict(await anomaly_chess(game, config))
             elif step not in handlers:
                 raise TaskError("module_unavailable", f"{name}的浏览器执行模块尚未就绪")
             else:

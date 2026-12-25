@@ -123,6 +123,7 @@ def module_activity(db, account, summary, config):
         "auction": ("matches", "won_matches", "red_acquired", "spent", "net_income", "cash_change", "inventory_value"),
         "courier": ("dispatched", "settled_visible"),
         "volleyball": ("matches",), "activity_rewards": ("reward_batches",),
+        "anomaly_chess": ("matches", "wins", "rounds", "stage_reached"),
     }
     fields = list(dict.fromkeys(name for names in metrics.values() for name in names))
     rows = db.execute(select(

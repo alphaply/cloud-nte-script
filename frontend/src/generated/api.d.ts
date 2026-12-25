@@ -1674,6 +1674,72 @@ export interface components {
             overworld_v2?: components["schemas"]["Driving"];
             misc?: components["schemas"]["Misc"];
         };
+        /**
+         * AnomalyChessConfig
+         * @description User-facing settings for 「异象竞逐」.
+         */
+        AnomalyChessConfig: {
+            /**
+             * Mode
+             * @default regular
+             * @enum {string}
+             */
+            mode: "regular" | "challenge" | "auto";
+            /**
+             * Archetype
+             * @default decomposer
+             * @enum {string}
+             */
+            archetype: "decomposer" | "cotton_fluff";
+            /**
+             * Character
+             * @default auto
+             * @enum {string}
+             */
+            character: "auto" | "分解者" | "棉绒绒";
+            /**
+             * Max Matches
+             * @default 1
+             */
+            max_matches: number;
+            /**
+             * Max Rounds Per Match
+             * @default 16
+             */
+            max_rounds_per_match: number;
+            /**
+             * Claim Rewards
+             * @default true
+             */
+            claim_rewards: boolean;
+            /**
+             * Rotate Mode
+             * @default right_click_mid_drag
+             * @enum {string}
+             */
+            rotate_mode: "right_click_mid_drag" | "click_rotate_button";
+            /**
+             * Allow Paid Refresh
+             * @default true
+             */
+            allow_paid_refresh: boolean;
+            /**
+             * Refresh Reserve Gold
+             * @default 2
+             */
+            refresh_reserve_gold: number;
+            /**
+             * Battle Timeout Seconds
+             * @default 180
+             */
+            battle_timeout_seconds: number;
+            /**
+             * Entry Hotkey
+             * @default F4
+             * @enum {string}
+             */
+            entry_hotkey: "F4" | "F3" | "phone";
+        };
         /** AuctionConfig */
         AuctionConfig: {
             /** Red Scout */
@@ -2481,7 +2547,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "cloud_check" | "mail" | "redeem" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "auction" | "fountain" | "gifts" | "activity_rewards" | "city_vitality" | "witch" | "heist" | "overworld" | "overworld_v2" | "bagel" | "volleyball";
+            kind: "cloud_check" | "mail" | "redeem" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "auction" | "fountain" | "gifts" | "activity_rewards" | "city_vitality" | "witch" | "heist" | "overworld" | "overworld_v2" | "bagel" | "volleyball" | "anomaly_chess";
             /**
              * Enabled
              * @default true
@@ -2992,6 +3058,7 @@ export interface components {
             combat_team_slot?: number | null;
             combat?: components["schemas"]["CombatConfig"];
             auction?: components["schemas"]["AuctionConfig"];
+            anomaly_chess?: components["schemas"]["AnomalyChessConfig"];
             volleyball?: components["schemas"]["VolleyballConfig"];
             city?: components["schemas"]["CityConfig"];
             bagel?: components["schemas"]["BagelConfig"];

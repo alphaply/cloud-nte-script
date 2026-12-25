@@ -93,6 +93,7 @@ def test_revision_syntax_and_preset_roundtrip(tmp_path):
         "常用诊断",
         "日常与体力",
         "即刻落槌",
+        "异象竞逐",
         "锄大地警车",
         "专项草稿",
         "自定义",

@@ -202,6 +202,45 @@ async def auction_lobby(game, command):
     return asdict(await reload_auction().auction(game, RoutineConfig()))
 
 
+def reload_anomaly_chess():
+    """Reload 「异象竞逐」 calibration, blueprints, strategy, controls, and FSM."""
+    from importlib import import_module, reload
+
+    prefix = "cloud_nte.game.modules.anomaly_chess."
+    for name in ("config", "blueprints", "vision", "strategy", "controls", "task"):
+        reload(import_module(prefix + name))
+    return import_module(prefix + "task")
+
+
+async def reload_anomaly_chess_action(game, command):
+    checked = preflight_reload()
+    task = reload_anomaly_chess()
+    return {
+        "reloaded": True,
+        "module": "anomaly_chess",
+        "calibration_items": len(task.CALIBRATION_CHECKLIST),
+        **checked,
+    }
+
+
+async def anomaly_chess_observe(game, command):
+    task = reload_anomaly_chess()
+    settings = task.AnomalyChessConfig.model_validate(command.get("anomaly_chess", {}))
+    return await task.observe(game, settings)
+
+
+async def anomaly_chess_enter(game, command):
+    task = reload_anomaly_chess()
+    settings = task.AnomalyChessConfig.model_validate(command.get("anomaly_chess", {}))
+    return await task.enter_activity(game, settings)
+
+
+async def anomaly_chess_step(game, command):
+    task = reload_anomaly_chess()
+    settings = task.AnomalyChessConfig.model_validate(command.get("anomaly_chess", {}))
+    return await task.step_prep(game, settings)
+
+
 async def pearls(game, command):
     from dataclasses import asdict
     from importlib import import_module, reload
@@ -1545,6 +1584,10 @@ HANDLERS = {
     "auction_live": auction_live,
     "auction_warehouse": auction_live,
     "auction_unbid_settlement": auction_live,
+    "reload_anomaly_chess": reload_anomaly_chess_action,
+    "anomaly_chess_observe": anomaly_chess_observe,
+    "anomaly_chess_enter": anomaly_chess_enter,
+    "anomaly_chess_step": anomaly_chess_step,
     "pearls": pearls,
 }
 

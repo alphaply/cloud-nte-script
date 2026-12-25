@@ -33,6 +33,7 @@ ModuleKind = Literal[
     "overworld_v2",
     "bagel",
     "volleyball",
+    "anomaly_chess",
 ]
 MODULE_LABELS = {
     **STEP_LABELS,
@@ -48,6 +49,7 @@ MODULE_LABELS = {
     "overworld_v2": "锄大地 v2（警车版）",
     "bagel": "呗果日常",
     "volleyball": "排球联赛",
+    "anomaly_chess": "异象竞逐",
 }
 MODULE_FIELDS = {
     "cloud_check": {"cloud"},
@@ -78,6 +80,7 @@ MODULE_FIELDS = {
     "heist": {"heist"},
     "overworld": {"overworld"},
     "overworld_v2": {"overworld_v2"},
+    "anomaly_chess": {"anomaly_chess"},
 }
 
 PENDING_MODULES: dict[str, str] = {}

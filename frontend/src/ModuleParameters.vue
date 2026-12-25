@@ -108,6 +108,25 @@ function addGift() {
         <VolleyballRoster v-model="model.volleyball.override_players" :account-id="catalog.accountId" label="本次阵容，留空沿用账号设置"/>
       </details>
     </template>
+    <template v-else-if="kind==='anomaly_chess'">
+      <div class="field-grid">
+        <label>玩法模式<NSelect v-model:value="model.anomaly_chess.mode" :options="[{label:'常规赛',value:'regular'},{label:'挑战赛',value:'challenge'},{label:'自动识别',value:'auto'}]"/></label>
+        <label>构筑流派<NSelect v-model:value="model.anomaly_chess.archetype" :options="[{label:'分解者 · 最强之盾（默认）',value:'decomposer'},{label:'棉绒绒 · 一拳超人',value:'cotton_fluff'}]"/></label>
+        <label>选择角色<NSelect v-model:value="model.anomaly_chess.character" :options="[{label:'按流派自动选择',value:'auto'},{label:'分解者',value:'分解者'},{label:'棉绒绒',value:'棉绒绒'}]"/></label>
+        <label>目标对局数<NInputNumber v-model:value="model.anomaly_chess.max_matches" :min="1" :max="50" :precision="0"/></label>
+      </div>
+      <NCheckbox v-model:checked="model.anomaly_chess.claim_rewards">对局结束后自动检查并领取活动奖励</NCheckbox>
+      <details class="secondary-options">
+        <summary>高级控制与经济参数</summary>
+        <div class="field-grid">
+          <label>道具旋转方式<NSelect v-model:value="model.anomaly_chess.rotate_mode" :options="[{label:'拖拽中右键旋转（默认）',value:'right_click_mid_drag'},{label:'放下后点击旋转按钮（兼容降级）',value:'click_rotate_button'}]"/></label>
+          <label>活动入口方式<NSelect v-model:value="model.anomaly_chess.entry_hotkey" :options="[{label:'F4 快捷键（失败回退手机）',value:'F4'},{label:'F3 快捷键（失败回退手机）',value:'F3'},{label:'直接从手机菜单打开',value:'phone'}]"/></label>
+          <label>付费刷新保留金币<NInputNumber v-model:value="model.anomaly_chess.refresh_reserve_gold" :min="0" :max="50" :precision="0"/></label>
+          <label>单场战斗等待上限（秒）<NInputNumber v-model:value="model.anomaly_chess.battle_timeout_seconds" :min="30" :max="600" :precision="0"/></label>
+        </div>
+        <NCheckbox v-model:checked="model.anomaly_chess.allow_paid_refresh">核心缺口较大时允许付费刷新商店</NCheckbox>
+      </details>
+    </template>
     <template v-else-if="kind==='witch'">
       <label>占卜选择<NSelect v-model:value="model.witch.choice" :options="['战斗祝福','失传轶闻','寻宝线索'].map(v=>({label:v,value:v}))"/></label>
       <p class="helper">每个游戏日每项占卜执行一次，早晚清单共享领取记录。战斗祝福建议放在清体力之前。</p>

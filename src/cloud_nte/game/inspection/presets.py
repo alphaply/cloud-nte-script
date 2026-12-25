@@ -36,6 +36,12 @@ BUILTINS = {
             [{"name": "auction_prefill", "auction": {"spend_limit": 8000}, "snapshot": False}],
         ),
     ],
+    "异象竞逐": [
+        ("异象竞逐：热重载模块与标定配置", [{"name": "reload_anomaly_chess", "snapshot": False}]),
+        ("异象竞逐：只读观察当前画面（HUD/商店/网格）", [{"name": "anomaly_chess_observe", "snapshot": False}]),
+        ("异象竞逐：从大世界查找并进入活动", [{"name": "anomaly_chess_enter", "snapshot": False}]),
+        ("异象竞逐：单步试跑一轮备战采购与摆放", [{"name": "anomaly_chess_step", "snapshot": False}]),
+    ],
     "锄大地警车": [
         _survey("出拘留所", "detention", teleport=True),
         _survey("警车: F1消星", "tutorial"),

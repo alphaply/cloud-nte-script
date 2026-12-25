@@ -8,6 +8,7 @@ from pydantic import Field, field_validator, model_validator
 
 from cloud_nte.core.models import OverworldV2Settings
 from cloud_nte.core.schemas import CloudParams, StrictModel
+from cloud_nte.game.modules.anomaly_chess.config import AnomalyChessConfig
 from cloud_nte.game.modules.auction.config import AuctionConfig
 from cloud_nte.game.modules.heist.config import HeistConfig
 from cloud_nte.game.modules.stamina.config import CATEGORY_LABELS as CATEGORY_LABELS
@@ -212,6 +213,7 @@ class RoutineConfig(StaminaConfig):
     combat_team_slot: int | None = Field(default=None, ge=1, le=6)
     combat: CombatConfig = Field(default_factory=CombatConfig)
     auction: AuctionConfig = Field(default_factory=AuctionConfig)
+    anomaly_chess: AnomalyChessConfig = Field(default_factory=AnomalyChessConfig)
     volleyball: VolleyballConfig = Field(default_factory=VolleyballConfig)
     city: CityConfig = Field(default_factory=CityConfig)
     bagel: BagelConfig = Field(default_factory=BagelConfig)

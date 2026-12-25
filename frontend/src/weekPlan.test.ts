@@ -133,6 +133,17 @@ describe('每周计划', ()=>{
     expect(moduleSummary(make({has_canhong:false,canhong_slot:3}))).toContain('当前队伍 · 1 号位直接取车')
     expect(moduleSummary(make({has_canhong:false,team_slot:1,field_member_slot:4}))).toContain('第 1 队 · 4 号位直接取车')
   })
+  it('summarizes anomaly_chess mode, archetype and match count', () => {
+    const make = (p: Record<string, unknown>) => ({
+      ...createSlot(week, 1).modules[0],
+      kind: 'anomaly_chess' as const,
+      params: { anomaly_chess: p },
+    })
+    expect(moduleSummary(make({}))).toBe('常规赛 · 分解者 · 最强之盾 · 1 局')
+    expect(moduleSummary(make({ mode: 'challenge', archetype: 'cotton_fluff', max_matches: 3 }))).toBe(
+      '挑战赛 · 棉绒绒 · 一拳超人 · 3 局',
+    )
+  })
 })
 
 it('新时段、跨天复制和预览使用账号的有效超时',()=>{
