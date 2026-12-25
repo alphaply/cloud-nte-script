@@ -112,6 +112,47 @@ async def test_other_currency_or_stale_balance_never_retries_payment(shop, where
     assert game.tap.await_count == {"balance": 0, "payment": 2, "debit": 3}[where]
 
 
+def prompt(store, question):
+    p = store.layout
+    return [
+        hit("提示", p.prompt_title), hit(question, p.prompt_message),
+        hit("取消", p.prompt_cancel), hit("确认", p.prompt_confirm),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_extra_confirmation_requires_exact_verified_order_and_debit(shop):
+    store, game, inventory, dialog = shop
+    game.dismiss_reward.side_effect = [False, True]
+    order = prompt(store, "是否花费 15 花瓣购买 3 个【种子】？")
+    game.texts = AsyncMock(side_effect=[
+        inventory, dialog, order, [inventory[0], hit(0, store.layout.balance)],
+    ])
+    assert await store.redeem_all(game) == 1
+    assert game.tap.await_count == 4
+    assert game.tap.await_args.args == (580 / 960, 356 / 540)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("change", "value"),
+    [("花瓣", "环石"), ("花瓣", "方斯"), ("15", "150"), ("3个", "8个"),
+     ("种子", "种子礼包"), ("确认", "继续"), ("取消", "购买"), ("置信度", 0.6)],
+)
+async def test_extra_confirmation_does_not_accept_another_order(shop, change, value):
+    store, game, inventory, dialog = shop
+    game.dismiss_reward.return_value = False
+    order = prompt(store, "是否花费15花瓣购买3个【种子】？")
+    if change == "置信度":
+        order[1] = replace(order[1], score=value)
+    else:
+        order = [replace(h, text=h.text.replace(change, value)) for h in order]
+    game.texts = AsyncMock(side_effect=[inventory, dialog, order])
+    with pytest.raises(TaskError, match="二次确认"):
+        await store.redeem_all(game)
+    assert game.tap.await_count == 3
+
+
 def test_conflicting_currency_catalog_rejected(shop):
     store, _, inventory, _ = shop
     assert store.balance(inventory) == 15

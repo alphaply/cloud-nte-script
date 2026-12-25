@@ -51,6 +51,10 @@ class StoreLayout:
     confirm: Point = (633, 398)
     balance_icon: Point = (811, 31)
     payment_icon: Point = (480, 398)
+    prompt_title: Point = (480, 186)
+    prompt_message: Point = (480, 271)
+    prompt_cancel: Point = (380, 356)
+    prompt_confirm: Point = (580, 356)
 
 
 def near(hits: list[TextHit], point: Point, dx=64, dy=11) -> str:
@@ -163,6 +167,32 @@ class EventStore:
             and near(hits, p.confirm) == "购买"
         )
 
+    async def _finish_purchase(self, game, offer: Offer, count: int):
+        if await game.dismiss_reward(fresh=True):
+            return
+        # Some orders require an additional text-only confirmation. The two
+        # currency icons were verified on the immediately preceding order.
+        # Never repeat the first payment or approve a generic confirmation.
+        hits = await game.texts(FULL, fresh=True)
+        p = self.layout
+        if near(hits, p.prompt_title) != "提示":
+            return  # A direct return to the store still requires a verified debit.
+        expected = f"是否花费{offer.price * count}{self.currency}购买{count}个【{offer.name}】?"
+        x, y = p.prompt_message
+        message = [
+            h for h in hits if abs(h.x * 960 - x) < 260 and abs(h.y * 540 - y) < 16
+        ]
+        if not (
+            len(message) == 1
+            and message[0].score >= 0.85
+            and normalized_text(message[0].text) == expected
+            and near(hits, p.prompt_cancel) == "取消"
+            and near(hits, p.prompt_confirm) == "确认"
+        ):
+            raise TaskError("event_order_unverified", f"未核实{offer.name}二次确认内容，停止兑换")
+        await _tap(game, p.prompt_confirm, 1.6)
+        await game.dismiss_reward(fresh=True)
+
     async def _read(self, game, expected: int | None = None):
         for _ in range(3):
             hits = await game.texts(FULL, fresh=True)
@@ -202,7 +232,7 @@ class EventStore:
                     f"无法核对{offer.name}数量或{self.currency}总价，未确认购买",
                 )
             await _tap(game, self.layout.confirm, 1.6)
-            await game.dismiss_reward(fresh=True)
+            await self._finish_purchase(game, offer, count)
             hits, balance = await self._read(game, balance - count * offer.price)
             redeemed.add(offer)
             game.ctx.log(
