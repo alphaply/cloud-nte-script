@@ -1,23 +1,30 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { timeLabel } from './api'
-const props=defineProps<{reading?:Record<string,any>|null}>()
-const eta=computed(()=>{
-  const r=props.reading
-  if(!r?.full_at)return '待读取'
-  if(r.value>=r.capacity)return '已回满'
-  const minutes=Math.ceil((Date.parse(r.full_at)-Date.now())/60000)
-  return minutes<=0?'预计已回满':'约 '+(minutes>=60?Math.floor(minutes/60)+' 小时 ':'')+(minutes%60?minutes%60+' 分钟':'')+'后满'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { timeLabel, type Account } from './api'
+import { estimateStamina } from './staminaBalance'
+
+const props = defineProps<{ reading?: Account['stamina'] }>()
+const now = ref(Date.now())
+const balance = computed(() => estimateStamina(props.reading, now.value))
+function updateClock() { now.value = Date.now() }
+watch(() => props.reading?.observed_at, updateClock)
+let timer: ReturnType<typeof setInterval>
+onMounted(() => {
+  timer = setInterval(updateClock, 30_000)
 })
+onBeforeUnmount(() => clearInterval(timer))
 </script>
 <template>
   <div class="stamina-line">
-    <div><b>本性像素 {{ reading ? reading.value+'/'+reading.capacity : '待读取' }}</b>
-      <span v-if="reading">{{eta}}</span></div>
-    <template v-if="reading">
-      <div class="meter"><i :style="{width:Math.min(100,100*reading.value/reading.capacity)+'%'}"/></div>
-      <small>最近读取 {{ timeLabel(reading.observed_at) }}</small>
+    <template v-if="balance">
+      <div>
+        <b>本性像素 {{ balance.current == null ? '读数 ' + balance.value : '约 ' + balance.current }}/{{ balance.capacity }}</b>
+        <span>{{ balance.eta }}</span>
+      </div>
+      <div class="meter"><i :style="{ width: Math.min(100, 100 * (balance.current ?? balance.value) / balance.capacity) + '%' }"/></div>
+      <small>最近读取 {{ balance.value }}/{{ balance.capacity }} · {{ timeLabel(balance.observedAt) }}</small>
     </template>
+    <b v-else>本性像素 待读取</b>
   </div>
 </template>
 <style scoped>

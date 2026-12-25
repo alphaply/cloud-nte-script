@@ -9,6 +9,7 @@ import { moduleSummary } from './weekPlan'
 import ModuleParameters from './ModuleParameters.vue'
 import PlanTimingEditor from './PlanTimingEditor.vue'
 import CombatProfiles from './CombatProfiles.vue'
+import StaminaBalance from './StaminaBalance.vue'
 const props=defineProps<{accounts:Account[];target?:{accountId:string;planId:string}|null;allowedIds?:string[];moduleDefaults?:Record<string,Record<string,any>>}>()
 const emit=defineEmits<{open:[run:Run];saved:[]}>()
 const dialog=useDialog(), message=useMessage(), account=ref<string|null>(null), plans=ref<Plan[]>([]), draft=ref<Plan|null>(null), catalog=ref<ModuleCatalog|null>(null), targets=ref<any>(null), saved=ref(''), busy=ref(false), addKind=ref<string|null>(null), preview=ref<any>(null)
@@ -64,7 +65,10 @@ async function remove(){if(!draft.value?.id||draft.value.is_default||!account.va
         <section class="panel">
           <NCheckbox v-model:checked="draft.inherit_advanced">沿用系统或账号高级参数</NCheckbox>
           <details v-if="!draft.inherit_advanced"><summary>战斗与异常处理</summary><div class="shared-options"><NCheckbox v-model:checked="draft.defaults.continue_on_step_failure">单个模块失败后继续其他模块</NCheckbox><div class="field-grid"><label>单场战斗上限（秒）<NInputNumber v-model:value="draft.defaults.combat.timeout_seconds" :min="30" :max="1800"/></label><label>游戏日刷新小时<NInputNumber v-model:value="draft.defaults.refresh_hour" :min="0" :max="23"/></label></div><NCheckbox v-model:checked="draft.defaults.combat.auto_dodge">声音闪避与反击</NCheckbox><details><summary>角色战斗档案</summary><CombatProfiles :account-id="account || undefined" :sequence="draft.defaults.combat.mode === 'sequence'" v-model:preferred-main-dps="draft.defaults.combat.preferred_main_dps" v-model="draft.defaults.combat.character_profiles" :builtin="targets.combat_profiles" :defaults="targets.default_combat_profile"/></details></div></details></section>
-        <section v-if="preview" class="panel forecast"><h3>下次执行预估</h3><p v-for="item in preview.modules" :key="item.module_id">{{item.estimated_count!=null?`预计完成 ${item.estimated_count}/${item.planned_count} 次，消耗 ${item.estimated_cost} 体力`:'需要执行时采样'}} · {{item.message}}</p><small>{{preview.notice}}</small></section>
+        <section v-if="preview" class="panel forecast">
+          <StaminaBalance v-if="preview.modules.length" :reading="accounts.find(a=>a.id===account)?.stamina"/>
+          <h3>下次执行预估</h3><p v-for="item in preview.modules" :key="item.module_id">{{item.estimated_count!=null?`预计完成 ${item.estimated_count}/${item.planned_count} 次，消耗 ${item.estimated_cost} 体力`:'需要执行时采样'}} · {{item.message}}</p><small>{{preview.notice}}</small>
+        </section>
         <div class="editor-save"><NTag v-if="dirty" type="warning">未保存</NTag><NButton v-if="dirty" :disabled="busy" @click="discard">放弃修改</NButton><NButton :disabled="busy" @click="estimate">预估下次执行</NButton><NButton v-if="draft.id&&!draft.is_default" text type="error" :disabled="busy" @click="remove">删除清单</NButton><NButton type="primary" :loading="busy" :disabled="!dirty" @click="save">保存清单</NButton><NButton secondary type="primary" :disabled="busy||!draft.enabled||!draft.modules.some(m=>m.enabled&&available(m.kind))" @click="confirmRun">{{dirty?'保存并运行':'运行清单'}}</NButton></div>
       </div>
     </div>

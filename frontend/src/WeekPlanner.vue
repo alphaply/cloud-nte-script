@@ -12,6 +12,7 @@ import SlotModuleList from './SlotModuleList.vue'
 import ModuleIcon from './ModuleIcon.vue'
 import WeekSlotEditor from './WeekSlotEditor.vue'
 import PlanEditor from './PlanEditor.vue'
+import StaminaBalance from './StaminaBalance.vue'
 
 const WeekModulePlanner = defineAsyncComponent(() => import('./WeekModulePlanner.vue'))
 const props=defineProps<{accounts:Account[];target?:WeekTarget|null}>()
@@ -28,8 +29,9 @@ const copyTargets=ref<number[]|null>(null), moreOpen=ref(false), legacyId=ref(''
 const runId=ref(''), runOpen=ref(false), preview=ref(''), previewBusy=ref(false)
 const archiveId=ref<string|null>(null), archiveManagerOpen=ref(false), archiveName=ref(''), archiveBusy=ref(false)
 const archives=computed<WeekArchive[]>(()=>week.value?.archives || [])
-const accountName=computed(()=>props.accounts.find(a=>a.id===accountId.value)?.name || '')
-const activeAccount=computed(()=>props.accounts.find(a=>a.id===accountId.value)?.enabled)
+const account=computed(()=>props.accounts.find(a=>a.id===accountId.value))
+const accountName=computed(()=>account.value?.name || '')
+const activeAccount=computed(()=>account.value?.enabled)
 const dirty=computed(()=>!!week.value && JSON.stringify(weekBody(week.value))!==original.value)
 const slots=computed(()=>(week.value?.slots || []).filter(s=>s.weekday===day.value).sort((a,b)=>
   Number(b.automatic)-Number(a.automatic) || (a.time||'').localeCompare(b.time||'')))
@@ -349,7 +351,11 @@ async function estimate(){
             <span class="run-module"><ModuleIcon :kind="m.kind" /><span>{{defs[m.kind]?.name || m.kind}}<ModuleExpiry :module="defs[m.kind]"/><small>{{m.kind==='cloud_check'&&week.cloud_checked_today?'今日已检查，将跳过':moduleSummary(m,defs[m.kind])}}</small></span></span>
           </li></ol>
           <p class="run-site-note">{{runSlot.modules.some(m=>m.enabled&&m.kind!=='cloud_check')?'本次将进入游戏，使用云时长。':'本次仅访问云游戏官网。'}}</p>
-          <NButton v-if="runSlot.modules.some(m=>m.enabled&&m.kind==='stamina')" text :loading="previewBusy" @click="estimate">预估体力</NButton><p v-if="preview" class="run-site-note">{{preview}}</p>
+          <template v-if="runSlot.modules.some(m=>m.enabled&&m.kind==='stamina')">
+            <StaminaBalance :reading="account?.stamina"/>
+            <NButton text :loading="previewBusy" @click="estimate">预估体力</NButton>
+            <p v-if="preview" class="run-site-note">{{preview}}</p>
+          </template>
         </template><p v-else>当天没有可执行的时段。</p>
         <template #footer><div class="week-modal-actions"><NButton @click="runOpen=false">{{runSlot?'取消':'返回周计划'}}</NButton>
           <NButton v-if="runSlot" type="primary" :loading="busy" :disabled="!activeAccount" @click="execute">{{dirty?'保存最新草稿并执行':'确认立即执行'}}</NButton></div></template>

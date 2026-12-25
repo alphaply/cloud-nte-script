@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import { NButton, NCheckbox, NInputNumber, NSelect, NTag } from 'naive-ui'
 import CombatTeamSelect from '../../CombatTeamSelect.vue'
 import GuideLink from '../../GuideLink.vue'
+import StaminaBalance from '../../StaminaBalance.vue'
+import { staminaForAccount } from '../../staminaBalance'
 import { guides } from '../../guides'
 import { api, type FarmTarget } from '../../api'
 import {
@@ -45,6 +47,7 @@ const expanded = ref(0)
 const previewDay = ref<number | null>(props.previewDay ?? null)
 const forecast = ref<Preview>()
 const previewError = ref('')
+const accountStamina = inject(staminaForAccount)
 
 const entries = computed<Entry[]>(() =>
   Object.values(props.catalog?.target_info || {}).flatMap(group => Object.values(group)),
@@ -65,7 +68,7 @@ const summary = computed(() => {
   const balance = f.resources?.stamina?.value
   if (f.weekly_pending) return '巡礼次数待核对 · 后续用量待定'
   if (balance == null) return '按预算最多用 ' + used + ' · 体力待读取'
-  return (model.value.clear_remaining ? '加刷前' : '预计') + '用 ' + used + ' · 剩 ' + Math.max(0,balance-used)
+  return '按读数 ' + balance + ' 试算 · ' + (model.value.clear_remaining ? '加刷前' : '') + '用 ' + used + ' · 剩 ' + Math.max(0,balance-used)
 })
 function pickWeekly() {
   model.value.auto_weekly_first = false
@@ -149,13 +152,15 @@ watch(
         <label>本次最多用<NInputNumber v-model:value="model.stamina_budget" :min="0" :max="3000" :precision="0" :input-props="{ 'aria-label':'本次最多用' }"/></label>
         <label>至少保留体力<NInputNumber v-model:value="model.stamina_reserve" :min="0" :max="3000" :precision="0" :input-props="{ 'aria-label':'至少保留体力' }"/></label>
       </div>
-      <div class="budget-result" aria-live="polite">
-        <template v-if="forecast?.estimate">
-          <strong>本性像素 {{forecast.resources?.stamina?.value}} / {{forecast.estimate.remaining.capacity}} · {{forecast.estimate.upper_bound?'最多消耗':'预计消耗'}} {{forecast.estimate.spent}} · {{forecast.estimate.upper_bound?'至少剩余':'剩余'}} {{forecast.estimate.remaining.value}}</strong>
-          <small>按最近余额{{forecast.estimate.upper_bound?'用足预算后':'执行后'}}，{{forecast.estimate.remaining.label}}</small>
-        </template>
-        <strong v-else>{{ summary || (forecast?.resources?.stamina?.value != null ? '最近体力 ' + forecast.resources.stamina.value : '按实际体力核对') }}</strong>
-        <small>{{ forecast?.resources?.stamina?.observed_at ? dateLabel(forecast.resources.stamina.observed_at) : '周本与普通本共用预算' }}</small>
+      <div class="budget-result">
+        <StaminaBalance v-if="catalog?.accountId" :reading="accountStamina?.(catalog.accountId)"/>
+        <div aria-live="polite">
+          <template v-if="forecast?.estimate">
+            <strong>按读数 {{ forecast.resources?.stamina?.value }} 试算 · {{forecast.estimate.upper_bound?'最多消耗':'预计消耗'}} {{forecast.estimate.spent}} · {{forecast.estimate.upper_bound?'至少剩余':'剩余'}} {{forecast.estimate.remaining.value}}</strong>
+            <small>{{forecast.estimate.upper_bound?'用足预算后':'执行后'}}，{{forecast.estimate.remaining.label}}</small>
+          </template>
+          <small v-else>{{ summary || '周本与普通本共用预算' }}</small>
+        </div>
       </div>
     </div>
     <h3>③ 目标与执行预览</h3>
@@ -274,7 +279,7 @@ watch(
       <small v-if="previewDay && showWeekly">使用本周记录试算，切换星期不会修改执行安排。</small>
       <p><b>本次</b>　{{ forecast?.current || previewError || '正在读取计划' }}</p>
       <p><b>接着</b>　{{ forecast?.next || '—' }}</p>
-      <small v-if="forecast?.resources?.stamina?.observed_at">体力最近读数 {{ forecast.resources.stamina.value ?? '待读取' }} · {{ dateLabel(forecast.resources.stamina.observed_at) }}</small>
+      <small v-if="forecast?.resources?.stamina?.observed_at">试算采用体力读数 {{ forecast.resources.stamina.value ?? '待读取' }} · {{ dateLabel(forecast.resources.stamina.observed_at) }}</small>
       <small v-if="forecast?.resources?.weekly_remaining?.observed_at">巡礼次数 {{ forecast.resources.weekly_remaining.value ?? '本周待读取' }} · {{ dateLabel(forecast.resources.weekly_remaining.observed_at) }}</small>
       <div v-for="(item, i) in forecast?.items" :key="i" class="forecast-item">
         <img class="dungeon-thumb" :src="icon(item.icon)" :alt="item.name" @error="fallbackStaminaIcon" />
@@ -319,7 +324,7 @@ watch(
       </div>
     </details>
     <div class="mobile-budget" aria-live="polite">
-      <b>{{ summary || (forecast?.resources?.stamina?.value != null ? '最近体力 ' + forecast.resources.stamina.value : '按实际体力核对') }}</b>
+      <b>{{ summary || '执行时核对体力' }}</b>
       <span>上限 {{ model.stamina_budget }} · 保留 {{ model.stamina_reserve }}</span>
     </div>
   </div>
@@ -539,7 +544,8 @@ watch(
 .budget,.mode-info,.forecast-title,.forecast-title label { display:flex; align-items:center; gap:12px; justify-content:space-between; flex-wrap:wrap; }
 .budget { position:sticky; top:0; z-index:3; background:var(--surface); padding:8px 0; border-bottom:1px solid var(--border); }
 .budget .field-grid { flex:1; min-width:min(100%,280px); max-width:440px; }
-.budget-result strong { color:var(--accent); font-size:15px; }
+.budget-result strong { display:block; color:var(--text-secondary); font-size:13px; text-wrap:balance; }
+.budget-result small { text-wrap:balance; }
 .mode-info p { margin:0; font-size:13px; color:var(--text-secondary); }
 .forecast-title label { flex-wrap:nowrap; font-size:13px; }
 .forecast-title .n-select { width:134px; }
@@ -614,7 +620,7 @@ summary {
   .selected-card { padding:9px; }
   .selected-footer,.actions { gap:4px; }
   .budget { position:static; gap:8px; }
-  .budget-result { display:none; }
+  .budget-result { width:100%; }
   .modes button { padding:7px 2px; font-size:12px; }
   .selected-scroll { max-height:285px; }
   .columns {

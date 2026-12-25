@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import {
   ArrowUpCircle, ArrowUpRight, CalendarDays, CalendarRange, ChartColumn, Clock3, History, LayoutDashboard, ListOrdered, Settings,
 } from 'lucide-vue-next'
@@ -9,6 +9,7 @@ import { inspectionLabels, samePlayer, type InspectionStatus } from './inspectio
 import ReadOnlyPreview from './ReadOnlyPreview.vue'
 import LiveSession from './LiveSession.vue'
 import StaminaBalance from './StaminaBalance.vue'
+import { staminaForAccount } from './staminaBalance'
 import TaskParameters from './TaskParameters.vue'
 import ScheduleEditor, { type ScheduleBody } from './ScheduleEditor.vue'
 import { commonTasks } from './taskOptions'
@@ -47,6 +48,7 @@ const message = useMessage(), dialog = useDialog()
 const authenticated = ref(false), booting = ref(true), token = ref(''), busy = ref(false)
 const authRequired = ref(true), shareTarget = ref<Account | null>(null), bootError = ref('')
 const tab = ref('accounts'), accounts = ref<Account[]>([]), runs = ref<RunSummary[]>([]), schedules = ref<Schedule[]>([]), tasks = ref<Task[]>([]), diagnostics = ref<any>(null)
+provide(staminaForAccount, id => accounts.value.find(account => account.id === id)?.stamina)
 const updateStatus = ref<UpdateStatus | null>(null), updateModalOpen = ref(false)
 const recent = ref<RunSummary[]>([]), lastByAccount = ref<RunSummary[]>([]), historyRevision = ref(0)
 const dailyTotal = ref(0), dailyCompleted = ref(0)
@@ -712,6 +714,7 @@ onBeforeUnmount(() => {
       <NButton v-for="item in ['基本信息','常用模块默认','高级参数覆盖','通知与分享']" :key="item" size="small" :type="accountSection===item?'primary':'default'" @click="accountSection=item">{{item}}</NButton>
     </nav>
     <template v-if="accountSection==='基本信息'">
+    <StaminaBalance v-if="editing?.stamina" :reading="editing.stamina"/>
     <NForm>
       <NFormItem label="账号名称"><NInput v-model:value="accountForm.name" placeholder="例如：主账号" maxlength="80"/></NFormItem>
       <NFormItem label="主角（零）游戏昵称（可选）"><NInput v-model:value="accountForm.protagonist_name" :maxlength="40" placeholder="填游戏内显示的名字，自动匹配零的战斗档案"/></NFormItem>
