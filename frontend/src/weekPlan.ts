@@ -150,7 +150,7 @@ export function moduleSummary(module: ModuleInstance, definition?: ModuleDefinit
     case 'anomaly_chess': {
       const ac = p.anomaly_chess ?? {}
       const modeLabel = ac.mode === 'challenge' ? '挑战赛' : ac.mode === 'auto' ? '自动模式' : '常规赛'
-      const buildLabel = ac.archetype === 'cotton_fluff' ? '棉绒绒 · 一拳超人' : '分解者 · 最强之盾'
+      const buildLabel = ac.archetype === 'cotton_fluff' ? '棉绒绒 · 最强之矛' : '分解者 · 最强之盾'
       return [modeLabel, buildLabel, `${ac.max_matches ?? 1} 局`].join(' · ')
     }
     case 'witch': return p.witch.choice

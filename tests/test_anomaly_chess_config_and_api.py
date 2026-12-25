@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -13,7 +14,7 @@ from cloud_nte.game.common.results import complete
 from cloud_nte.game.inspection import actions as inspection_actions
 from cloud_nte.game.inspection.presets import BUILTINS
 from cloud_nte.game.modules.anomaly_chess.config import AnomalyChessConfig
-from cloud_nte.game.runner import execute_steps
+from cloud_nte.game.runner import daily_task, execute_steps
 from cloud_nte.planning.module_help import HELP, REQUIREMENTS
 from cloud_nte.planning.plan_reporting import statistics_summary
 from cloud_nte.planning.plans import MODULE_FIELDS, MODULE_LABELS, ModuleInstance, PlanInput
@@ -68,7 +69,8 @@ def test_routine_plan_and_module_registration():
         ModuleInstance(kind="anomaly_chess", params={"gifts": []})
 
 
-def test_api_modules_endpoint_exposes_anomaly_chess(client):
+def test_api_modules_endpoint_exposes_anomaly_chess(client, monkeypatch):
+    monkeypatch.setattr("cloud_nte.planning.plans.time", SimpleNamespace(time=lambda: DEADLINE - 1))
     resp = client.get("/api/v1/modules")
     assert resp.status_code == 200
     payload = resp.json()
@@ -76,6 +78,8 @@ def test_api_modules_endpoint_exposes_anomaly_chess(client):
     assert "anomaly_chess" in by_kind
     entry = by_kind["anomaly_chess"]
     assert entry["name"] == "异象竞逐"
+    assert entry["expires_at"] == "2027-01-28T05:59:59+08:00"
+    assert by_kind["mail"]["expires_at"] is None
     assert entry["fields"] == ["anomaly_chess"]
     assert entry["available"] is True
     assert entry["help"]["summary"]
@@ -164,6 +168,7 @@ def test_inspection_actions_and_presets_registered():
 
 @pytest.mark.asyncio
 async def test_runner_execute_steps_dispatches_anomaly_chess(monkeypatch):
+    monkeypatch.setattr(time, "time", lambda: DEADLINE - 0.01)
     import cloud_nte.game.modules.anomaly_chess.task as ac_task
 
     mock_run = AsyncMock(
@@ -183,3 +188,84 @@ async def test_runner_execute_steps_dispatches_anomaly_chess(monkeypatch):
     assert out["steps"][0]["step"] == "anomaly_chess"
     assert out["steps"][0]["details"]["matches"] == 1
     mock_run.assert_awaited_once()
+
+
+DEADLINE = datetime.fromisoformat("2027-01-28T05:59:59+08:00").timestamp()
+
+
+@pytest.mark.parametrize("offset", [-1, 0, 1])
+async def test_expiry_rechecked_on_saved_plan_before_cloud_session(monkeypatch, offset):
+    plan = PlanInput(name="到期测试", modules=[ModuleInstance(kind="anomaly_chess")])
+    events = []
+    ctx = SimpleNamespace(plan_config=plan.model_dump(mode="json"), emit=events.append)
+    open_cloud = AsyncMock(return_value={"status": "succeeded"})
+    monkeypatch.setattr("cloud_nte.game.runner.run_game", open_cloud)
+    monkeypatch.setattr(time, "time", lambda: DEADLINE + offset)
+    result = await daily_task(ctx, None)
+    if offset < 0:
+        open_cloud.assert_awaited_once()
+    else:
+        open_cloud.assert_not_awaited()
+        assert result["status"] == "skipped"
+        assert result["steps"][0]["verified"]
+        assert "活动已结束" in result["message"]
+        assert events[-1]["details"]["details"]["reason"] == "activity_expired"
+
+
+async def test_expired_activity_in_mixed_plan_skips_without_inputs(monkeypatch):
+    monkeypatch.setattr(time, "time", lambda: DEADLINE)
+    events = []
+    game = SimpleNamespace(
+        ctx=SimpleNamespace(emit=events.append, log=lambda *_: None, account_state={}),
+        browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
+        ensure_map=AsyncMock(),
+    )
+    mail = AsyncMock(return_value=complete("ok"))
+    monkeypatch.setattr("cloud_nte.game.runner.daily.mail", mail)
+    chess = AsyncMock()
+    monkeypatch.setattr("cloud_nte.game.modules.anomaly_chess.task.anomaly_chess", chess)
+    result = await execute_steps(game, RoutineConfig(), ["anomaly_chess", "mail"])
+    assert [s["status"] for s in result["steps"]] == ["skipped", "succeeded"]
+    assert result["steps"][0]["elapsed_seconds"] == 0
+    mail.assert_awaited_once()
+    chess.assert_not_awaited()
+
+
+def test_expired_activity_cannot_be_enqueued_or_added_to_plans(client, account, monkeypatch):
+    from cloud_nte.planning.plans import MODULE_EXPIRY
+
+    monkeypatch.setitem(MODULE_EXPIRY, "anomaly_chess", datetime.fromisoformat("2020-01-01T06:00+08:00"))
+    entry = next(m for m in client.get("/api/v1/modules").json()["modules"]
+                 if m["kind"] == "anomaly_chess")
+    assert not entry["available"] and "活动已结束" in entry["notice"]
+    modules = [{"kind": "anomaly_chess"}]
+    request = {"account_id": account["id"], "task_id": "routine_plan", "params": {"modules": modules}}
+    response = client.post("/api/v1/runs", json=request)
+    assert response.status_code == 422 and "活动已结束" in response.text
+    path = f"/api/v1/accounts/{account['id']}/plans"
+    assert client.post(path, json={"name": "test", "modules": modules}).status_code == 422
+
+
+def test_week_plan_retains_expired_rows_but_cannot_add_or_reschedule(client, account, monkeypatch):
+    from cloud_nte.planning.plans import MODULE_EXPIRY
+
+    path = f"/api/v1/accounts/{account['id']}/week-plan"
+
+    def edit():
+        week = client.get(path).json()
+        return {key: week[key] for key in ("timezone", "revision", "slots", "module_defaults")}
+
+    monkeypatch.setitem(MODULE_EXPIRY, "anomaly_chess", datetime.fromisoformat("2100-01-01T06:00+08:00"))
+    draft = edit()
+    draft["slots"] = [dict(id="c" * 32, name="活动", weekday=1, time="13:00", automatic=True,
+                           defaults=client.get(path).json()["base"], modules=[{"kind": "anomaly_chess"}])]
+    assert client.put(path, json=draft).status_code == 200
+    monkeypatch.setitem(MODULE_EXPIRY, "anomaly_chess", datetime.fromisoformat("2020-01-01T06:00+08:00"))
+    draft = edit()
+    draft["slots"][0]["modules"].append({"kind": "mail"})
+    assert client.put(path, json=draft).status_code == 200
+    draft = edit()
+    draft["slots"][0]["weekday"] = 2
+    assert client.put(path, json=draft).status_code == 422
+    draft["slots"][0]["modules"].pop(0)
+    assert client.put(path, json=draft).status_code == 200

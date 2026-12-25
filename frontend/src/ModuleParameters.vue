@@ -111,7 +111,7 @@ function addGift() {
     <template v-else-if="kind==='anomaly_chess'">
       <div class="field-grid">
         <label>玩法模式<NSelect v-model:value="model.anomaly_chess.mode" :options="[{label:'常规赛',value:'regular'},{label:'挑战赛',value:'challenge'},{label:'自动识别',value:'auto'}]"/></label>
-        <label>构筑流派<NSelect v-model:value="model.anomaly_chess.archetype" :options="[{label:'分解者 · 最强之盾（默认）',value:'decomposer'},{label:'棉绒绒 · 一拳超人',value:'cotton_fluff'}]"/></label>
+        <label>构筑流派<NSelect v-model:value="model.anomaly_chess.archetype" :options="[{label:'分解者 · 最强之盾（默认）',value:'decomposer'},{label:'棉绒绒 · 最强之矛',value:'cotton_fluff'}]"/></label>
         <label>选择角色<NSelect v-model:value="model.anomaly_chess.character" :options="[{label:'按流派自动选择',value:'auto'},{label:'分解者',value:'分解者'},{label:'棉绒绒',value:'棉绒绒'}]"/></label>
         <label>目标对局数<NInputNumber v-model:value="model.anomaly_chess.max_matches" :min="1" :max="50" :precision="0"/></label>
       </div>

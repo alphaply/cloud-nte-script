@@ -141,7 +141,7 @@ describe('每周计划', ()=>{
     })
     expect(moduleSummary(make({}))).toBe('常规赛 · 分解者 · 最强之盾 · 1 局')
     expect(moduleSummary(make({ mode: 'challenge', archetype: 'cotton_fluff', max_matches: 3 }))).toBe(
-      '挑战赛 · 棉绒绒 · 一拳超人 · 3 局',
+      '挑战赛 · 棉绒绒 · 最强之矛 · 3 局',
     )
   })
 })

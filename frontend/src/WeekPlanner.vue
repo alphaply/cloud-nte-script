@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ModuleExpiry from './ModuleExpiry.vue'
+import { watchModuleExpiry } from './moduleExpiry'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NAlert, NButton, NCheckbox, NCheckboxGroup, NEmpty, NInput, NModal, NSelect, useDialog, useMessage } from 'naive-ui'
 import { api, type Account, type Run } from './api'
@@ -16,6 +18,7 @@ const props=defineProps<{accounts:Account[];target?:WeekTarget|null}>()
 const emit=defineEmits<{open:[run:Run];compose:[accountId:string];saved:[];dirty:[value:boolean]}>()
 const message=useMessage(), dialog=useDialog()
 const accountId=ref(''), day=ref(1), week=ref<WeekPlan>(), catalog=ref<ModuleCatalog>(), targets=ref<any>()
+watchModuleExpiry(catalog)
 const saveError=ref('')
 const batchOpen=ref(false), presetOpen=ref(false)
 const extras=ref<string[]>([])
@@ -32,7 +35,7 @@ const slots=computed(()=>(week.value?.slots || []).filter(s=>s.weekday===day.val
   Number(b.automatic)-Number(a.automatic) || (a.time||'').localeCompare(b.time||'')))
 const runSlot=computed(()=>week.value?.slots.find(s=>s.id===runId.value))
 const defs=computed(()=>Object.fromEntries((catalog.value?.modules||[]).map(m=>[m.kind,m])))
-const runnable=(s:WeekSlot)=>s.enabled && s.modules.some(m=>m.enabled)
+const runnable=(s:WeekSlot)=>s.enabled && s.modules.some(m=>m.enabled && defs.value[m.kind]?.available !== false)
 const daySummary=computed(()=>dayLabels.map((_,i)=>{
   const active=(week.value?.slots || []).filter(s=>s.weekday===i+1 && runnable(s))
   const timed=active.filter(s=>s.automatic).length
@@ -343,7 +346,7 @@ async function estimate(){
         <NSelect v-if="slots.filter(runnable).length>1" v-model:value="runId" aria-label="选择执行时段" :options="slots.filter(runnable).map(s=>({value:s.id,label:(s.automatic?s.time:'手动')+' · '+s.name}))" @update:value="preview=''"/>
         <template v-if="runSlot"><h3 class="run-heading">{{runSlot.name}}（按以下顺序执行）</h3><ol class="week-run-list">
           <li v-for="m in runSlot.modules.filter(m=>m.enabled)" :key="m.id">
-            <span class="run-module"><ModuleIcon :kind="m.kind" /><span>{{defs[m.kind]?.name || m.kind}}<small>{{m.kind==='cloud_check'&&week.cloud_checked_today?'今日已检查，将跳过':moduleSummary(m,defs[m.kind])}}</small></span></span>
+            <span class="run-module"><ModuleIcon :kind="m.kind" /><span>{{defs[m.kind]?.name || m.kind}}<ModuleExpiry :module="defs[m.kind]"/><small>{{m.kind==='cloud_check'&&week.cloud_checked_today?'今日已检查，将跳过':moduleSummary(m,defs[m.kind])}}</small></span></span>
           </li></ol>
           <p class="run-site-note">{{runSlot.modules.some(m=>m.enabled&&m.kind!=='cloud_check')?'本次将进入游戏，使用云时长。':'本次仅访问云游戏官网。'}}</p>
           <NButton v-if="runSlot.modules.some(m=>m.enabled&&m.kind==='stamina')" text :loading="previewBusy" @click="estimate">预估体力</NButton><p v-if="preview" class="run-site-note">{{preview}}</p>

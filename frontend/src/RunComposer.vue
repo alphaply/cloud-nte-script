@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ModuleExpiry from './ModuleExpiry.vue'
+import { watchModuleExpiry } from './moduleExpiry'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { NButton, NEmpty, NInputNumber, NModal, NSelect } from 'naive-ui'
 import { api, type Account, type Run } from './api'
@@ -13,6 +15,7 @@ const options=computed(()=>props.accounts.filter(a=>a.enabled).map(a=>({label:a.
 const selected=ref(props.accountId), modules=ref<ModuleInstance[]>([])
 const timeoutSeconds=ref<number>()
 const week=ref<WeekPlan>(), catalog=ref<ModuleCatalog>(), targets=ref<any>()
+watchModuleExpiry(catalog)
 const today=ref(!props.previous)
 const shortcuts=[['stamina','清体力'],['bagel','呗果日常'],['overworld_v2','锄大地 v2'],['mail','仅领邮件']]
 const slots=computed(()=>week.value?.slots.filter(s=>s.weekday===weekdayIn(week.value!.timezone) && s.enabled)
@@ -106,8 +109,8 @@ async function run(){
         <NEmpty v-if="!slots.length" description="今天还没有可运行的时段"/>
         <article v-for="slot in slots" :key="slot.id">
           <div><b>{{slot.automatic ? slot.time : '手动'}} · {{slot.name}}</b>
-            <p class="helper">{{slot.modules.filter(m=>m.enabled).map(m=>definitions[m.kind]?.name||m.kind).join(' → ')||'未启用模块'}}</p></div>
-          <NButton type="primary" secondary :loading="sending" :disabled="!slot.modules.some(m=>m.enabled)" @click="launch(slot)">立即执行</NButton>
+            <p class="helper">{{slot.modules.filter(m=>m.enabled).map(m=>[definitions[m.kind]?.name||m.kind, definitions[m.kind]?.notice].filter(Boolean).join(' ')).join(' → ')||'未启用模块'}}</p></div>
+          <NButton type="primary" secondary :loading="sending" :disabled="!slot.modules.some(m=>m.enabled && definitions[m.kind]?.available !== false)" @click="launch(slot)">立即执行</NButton>
         </article>
         <NButton text type="primary" :disabled="sending" @click="emit('plan',selected)">去配置执行计划 →</NButton>
       </template>
@@ -122,9 +125,9 @@ async function run(){
       <NEmpty v-if="!modules.length" description="选择本次要运行的模块"/>
       <ol v-else class="compose-list">
         <li v-for="(m,i) in modules" :key="m.id">
-          <button class="edit-module" :disabled="sending" @click="edit={item:m}">
+          <button class="edit-module" :disabled="sending || definitions[m.kind]?.available === false" @click="edit={item:m}">
             <ModuleIcon :kind="m.kind" />
-            <b>{{definitions[m.kind]?.name || m.kind}}</b><small>{{definitions[m.kind]?.notice || moduleSummary(m,definitions[m.kind])}}</small>
+            <b>{{definitions[m.kind]?.name || m.kind}}<ModuleExpiry :module="definitions[m.kind]"/></b><small>{{definitions[m.kind]?.notice || moduleSummary(m,definitions[m.kind])}}</small>
           </button>
           <NButton text :disabled="sending||!canMove(i,-1)" :aria-label="'上移第'+(i+1)+'项'" @click="move(i,-1)">上移</NButton>
           <NButton text :disabled="sending||!canMove(i,1)" :aria-label="'下移第'+(i+1)+'项'" @click="move(i,1)">下移</NButton>

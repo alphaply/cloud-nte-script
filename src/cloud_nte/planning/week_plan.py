@@ -23,6 +23,7 @@ from cloud_nte.planning.plans import (
     PlanInput,
     PlanTiming,
     account_defaults,
+    check_activity_schedule,
     module_config,
     sync_schedules,
 )
@@ -404,6 +405,7 @@ class AccountWeek:
             if slot.inherit_timeout:
                 document.timeout_seconds = self.advanced.execution.default_timeout_minutes * 60
             old_slot = self.slots.get(slot.id)
+            check_activity_schedule(document, old_slot.as_plan(self.zone) if old_slot else None)
             previous = {(m.id, m.kind): m.params for m in old_slot.modules} if old_slot else {}
             for module in document.modules:
                 initial = previous.get(

@@ -208,6 +208,19 @@ async def _capture_failure_evidence(game: Any, base_label: str, *, details: dict
     return None
 
 
+def _expiry_skip(kind: str) -> dict | None:
+    from cloud_nte.game.common.results import skip
+    from cloud_nte.planning.plans import expired_at, module_notice
+
+    deadline = expired_at(kind)
+    if deadline is None:
+        return None
+    return asdict(skip(
+        module_notice(kind),
+        verified=True, reason="activity_expired", expires_at=deadline.isoformat(),
+    ))
+
+
 async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
     from cloud_nte.game.modules.bagel.bagel import bagel
     from cloud_nte.game.modules.city.city import city_vitality
@@ -259,9 +272,15 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
         scheduled_today = (
             not module or game_day(time.time(), config).isoweekday() in module.weekdays
         )
-        if module and (not module.enabled or not scheduled_today):
+        # A long preceding step can cross the deadline after login.
+        if expired := _expiry_skip(step):
+            skipped = {**position, **expired, "elapsed_seconds": 0}
+        elif module and (not module.enabled or not scheduled_today):
             skipped = {**position, "status": "skipped", "verified": True, "elapsed_seconds": 0,
                        "message": "模块已停用" if not module.enabled else "今天不在此模块的执行星期内"}
+        else:
+            skipped = None
+        if skipped:
             outcomes.append(skipped)
             game.ctx.emit({"type": "step_result", "message": skipped["message"], "details": skipped})
             continue
@@ -628,6 +647,9 @@ async def daily_task(ctx, params):
     local_skips = {m.id: asdict(skip("未配置赠礼目标，按配置跳过")) for m in game_modules
                    if m.id in enabled_ids and m.kind == "gifts" and not (cfg := module_config(plan.defaults, m)).gifts
                    and not cfg.auto_gift_recipients}
+    # Resolve an entirely local plan before run_game opens the cloud session.
+    local_skips.update({m.id: expired for m in game_modules
+                        if m.id in enabled_ids and (expired := _expiry_skip(m.kind))})
     if not eligible_codes(getattr(ctx, "pending_redeem_codes", None)):
         local_skips.update({m.id: asdict(skip(NO_CODES, verified=True)) for m in game_modules
                             if m.id in enabled_ids and m.kind == "redeem"})

@@ -2533,11 +2533,41 @@ export interface components {
              */
             overworld_max_minutes: number;
         };
+        /** ModuleCatalog */
+        ModuleCatalog: {
+            /** Modules */
+            modules: components["schemas"]["ModuleDefinition"][];
+            defaults: components["schemas"]["RoutineConfig"];
+        };
         /** ModuleDefaultEdit */
         ModuleDefaultEdit: {
             /** Revision */
             revision: string;
             module: components["schemas"]["ModuleInstance"];
+        };
+        /** ModuleDefinition */
+        ModuleDefinition: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "cloud_check" | "mail" | "redeem" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "auction" | "fountain" | "gifts" | "activity_rewards" | "city_vitality" | "witch" | "heist" | "overworld" | "overworld_v2" | "bagel" | "volleyball" | "anomaly_chess";
+            /** Name */
+            name: string;
+            /** Fields */
+            fields: string[];
+            /** Available */
+            available: boolean;
+            /** Notice */
+            notice: string | null;
+            /** Requirement */
+            requirement: string;
+            /** Help */
+            help: {
+                [key: string]: string;
+            };
+            /** Expires At */
+            expires_at?: string | null;
         };
         /** ModuleInstance */
         ModuleInstance: {
@@ -3973,7 +4003,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ModuleCatalog"];
                 };
             };
         };

@@ -17,12 +17,15 @@ from cloud_nte.core.models import (
 from cloud_nte.orchestration.preferences import DiagnosticPreferences, read_preferences
 from cloud_nte.planning.advanced import effective_plan, effective_settings, merge_fields
 from cloud_nte.planning.plans import (
+    MODULE_EXPIRY,
     MODULE_FIELDS,
     MODULE_LABELS,
-    PENDING_MODULES,
+    ModuleCatalog,
     ModuleInstance,
     PlanInput,
     account_defaults,
+    check_activity_schedule,
+    module_notice,
     plan_view,
     preset,
     sync_schedules,
@@ -56,7 +59,7 @@ def install_plan_routes(app):
             body.timeout_seconds = effective_settings(account).execution.default_timeout_minutes * 60
         return body
 
-    @app.get("/api/v1/modules")
+    @app.get("/api/v1/modules", response_model=ModuleCatalog)
     def modules():
         from cloud_nte.planning.module_help import HELP, REQUIREMENTS
 
@@ -66,8 +69,9 @@ def install_plan_routes(app):
                     "kind": kind,
                     "name": MODULE_LABELS[kind],
                     "fields": sorted(MODULE_FIELDS.get(kind, [])),
-                    "available": kind not in PENDING_MODULES,
-                    "notice": PENDING_MODULES.get(kind),
+                    "available": (notice := module_notice(kind)) is None,
+                    "notice": notice,
+                    "expires_at": MODULE_EXPIRY.get(kind),
                     "requirement": REQUIREMENTS[kind],
                     "help": {"summary": HELP[kind][0], "description": HELP[kind][1]},
                 }
@@ -160,6 +164,7 @@ def install_plan_routes(app):
         with app.state.sessions.begin() as db:
             account = account_or_404(db, account_id)
             body = prepare_plan(account, body)
+            check_activity_schedule(body)
             plan = RoutinePlan(account_id=account_id, content=body.model_dump(mode="json"))
             db.add(plan)
             db.flush()
@@ -175,6 +180,7 @@ def install_plan_routes(app):
             if body.expected_revision is not None and body.expected_revision != plan.revision:
                 raise HTTPException(409, "清单已在其他页面修改，请刷新后编辑")
             body = prepare_plan(account_or_404(db, account_id), body)
+            check_activity_schedule(body, PlanInput.from_stored(plan.content))
             revision = plan.revision
             updated = db.execute(
                 update(RoutinePlan)

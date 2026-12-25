@@ -3,6 +3,7 @@
 import time
 import uuid
 from copy import deepcopy
+from datetime import datetime
 from typing import Literal
 
 from pydantic import Field, model_validator
@@ -10,6 +11,7 @@ from sqlalchemy import select
 
 from cloud_nte.core.models import Account, RoutinePlan, Schedule
 from cloud_nte.core.schemas import ScheduleInput, StrictModel
+from cloud_nte.game.modules.anomaly_chess.config import EXPIRES_AT as CHESS_EXPIRY
 from cloud_nte.planning.advanced import effective_routine, effective_settings, merge_fields
 from cloud_nte.planning.routine import STEP_LABELS, RoutineConfig
 
@@ -84,6 +86,38 @@ MODULE_FIELDS = {
 }
 
 PENDING_MODULES: dict[str, str] = {}
+
+# Server-owned deadlines also apply to previously saved plans and queued runs.
+MODULE_EXPIRY: dict[ModuleKind, datetime] = {
+    "anomaly_chess": CHESS_EXPIRY,
+}
+
+
+def expired_at(kind: ModuleKind) -> datetime | None:
+    deadline = MODULE_EXPIRY.get(kind)
+    return deadline if deadline and time.time() >= deadline.timestamp() else None
+
+
+def module_notice(kind: ModuleKind) -> str | None:
+    if expired_at(kind):
+        return f"「{MODULE_LABELS[kind]}」活动已结束，自动跳过"
+    return PENDING_MODULES.get(kind)
+
+
+class ModuleDefinition(StrictModel):
+    kind: ModuleKind
+    name: str
+    fields: list[str]
+    available: bool
+    notice: str | None
+    requirement: str
+    help: dict[str, str]
+    expires_at: datetime | None = None
+
+
+class ModuleCatalog(StrictModel):
+    modules: list[ModuleDefinition]
+    defaults: RoutineConfig
 
 
 def account_defaults(account):
@@ -161,6 +195,21 @@ class PlanInput(StrictModel):
         return self
 
 
+def check_activity_schedule(plan: PlanInput, previous: PlanInput | None = None):
+    """Allow retaining/removing historical entries, never creating or rescheduling them."""
+    prior = {m.id: m for m in previous.modules} if previous else {}
+    for module in plan.modules:
+        if not expired_at(module.kind):
+            continue
+        old = prior.get(module.id)
+        if not old or module.kind != old.kind or (module.enabled and (
+            not old.enabled or module.weekdays != old.weekdays
+            or (plan.enabled and not previous.enabled)
+            or plan.weekday != previous.weekday or plan.timings != previous.timings
+        )):
+            raise ValueError(f"「{MODULE_LABELS[module.kind]}」活动已结束，不能新增或排班")
+
+
 def current_modules(modules):
     return [m for m in modules if m.get("kind") != "weekly_safes"]
 
@@ -178,6 +227,8 @@ def run_once_plan(account, modules, timeout_seconds):
     instances = []
     for data in modules:
         module = ModuleInstance.model_validate(data)
+        if expired_at(module.kind):
+            raise ValueError(f"「{MODULE_LABELS[module.kind]}」活动已结束，无法临时运行")
         params = merge_fields(common.get(module.kind, {}), module.params)
         module = module.model_copy(update={"params": params})
         effective = module_config(defaults, module).model_dump(

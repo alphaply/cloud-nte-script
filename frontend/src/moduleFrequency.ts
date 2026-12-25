@@ -22,7 +22,7 @@ export function frequencyHint(kind: string, group: ModuleFrequency) {
   if (kind === 'volleyball') return group === 'optional' ? '可在设置里选择闯关或练级' : '周赛建议每周一次，可打多局'
   if (kind === 'pearls') return '建议周三、周六收取'
   if (kind === 'auction') return '无本分红、盈利优先或红品优先'
-  if (kind === 'anomaly_chess') return '分解者最强之盾或棉绒绒一拳超人蓝图'
+  if (kind === 'anomaly_chess') return '分解者最强之盾或棉绒绒最强之矛蓝图'
   return ''
 }
 

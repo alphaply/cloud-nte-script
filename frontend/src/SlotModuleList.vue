@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ModuleExpiry from './ModuleExpiry.vue'
 import { computed, ref } from 'vue'
 import { NButton, NTag, useMessage } from 'naive-ui'
 import ModuleFilter from './ModuleFilter.vue'
@@ -181,6 +182,7 @@ function handleModalApply(kind: string, params: Record<string, any>) {
           :key="module.id"
           class="configured-row"
           :class="{
+            unavailable: defs[module.kind]?.available === false,
             dragging: dragId === module.id,
             'drag-over': dragOverId === module.id && dragId !== module.id,
           }"
@@ -195,7 +197,7 @@ function handleModalApply(kind: string, params: Record<string, any>) {
           <ModuleIcon :kind="module.kind" />
           <div class="configured-main">
             <div class="configured-title">
-              <b>{{ defs[module.kind]?.name || module.kind }}</b>
+              <b>{{ defs[module.kind]?.name || module.kind }}<ModuleExpiry :module="defs[module.kind]"/></b>
               <span v-if="module.kind === 'cloud_check'" class="pin-hint">优先于游戏内模块</span>
             </div>
             <p class="configured-summary">{{ moduleSummary(module, defs[module.kind]) }}</p>
@@ -228,6 +230,7 @@ function handleModalApply(kind: string, params: Record<string, any>) {
               v-if="defs[module.kind]?.fields.length"
               size="tiny"
               secondary
+              :disabled="defs[module.kind]?.available === false"
               @click="startEdit(module)"
             >
               设置
@@ -275,7 +278,7 @@ function handleModalApply(kind: string, params: Record<string, any>) {
           <ModuleIcon :kind="def.kind" />
           <div class="candidate-info">
             <div class="candidate-title">
-              <strong>{{ def.name }}</strong>
+              <strong>{{ def.name }}<ModuleExpiry :module="def"/></strong>
             </div>
             <small>{{ frequencyHint(def.kind, group) || def.help?.summary || def.notice || def.requirement }}</small>
           </div>
@@ -517,6 +520,7 @@ function handleModalApply(kind: string, params: Record<string, any>) {
   border-color: var(--border-strong);
 }
 
+.configured-row.unavailable .configured-main,
 .candidate-row.unavailable {
   opacity: 0.6;
 }

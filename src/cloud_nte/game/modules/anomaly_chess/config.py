@@ -1,10 +1,14 @@
 """Configuration schema for the 「异象竞逐」 activity module."""
 
+from datetime import datetime
 from typing import Literal
 
 from pydantic import Field
 
 from cloud_nte.core.schemas import StrictModel
+
+# 国服「异象竞逐」活动公告横幅精确到秒，非本地系统或账号时区。
+EXPIRES_AT = datetime.fromisoformat("2027-01-28T05:59:59+08:00")
 
 ArchetypeId = Literal["decomposer", "cotton_fluff"]
 PlayMode = Literal["regular", "challenge", "auto"]
@@ -14,7 +18,7 @@ EntryHotkey = Literal["F4", "F3", "phone"]
 
 ARCHETYPE_LABELS: dict[ArchetypeId, str] = {
     "decomposer": "分解者 · 最强之盾",
-    "cotton_fluff": "棉绒绒 · 一拳超人",
+    "cotton_fluff": "棉绒绒 · 最强之矛",
 }
 
 ARCHETYPE_DEFAULT_CHARACTER: dict[ArchetypeId, Literal["分解者", "棉绒绒"]] = {

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ModuleExpiry from './ModuleExpiry.vue'
 import { computed, ref, watch } from 'vue'
 import { NButton, NModal, NSelect, useDialog } from 'naive-ui'
 import ModuleFilter from './ModuleFilter.vue'
@@ -49,7 +50,7 @@ function count(key: string) {
     : moduleDays(slots.value, key).filter(d => d.selected).length
 }
 function stage() {
-  if (affected.value.length) {
+  if (selected.value.available !== false && affected.value.length) {
     slots.value = mergeWeekModule({ ...props.week, slots: slots.value }, kind.value, days.value, shared.value)
   }
 }
@@ -91,7 +92,7 @@ function close() {
         <div class="batch-list">
           <button v-for="def in choices" :key="def.kind" type="button"
                   :aria-pressed="kind === def.kind" :disabled="blocked || def.available === false" @click="choose(def.kind)">
-            <ModuleIcon :kind="def.kind"/><span>{{ def.name }}<small v-if="frequencyHint(def.kind, group)">{{ frequencyHint(def.kind, group) }}</small></span>
+            <ModuleIcon :kind="def.kind"/><span>{{ def.name }}<ModuleExpiry :module="def"/><small v-if="frequencyHint(def.kind, group)">{{ frequencyHint(def.kind, group) }}</small></span>
             <small>{{ count(def.kind) ? count(def.kind) + ' 天' : '未安排' }}</small>
           </button>
           <p v-if="!choices.length">没有匹配的模块</p>
@@ -100,9 +101,9 @@ function close() {
                  :options="choices.map(d => ({value:d.kind, label:d.name + ' · ' + count(d.kind) + ' 天', disabled:d.available === false}))"
                  @update:value="choose"/>
       </aside>
-      <section>
+      <section v-if="selected.available !== false">
         <div class="batch-heading">
-          <ModuleIcon :kind="kind"/><b>{{ selected.name }}</b>
+          <ModuleIcon :kind="kind"/><b>{{ selected.name }}<ModuleExpiry :module="selected"/></b>
           <span>{{ count(kind) }} 天 / 周</span>
           <NButton v-if="selected.fields.length" size="small" type="primary" secondary
                    :disabled="!enabled.length || blocked" @click="editing = true">

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ModuleExpiry from './ModuleExpiry.vue'
 import { computed, ref, watch } from 'vue'
 import { NAlert, NButton, NModal, useDialog, useMessage } from 'naive-ui'
 import ModuleFilter from './ModuleFilter.vue'
@@ -74,6 +75,7 @@ watch(
 )
 
 function choose(def: ModuleDefinition) {
+  if (def.available === false) return
   fieldError.value = ''
   selected.value = def
   const initialParams =
@@ -133,7 +135,7 @@ function validateForm(def: ModuleDefinition, value: Record<string, any>): string
 }
 
 async function apply(asDefault = false) {
-  if (!selected.value || saving.value) return
+  if (!selected.value || selected.value.available === false || saving.value) return
   const err = validateForm(selected.value, form.value)
   if (err) {
     fieldError.value = err
@@ -232,12 +234,12 @@ function requestClose() {
             v-for="def in choices"
             :key="def.kind"
             type="button"
-            :disabled="immediate && def.available === false"
+            :disabled="def.available === false"
             :aria-label="(common ? '配置' : '选择') + def.name"
             @click="choose(def)"
           >
             <span class="choice-top">
-              <strong class="module-heading"><ModuleIcon :kind="def.kind" />{{ def.name }}</strong>
+              <strong class="module-heading"><ModuleIcon :kind="def.kind" />{{ def.name }}<ModuleExpiry :module="def"/></strong>
               <span class="choice-action">{{ common ? '编辑默认值' : def.fields.length ? '配置' : '添加' }} ›</span>
             </span>
             <span>{{ frequencyHint(def.kind, group) || def.help?.summary }}</span>
@@ -257,7 +259,7 @@ function requestClose() {
         </NAlert>
 
         <div v-if="!['stamina', 'gifts'].includes(selected.kind)" class="module-instructions">
-          <strong>{{ selected.help?.summary }}</strong>
+          <strong>{{ selected.help?.summary }}<ModuleExpiry :module="selected"/></strong>
           <p>{{ selected.requirement }}</p>
           <details v-if="selected.help?.description">
             <summary>运行说明</summary>
@@ -287,7 +289,7 @@ function requestClose() {
         <div class="footer-right">
           <template v-if="selected">
             <NButton :disabled="saving" @click="requestClose">取消</NButton>
-            <NButton type="primary" :loading="saving" @click="apply(false)">{{ confirmLabel }}</NButton>
+            <NButton type="primary" :loading="saving" :disabled="selected.available === false" @click="apply(false)">{{ confirmLabel }}</NButton>
           </template>
           <NButton v-else @click="requestClose">完成</NButton>
         </div>

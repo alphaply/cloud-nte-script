@@ -546,7 +546,7 @@ DECOMPOSER_BLUEPRINT = ArchetypeBlueprint(
 
 COTTON_FLUFF_BLUEPRINT = ArchetypeBlueprint(
     id="cotton_fluff",
-    name="棉绒绒 · 一拳超人",
+    name="棉绒绒 · 最强之矛",
     subtitle="最强之矛（武器架+钟表加速+极限爆发）",
     character_name="棉绒绒",
     stages={
