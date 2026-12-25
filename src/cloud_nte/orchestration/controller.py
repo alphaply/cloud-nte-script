@@ -320,6 +320,10 @@ class Controller:
                                 slot_id=params.get("slot_id"), timing_id=params.get("timing_id"), due=due)
             if not body.enabled:
                 raise ValueError("清单已停用")
+            if source != "schedule":
+                from cloud_nte.planning.plans import check_manual_plan
+
+                check_manual_plan(body)
             snapshot.update(
                 plan=body.model_dump(mode="json"), plan_id=plan.id, plan_revision=plan.revision
             )

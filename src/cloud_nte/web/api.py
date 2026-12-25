@@ -569,7 +569,11 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                 raise HTTPException(404, "计划不存在")
             if schedule_id and schedule.task_id == "routine_plan":
                 from cloud_nte.core.models import RoutinePlan
-                from cloud_nte.planning.plans import PlanInput, sync_schedules
+                from cloud_nte.planning.plans import (
+                    PlanInput,
+                    check_activity_schedule,
+                    sync_schedules,
+                )
 
                 if (body.task_id != schedule.task_id or body.account_id != schedule.account_id
                         or params != validate_task(schedule.task_id, schedule.params)):
@@ -580,6 +584,7 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                 document = PlanInput.from_stored(plan.content)
                 timing = next(t for t in document.timings if t.id == schedule.params["timing_id"])
                 timing.cron, timing.timezone, timing.enabled = body.cron, body.timezone, body.enabled
+                check_activity_schedule(document, PlanInput.from_stored(plan.content))
                 plan.content = PlanInput.model_validate(document.model_dump()).model_dump(mode="json")
                 plan.revision += 1
                 sync_schedules(db, plan)

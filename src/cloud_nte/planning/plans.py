@@ -198,6 +198,8 @@ class PlanInput(StrictModel):
 def check_activity_schedule(plan: PlanInput, previous: PlanInput | None = None):
     """Allow retaining/removing historical entries, never creating or rescheduling them."""
     prior = {m.id: m for m in previous.modules} if previous else {}
+    original = previous.timings if previous else []
+    rescheduled = any(t.enabled and t not in original for t in plan.timings)
     for module in plan.modules:
         if not expired_at(module.kind):
             continue
@@ -205,9 +207,16 @@ def check_activity_schedule(plan: PlanInput, previous: PlanInput | None = None):
         if not old or module.kind != old.kind or (module.enabled and (
             not old.enabled or module.weekdays != old.weekdays
             or (plan.enabled and not previous.enabled)
-            or plan.weekday != previous.weekday or plan.timings != previous.timings
+            or plan.weekday != previous.weekday or rescheduled
         )):
             raise ValueError(f"「{MODULE_LABELS[module.kind]}」活动已结束，不能新增或排班")
+
+
+def check_manual_plan(plan: PlanInput):
+    """A saved plan may still run other modules. Block expired-only retries."""
+    enabled = [m for m in plan.modules if m.enabled]
+    if enabled and all(expired_at(m.kind) for m in enabled):
+        raise ValueError("活动已结束，清单中没有可手动运行的模块")
 
 
 def current_modules(modules):

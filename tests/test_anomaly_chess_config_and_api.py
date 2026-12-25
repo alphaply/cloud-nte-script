@@ -269,3 +269,24 @@ def test_week_plan_retains_expired_rows_but_cannot_add_or_reschedule(client, acc
     assert client.put(path, json=draft).status_code == 422
     draft["slots"][0]["modules"].pop(0)
     assert client.put(path, json=draft).status_code == 200
+
+
+def test_expired_saved_plan_rejects_manual_run_and_legacy_reschedule(client, account, monkeypatch):
+    from cloud_nte.planning.plans import MODULE_EXPIRY
+
+    path = f"/api/v1/accounts/{account['id']}/plans"
+    monkeypatch.setitem(MODULE_EXPIRY, "anomaly_chess", datetime.fromisoformat("2100-01-01T06:00+08:00"))
+    plan = client.post(path, json={
+        "name": "限时", "modules": [{"kind": "anomaly_chess"}],
+        "timings": [{"enabled": True, "cron": "0 7 * * *"}],
+    }).json()
+    schedule = next(s for s in client.get("/api/v1/schedules").json() if s["params"].get("plan_id") == plan["id"])
+    body = {k: schedule[k] for k in ("account_id", "task_id", "params", "cron", "timezone", "enabled")}
+    monkeypatch.setitem(MODULE_EXPIRY, "anomaly_chess", datetime.fromisoformat("2020-01-01T06:00+08:00"))
+    response = client.post("/api/v1/runs", json={
+        "account_id": account["id"], "task_id": "routine_plan", "params": {"plan_id": plan["id"]},
+    })
+    assert response.status_code == 422 and "活动已结束" in response.text
+    endpoint = "/api/v1/schedules/" + schedule["id"]
+    assert client.put(endpoint, json={**body, "cron": "0 8 * * *"}).status_code == 422
+    assert client.put(endpoint, json={**body, "enabled": False}).status_code == 200
