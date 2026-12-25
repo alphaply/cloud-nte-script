@@ -457,6 +457,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Update Status */
+        get: operations["get_update_status_api_v1_system_update_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/update/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Check Update */
+        post: operations["check_update_api_v1_system_update_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/update/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Save Update Settings */
+        post: operations["save_update_settings_api_v1_system_update_settings_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/update/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Apply Update */
+        post: operations["apply_update_api_v1_system_update_apply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/accounts/{account_id}/redeem-codes": {
         parameters: {
             query?: never;
@@ -2805,6 +2873,17 @@ export interface components {
             /** Period Start */
             period_start: number;
         };
+        /** RollbackRecord */
+        RollbackRecord: {
+            /** From Version */
+            from_version: string;
+            /** To Version */
+            to_version: string;
+            /** Reason */
+            reason: string;
+            /** At */
+            at: number;
+        };
         /** RoutineConfig */
         RoutineConfig: {
             /** Auto Weekly First */
@@ -3302,6 +3381,123 @@ export interface components {
             active_reactions: string[];
             /** Summary Lines */
             summary_lines: string[];
+        };
+        /** UpdateApplyResponse */
+        UpdateApplyResponse: {
+            /** Ok */
+            ok: boolean;
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "updated" | "up_to_date" | "docker_manual" | "skipped" | "rolled_back" | "failed";
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "docker" | "git" | "zip";
+            /** Previous Version */
+            previous_version: string;
+            /** Target Version */
+            target_version?: string | null;
+            /**
+             * Restart Required
+             * @default false
+             */
+            restart_required: boolean;
+            /** Message */
+            message: string;
+            /** Docker Update Command */
+            docker_update_command?: string | null;
+            /** Mirror Used */
+            mirror_used?: string | null;
+        };
+        /** UpdateSettingsInput */
+        UpdateSettingsInput: {
+            /**
+             * Auto Update On Start
+             * @default true
+             */
+            auto_update_on_start: boolean;
+            /**
+             * Update Mirror Url
+             * @default
+             */
+            update_mirror_url: string;
+            /**
+             * Docs Manifest Url
+             * @default
+             */
+            docs_manifest_url: string;
+        };
+        /** UpdateStatusView */
+        UpdateStatusView: {
+            /** Current Version */
+            current_version: string;
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "docker" | "git" | "zip";
+            /** Latest Version */
+            latest_version?: string | null;
+            /** Latest Tag */
+            latest_tag?: string | null;
+            /**
+             * Has Update
+             * @default false
+             */
+            has_update: boolean;
+            /**
+             * Release Notes
+             * @default
+             */
+            release_notes: string;
+            /** Published At */
+            published_at?: string | null;
+            /** Download Url */
+            download_url?: string | null;
+            /** Asset Size */
+            asset_size?: number | null;
+            /** Last Checked At */
+            last_checked_at?: number | null;
+            /** Last Check Error */
+            last_check_error?: string | null;
+            /** Last Mirror Used */
+            last_mirror_used?: string | null;
+            last_rollback?: components["schemas"]["RollbackRecord"] | null;
+            /** Skipped Failed Versions */
+            skipped_failed_versions?: string[];
+            /** Git Branch */
+            git_branch?: string | null;
+            /** Workspace Clean */
+            workspace_clean?: boolean | null;
+            /**
+             * Can Apply
+             * @default false
+             */
+            can_apply: boolean;
+            /** Cannot Apply Reason */
+            cannot_apply_reason?: string | null;
+            /** Docker Update Command */
+            docker_update_command?: string | null;
+            /**
+             * Auto Update On Start
+             * @default true
+             */
+            auto_update_on_start: boolean;
+            /**
+             * Update Mirror Url
+             * @default
+             */
+            update_mirror_url: string;
+            /**
+             * Docs Manifest Url
+             * @default
+             */
+            docs_manifest_url: string;
+            /** Env Auto Update Override */
+            env_auto_update_override?: boolean | null;
         };
         /** ValidationError */
         ValidationError: {
@@ -4685,6 +4881,99 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_update_status_api_v1_system_update_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateStatusView"];
+                };
+            };
+        };
+    };
+    check_update_api_v1_system_update_check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateStatusView"];
+                };
+            };
+        };
+    };
+    save_update_settings_api_v1_system_update_settings_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateSettingsInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateStatusView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    apply_update_api_v1_system_update_apply_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateApplyResponse"];
                 };
             };
         };

@@ -10,7 +10,8 @@ FROM python:3.12-slim-bookworm
 COPY --from=ghcr.io/astral-sh/uv:0.8.14 /uv /usr/local/bin/uv
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 UV_LINK_MODE=copy UV_HTTP_TIMEOUT=180 UV_HTTP_RETRIES=5 \
     CLOUD_NTE_DATA_DIR=/data CLOUD_NTE_RUNTIME_DIR=/app/.runtime \
-    CLOUD_NTE_FRONTEND_DIR=/app/frontend/dist CLOUD_NTE_HOST=0.0.0.0
+    CLOUD_NTE_FRONTEND_DIR=/app/frontend/dist CLOUD_NTE_HOST=0.0.0.0 \
+    CLOUD_NTE_RUNTIME=docker
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 ca-certificates

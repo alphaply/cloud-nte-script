@@ -1,0 +1,141 @@
+name: Release Prebuilt Bundle
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.5.9; leave empty to use pyproject.toml version)'
+        required: false
+        default: ''
+      notes:
+        description: 'Optional release notes summary'
+        required: false
+        default: ''
+      publish_release:
+        description: 'Publish assets to GitHub Release'
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22.14.0
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.14.0'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+
+      - name: Build main WebUI and Dev Console
+        working-directory: frontend
+        run: |
+          npm run build
+          npm run build:console
+
+      - name: Resolve tag and release notes
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            VERSION="$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+            TAG="v${VERSION}"
+          fi
+          case "$TAG" in
+            v*) ;;
+            *) TAG="v${TAG}" ;;
+          esac
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          mkdir -p dist/release
+          if [ -n "${{ inputs.notes }}" ]; then
+            printf '%s\n' "${{ inputs.notes }}" > dist/release/RELEASE_NOTES.md
+          else
+            PREV_TAG="$(git tag --list 'v*' --sort=-v:refname | grep -Fxv "$TAG" | head -n 1 || true)"
+            if [ -n "$PREV_TAG" ]; then
+              git log "${PREV_TAG}..HEAD" --pretty=format:'- %s' --no-merges | head -n 40 > dist/release/RELEASE_NOTES.md
+            else
+              git log -n 15 --pretty=format:'- %s' --no-merges > dist/release/RELEASE_NOTES.md
+            fi
+          fi
+
+      - name: Package prebuilt release ZIP, SHA256SUMS.txt and latest.json
+        run: |
+          python scripts/build_release_zip.py \
+            --tag "${{ steps.meta.outputs.tag }}" \
+            --commit "${{ github.sha }}" \
+            --repo "${{ github.repository }}" \
+            --notes-file dist/release/RELEASE_NOTES.md \
+            --output-dir dist/release
+
+      - name: Verify prebuilt archive contents
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          import zipfile
+
+          out = Path("dist/release")
+          latest = json.loads((out / "latest.json").read_text(encoding="utf-8"))
+          zip_path = out / latest["asset_name"]
+          assert zip_path.is_file(), f"Missing zip: {zip_path}"
+          assert latest["sha256"] in (out / "SHA256SUMS.txt").read_text(encoding="utf-8")
+          with zipfile.ZipFile(zip_path) as zf:
+              names = set(zf.namelist())
+              assert "frontend/dist/index.html" in names
+              assert "src/cloud_nte/game/inspection/static/control.js" in names
+              assert ".release_meta.json" in names
+              for bad in (".git/", ".venv/", "node_modules/", "tests/", "data/", ".data/"):
+                  assert not any(n.startswith(bad) for n in names), f"Unexpected {bad} in bundle"
+          print(f"Verified {zip_path.name} ({latest['size']} bytes)")
+          PY
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: cloud-nte-prebuilt-${{ steps.meta.outputs.tag }}
+          path: |
+            dist/release/cloud-nte-script-*-prebuilt.zip
+            dist/release/latest.json
+            dist/release/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' || inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          ASSET="dist/release/cloud-nte-script-${TAG}-prebuilt.zip"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ASSET" dist/release/latest.json dist/release/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" \
+              "$ASSET" dist/release/latest.json dist/release/SHA256SUMS.txt \
+              --title "Cloud NTE ${TAG}" \
+              --notes-file dist/release/RELEASE_NOTES.md
+          fi

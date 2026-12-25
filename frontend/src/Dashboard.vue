@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
-  ArrowUpRight, CalendarDays, CalendarRange, ChartColumn, Clock3, History, LayoutDashboard, ListOrdered, Settings,
+  ArrowUpCircle, ArrowUpRight, CalendarDays, CalendarRange, ChartColumn, Clock3, History, LayoutDashboard, ListOrdered, Settings,
 } from 'lucide-vue-next'
 import { NAlert, NButton, NEmpty, NForm, NFormItem, NInput, NModal, NSelect, NSwitch, NTag, useMessage, useDialog } from 'naive-ui'
-import { api, bootstrapShare, shareId, defaults, statusLabels, timeLabel, type Account, type AuthStatus, type Run, type RunPage, type RunSummary, type Schedule, type Task, type QueueStats } from './api'
+import { api, bootstrapShare, shareId, defaults, statusLabels, timeLabel, type Account, type AuthStatus, type Run, type RunPage, type RunSummary, type Schedule, type Task, type QueueStats, type UpdateStatus } from './api'
 import { inspectionLabels, samePlayer, type InspectionStatus } from './inspection'
 import ReadOnlyPreview from './ReadOnlyPreview.vue'
 import LiveSession from './LiveSession.vue'
@@ -38,6 +38,7 @@ const WeekModules = defineAsyncComponent(() => import('./WeekModules.vue'))
 const RedeemCenter = defineAsyncComponent(() => import('./RedeemCenter.vue'))
 const redeemAccount = ref<Account | null>(null)
 const SystemSettingsView = defineAsyncComponent(() => import('./SystemSettingsView.vue'))
+const SystemUpdateModal = defineAsyncComponent(() => import('./SystemUpdateModal.vue'))
 const TaygedoPanel = defineAsyncComponent(() => import('./TaygedoPanel.vue'))
 const WeekPlanner = defineAsyncComponent(() => import('./WeekPlanner.vue'))
 const InspectionLauncher = defineAsyncComponent(() => import('./InspectionLauncher.vue'))
@@ -46,6 +47,7 @@ const message = useMessage(), dialog = useDialog()
 const authenticated = ref(false), booting = ref(true), token = ref(''), busy = ref(false)
 const authRequired = ref(true), shareTarget = ref<Account | null>(null), bootError = ref('')
 const tab = ref('accounts'), accounts = ref<Account[]>([]), runs = ref<RunSummary[]>([]), schedules = ref<Schedule[]>([]), tasks = ref<Task[]>([]), diagnostics = ref<any>(null)
+const updateStatus = ref<UpdateStatus | null>(null), updateModalOpen = ref(false)
 const recent = ref<RunSummary[]>([]), lastByAccount = ref<RunSummary[]>([]), historyRevision = ref(0)
 const dailyTotal = ref(0), dailyCompleted = ref(0)
 const accountModal = ref(false), accountEdit = ref<string | null>(null), accountForm = ref({ name: '', note: '', protagonist_name: '', login_phone: '', enabled: true })
@@ -185,6 +187,11 @@ async function readDashboard(request: number, now: number, polling: boolean) {
     }
   }
 }
+async function loadUpdateStatus() {
+  if (shareId || isLauncher || !authenticated.value) return
+  try { updateStatus.value = await api<UpdateStatus>('/system/update') }
+  catch { /* non-blocking */ }
+}
 async function signIn() {
   await perform(async () => {
     const status = await api<AuthStatus>('/auth/login', 'POST', { token: token.value })
@@ -192,6 +199,7 @@ async function signIn() {
     if (isLauncher) return
     ;[tasks.value, routineCatalog.value] = await Promise.all([api<Task[]>('/tasks'), api('/routine/catalog')])
     await refresh()
+    void loadUpdateStatus()
     await readRoute()
   })
 }
@@ -373,6 +381,7 @@ onMounted(async () => {
     if (!isLauncher && authenticated.value) {
       ;[tasks.value, routineCatalog.value] = await Promise.all([api<Task[]>('/tasks'), api('/routine/catalog')])
       await refresh()
+      void loadUpdateStatus()
       await readRoute()
     }
   } catch (e) {
@@ -447,6 +456,15 @@ onBeforeUnmount(() => {
       <header class="topbar">
         <div class="breadcrumb">工作空间 <span>/</span> {{ title }}</div>
         <div class="topbar-right">
+          <button
+            v-if="!shareId && updateStatus?.has_update && updateStatus.latest_version"
+            type="button"
+            class="update-badge"
+            @click="updateModalOpen = true"
+          >
+            <ArrowUpCircle :size="14" aria-hidden="true" />
+            新版本 v{{ updateStatus.latest_version }}
+          </button>
           <a v-if="!shareId" class="diagnostic-link" href="/console" target="_blank" rel="noopener noreferrer">
             {{ inspecting ? '返回诊断台' : '云诊断台' }}<ArrowUpRight :size="14"/>
           </a>
@@ -612,6 +630,7 @@ onBeforeUnmount(() => {
         <SystemSettingsView
           v-if="tab === 'system'"
           :catalog="routineCatalog" :diagnostics="diagnostics"
+          :update-status="updateStatus"
           :active-run-id="active?.id"
           :active-metrics="metricsFor(active?.id)"
           :tasks="tasks"
@@ -619,6 +638,8 @@ onBeforeUnmount(() => {
           :share-mode="!!shareId"
           @saved="settingsSaved"
           @open-task="openTask"
+          @update-status="updateStatus = $event"
+          @open-update-modal="updateModalOpen = true"
         />
 
         <section v-if="tab === 'run_detail' && detail" class="panel run-detail-page">
@@ -679,6 +700,13 @@ onBeforeUnmount(() => {
   </div>
 
   <RedeemCenter v-if="redeemAccount && !shareId" :account="redeemAccount" @close="redeemAccount=null" @changed="refresh()"/>
+  <SystemUpdateModal
+    v-if="!shareId && updateStatus"
+    v-model:show="updateModalOpen"
+    :status="updateStatus"
+    @updated="updateStatus = $event"
+    @open-settings="chooseTab('system')"
+  />
   <NModal v-model:show="accountModal" preset="card" :title="editing ? '账号设置 · '+editing.name : '添加账号'" :content-style="{maxHeight:'76dvh',overflowY:'auto'}" :style="{width:editing?'850px':'460px',maxWidth:'94vw'}">
     <nav v-if="editing" class="section-nav">
       <NButton v-for="item in ['基本信息','常用模块默认','高级参数覆盖','通知与分享']" :key="item" size="small" :type="accountSection===item?'primary':'default'" @click="accountSection=item">{{item}}</NButton>
@@ -822,6 +850,8 @@ onBeforeUnmount(() => {
 .diagnostic-link { display: inline-flex; align-items: center; gap: 3px; color: var(--text-secondary); text-decoration: none; font-size: 13px; white-space: nowrap }
 .diagnostic-link:hover { color: var(--accent); text-decoration: underline }
 .topbar .diagnostic-link { padding: 6px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface) }
+.topbar .update-badge { display: inline-flex; align-items: center; gap: 5px; padding: 6px 10px; border: 1px solid var(--accent-border); border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 12.5px; font-weight: 600; white-space: nowrap; transition: background-color 0.15s ease, border-color 0.15s ease }
+.topbar .update-badge:hover { background: var(--surface-hover); border-color: var(--accent) }
 .diagnostic-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: var(--surface); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 8px; padding: 12px 16px; margin-bottom: 16px; font-size: 13px }
 .diagnostic-bar span { color: var(--muted); flex: 1 0 min(100%, 245px) }
 .diagnostic-bar b { overflow-wrap: anywhere }

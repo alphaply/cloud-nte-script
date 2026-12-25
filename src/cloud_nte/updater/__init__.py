@@ -1,0 +1,88 @@
+"""Dual-track auto-updater (Docker check-only, Git clean main, prebuilt ZIP)."""
+
+from cloud_nte.updater.apply import (
+    BACKUP_DIRNAME,
+    PROTECTED_TOP_LEVEL,
+    apply_git_update,
+    apply_zip_archive,
+    dependency_manifest_hash,
+    is_protected_relpath,
+    restore_backup,
+    run_pending_self_check,
+    verify_core_imports,
+)
+from cloud_nte.updater.environment import (
+    GitWorkspaceInfo,
+    detect_install_mode,
+    inspect_git_workspace,
+    is_docker_runtime,
+)
+from cloud_nte.updater.mirrors import (
+    ChecksumError,
+    DiscoveryResult,
+    DownloadResult,
+    apply_mirror_prefix,
+    discover_latest_release,
+    download_release_archive,
+)
+from cloud_nte.updater.models import (
+    DEFAULT_DOCS_BASES,
+    DEFAULT_GITHUB_MIRRORS,
+    DOCKER_UPDATE_COMMAND,
+    DOCS_LATEST_PATH,
+    DOCS_MIRRORS_PATH,
+    PREFERENCE_KEY,
+    InstallMode,
+    ReleaseInfo,
+    RollbackRecord,
+    UpdateApplyResponse,
+    UpdateSettingsInput,
+    UpdateStatusView,
+)
+from cloud_nte.updater.service import StartupUpdateOutcome, UpdaterService
+from cloud_nte.updater.versioning import (
+    compare_versions,
+    detect_current_version,
+    is_newer,
+    parse_version,
+)
+
+__all__ = [
+    "BACKUP_DIRNAME",
+    "ChecksumError",
+    "DEFAULT_DOCS_BASES",
+    "DEFAULT_GITHUB_MIRRORS",
+    "DOCKER_UPDATE_COMMAND",
+    "DOCS_LATEST_PATH",
+    "DOCS_MIRRORS_PATH",
+    "DiscoveryResult",
+    "DownloadResult",
+    "GitWorkspaceInfo",
+    "InstallMode",
+    "PREFERENCE_KEY",
+    "PROTECTED_TOP_LEVEL",
+    "ReleaseInfo",
+    "RollbackRecord",
+    "StartupUpdateOutcome",
+    "UpdateApplyResponse",
+    "UpdateSettingsInput",
+    "UpdateStatusView",
+    "UpdaterService",
+    "apply_git_update",
+    "apply_mirror_prefix",
+    "apply_zip_archive",
+    "compare_versions",
+    "dependency_manifest_hash",
+    "detect_current_version",
+    "detect_install_mode",
+    "discover_latest_release",
+    "download_release_archive",
+    "inspect_git_workspace",
+    "is_docker_runtime",
+    "is_newer",
+    "is_protected_relpath",
+    "parse_version",
+    "restore_backup",
+    "run_pending_self_check",
+    "verify_core_imports",
+]

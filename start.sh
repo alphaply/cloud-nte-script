@@ -4,7 +4,7 @@ CDPATH= cd -P "$(dirname "$0")"
 
 case "${1:-}" in
     --help|-h)
-        echo "Usage: ./start.sh [--port PORT] [--no-open] [--data-dir DIR] [--prepare-only]"
+        echo "Usage: ./start.sh [--port PORT] [--no-open] [--no-update] [--data-dir DIR] [--prepare-only]"
         echo "       ./start.sh image | docker"
         exit 0 ;;
     image)

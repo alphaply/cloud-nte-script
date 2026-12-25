@@ -11,6 +11,8 @@ dist/
 build/
 .runtime/
 .bootstrap/
+.update_backup/
+.update_state.json
 .data/
 .env
 *.db

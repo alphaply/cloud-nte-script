@@ -87,12 +87,36 @@ def fingerprint(root, files):
     return digest.hexdigest()
 
 
+def _has_prebuilt_frontend(root: Path, dist: Path) -> bool:
+    if not (dist / "index.html").is_file():
+        return False
+    if not (WEB / "src").is_dir():
+        return True
+    meta_path = root / ".release_meta.json"
+    if not meta_path.is_file():
+        return False
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(meta, dict) or not meta.get("prebuilt_frontend"):
+        return False
+    recorded_hash = str(meta.get("frontend_dist_sha256") or "").strip()
+    if recorded_hash:
+        return fingerprint(dist, dist.rglob("*")) == recorded_hash
+    return not (root / ".git").exists()
+
+
 def build_frontend(target):
+    dist = WEB / "dist"
+    if _has_prebuilt_frontend(ROOT, dist):
+        print("WebUI 已使用预构建静态产物，无需 Node.js。", flush=True)
+        return
     sources = [path for path in WEB.iterdir() if path.is_file()]
     for directory in (WEB / "src", WEB / "public"):
-        sources.extend(directory.rglob("*"))
+        if directory.is_dir():
+            sources.extend(directory.rglob("*"))
     source_hash = fingerprint(WEB, sources)
-    dist = WEB / "dist"
     stamp = CACHE / "frontend.json"
     try:
         cache = json.loads(stamp.read_text(encoding="utf-8"))
@@ -147,6 +171,14 @@ def linux_libraries(chrome):
         checked(install)
 
 
+def _reexec_launcher() -> None:
+    env = {**os.environ, "CLOUD_NTE_UPDATED_REEXEC": "1"}
+    cmd = [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]]
+    if os.name == "nt":
+        raise SystemExit(subprocess.call(cmd, env=env))
+    os.execve(sys.executable, cmd, env)
+
+
 def main():
     parser = cli.argument_parser()
     parser.add_argument("--prepare-only", action="store_true", help="Prepare dependencies without starting the service")
@@ -155,13 +187,20 @@ def main():
     args = parser.parse_args()
     if not sys.argv[1:] and open_running():
         return
-    from source_updates import run_archive_update
+    data_dir = Path(args.data_dir).resolve()
+    if not args.prepare_only:
+        from cloud_nte.updater.service import UpdaterService
 
-    paths = ["--data-dir", str(Path(args.data_dir).resolve()), "--runtime-dir",
-             str(Path(args.runtime_dir or Settings().runtime_dir).resolve())]
-    result = run_archive_update(ROOT, sys.argv[1:], paths)
-    if result is not None:
-        raise SystemExit(result)
+        outcome = UpdaterService(ROOT, data_dir).run_startup_update(
+            no_update=bool(getattr(args, "no_update", False)),
+        )
+        if outcome.message and outcome.action not in {"up_to_date", "disabled", "reexec_guard"}:
+            print(f"[自动更新] {outcome.message}", flush=True)
+        if outcome.needs_reexec:
+            print("[自动更新] 正在重新拉起新版本启动器…", flush=True)
+            _reexec_launcher()
+        # Prevent cli.serve from running a second startup check in the same launch.
+        os.environ["CLOUD_NTE_UPDATED_REEXEC"] = "1"
     target = platform_target()
     platforms = json.loads((ROOT / "runtime-manifest.json").read_text())["platforms"]
     if target not in platforms or target not in NODE_ARCHIVES:

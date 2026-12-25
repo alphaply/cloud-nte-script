@@ -6,14 +6,16 @@ import AdvancedSettings from './AdvancedSettings.vue'
 import AccessSettings from './AccessSettings.vue'
 import NotificationSettings from './NotificationSettings.vue'
 import SystemPerformance from './SystemPerformance.vue'
+import SystemUpdateSettings from './SystemUpdateSettings.vue'
 import { commonTasks } from './taskOptions'
-import type { Task } from './api'
+import type { Task, UpdateStatus } from './api'
 
 type SectionId = 'online' | 'strategy' | 'modules' | 'general' | 'notifications' | 'storage_ai' | 'runtime'
 
 const props = defineProps<{
   catalog: any
   diagnostics: any
+  updateStatus?: UpdateStatus | null
   activeRunId?: string | null
   activeMetrics?: Record<string, any>
   tasks: Task[]
@@ -24,6 +26,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   saved: []
   openTask: [taskId: string]
+  updateStatus: [status: UpdateStatus]
+  openUpdateModal: []
 }>()
 
 const section = ref<SectionId>(props.shareMode ? 'runtime' : window.location.hash==='#/system/strategy' ? 'strategy' : 'general')
@@ -33,7 +37,7 @@ const sections = computed<{ id: SectionId; label: string; hint: string }[]>(() =
     return [{ id: 'runtime', label: '诊断工具', hint: '链路与输入探针' }]
   }
   return [
-    { id: 'general', label: '常规与安全', hint: '口令、并发、域名与刷新时间' },
+    { id: 'general', label: '常规与安全', hint: '口令、并发、域名与自动更新' },
     { id: 'online', label: '在线资源', hint: '角色策略、兑换码与同步源' },
     { id: 'strategy', label: '战斗与执行策略', hint: '任务超时、战斗与角色档案' },
     { id: 'modules', label: '模块高级参数', hint: '追猎、周本、驾驶与等待' },
@@ -65,8 +69,15 @@ const developerTasks = computed(() =>
       </button>
     </nav>
 
-    <div v-if="section === 'general' && !shareMode" class="settings-pane two-col">
-      <AccessSettings section="general" @saved="emit('saved')" />
+    <div v-if="section === 'general' && !shareMode" class="settings-pane stack-col">
+      <div class="settings-pane two-col">
+        <AccessSettings section="general" @saved="emit('saved')" />
+      </div>
+      <SystemUpdateSettings
+        :status="updateStatus"
+        @updated="emit('updateStatus', $event)"
+        @open-modal="emit('openUpdateModal')"
+      />
     </div>
 
     <OnlineCatalogSettings v-if="section === 'online' && !shareMode" @saved="emit('saved')"/>

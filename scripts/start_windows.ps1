@@ -41,7 +41,7 @@ function Get-LocalUv {
 
 try {
     if ($args.Count -and $args[0] -in '--help', '-h') {
-        Write-Host 'Usage: start.bat [--port PORT] [--no-open] [--data-dir DIR] [--prepare-only]'
+        Write-Host 'Usage: start.bat [--port PORT] [--no-open] [--no-update] [--data-dir DIR] [--prepare-only]'
         Write-Host '       start.bat image | docker'
         exit 0
     }

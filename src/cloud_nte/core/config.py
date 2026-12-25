@@ -21,12 +21,19 @@ def bundle_root() -> Path:
 
 
 def build_revision() -> str:
-    metadata = bundle_root() / "build-info.json"
-    return (
-        json.loads(metadata.read_text(encoding="utf-8"))["build_sha"]
-        if metadata.exists()
-        else "development"
-    )
+    root = bundle_root()
+    metadata = root / "build-info.json"
+    if metadata.exists():
+        return json.loads(metadata.read_text(encoding="utf-8"))["build_sha"]
+    release_meta = root / ".release_meta.json"
+    if release_meta.exists():
+        try:
+            commit = str(json.loads(release_meta.read_text(encoding="utf-8")).get("commit") or "").strip()
+            if commit and commit != "unknown":
+                return commit
+        except (OSError, ValueError):
+            pass
+    return "development"
 
 
 def bundle_runtime() -> Path:

@@ -8,6 +8,9 @@ export type Schedule = components['schemas']['ScheduleView']
 export type RunEvent = components['schemas']['EventView']
 export type QueueStats = components['schemas']['CloudQueueStats']
 export type AccountActivity = components['schemas']['AccountActivity']
+export type UpdateStatus = components['schemas']['UpdateStatusView']
+export type UpdateSettingsInput = components['schemas']['UpdateSettingsInput']
+export type UpdateApplyResult = components['schemas']['UpdateApplyResponse']
 type ResolvedDefaults<T> = T extends (infer U)[] ? ResolvedDefaults<U>[] : T extends object ? {[K in keyof T]-?: ResolvedDefaults<NonNullable<T[K]>>} : T
 export type Routine = Omit<ResolvedDefaults<components['schemas']['RoutineConfig']>, 'combat_team_slot' | 'heist' | 'overworld'> & {
   heist: Omit<ResolvedDefaults<components['schemas']['HeistConfig']>, 'team_slot' | 'runner_slot' | 'avoider_slot' | 'fighter_slots'>
