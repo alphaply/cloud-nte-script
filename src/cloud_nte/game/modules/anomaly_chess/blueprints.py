@@ -553,8 +553,9 @@ DECOMPOSER_BLUEPRINT = ArchetypeBlueprint(
         "mid_4_8": StageRule(
             stage="mid_4_8",
             priority_items=("腐蚀斩击", "怀表", "火腿", "垃圾袋", "腐朽护符", "冰点冷萃"),
-            secondary_items=("托盘", "原木书桌", "锈迹护腕", "剑士肩甲", "治疗宝石"),
-            secondary_tags=("food",),
+            secondary_items=("原木书桌", "锈迹护腕", "剑士肩甲", "治疗宝石"),
+            keep_base_only_items=("分解射线", "动感冰川", "托盘", "柠檬水"),
+            secondary_tags=("food", "medicine"),
             max_out_items=("腐蚀斩击", "怀表", "火腿", "垃圾袋", "腐朽护符", "冰点冷萃"),
         ),
         "challenge": StageRule(
@@ -705,7 +706,12 @@ def should_upgrade(blueprint: ArchetypeBlueprint, stage: StageKind, item: ItemMe
         return True
     if role == "secondary":
         if blueprint.id == "decomposer":
-            return item.name in blueprint.stage_rule("challenge").max_out_items
+            challenge = blueprint.stage_rule("challenge")
+            return item.name in challenge.max_out_items or (
+                stage == "mid_4_8"
+                and item.name not in challenge.keep_base_only_items
+                and bool(set(item.tags).intersection(challenge.max_out_tags))
+            )
         # In challenge mode secondary doesn't exist; in early/mid allow upgrading
         # secondary items that are listed in max_out for challenge or current stage.
         rule = blueprint.stage_rule(stage)

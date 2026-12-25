@@ -420,7 +420,8 @@ async def run_prep_shop_phase(
     *,
     engine: PrepDecisionEngine | None = None,
     cal: CalibrationConfig = CALIBRATION,
-    max_substeps: int = 16,
+    max_substeps: int = 64,
+    prep_timeout: float = 52.0,
     initial: BoardObservation | None = None,
 ) -> dict[str, Any]:
     """Run one complete PREP_SHOP turn (buy/merge/place/refresh -> Start Battle)."""
@@ -428,9 +429,28 @@ async def run_prep_shop_phase(
     controls = AnomalyChessControls(game, rotate_mode=config.rotate_mode, cal=cal)
     executed: list[str] = []
     bought = refreshes = 0
-    refresh_blocked = False
+    deadline = time.monotonic() + prep_timeout
     obs = initial or await observe_board(game, fresh=True, cal=cal)
+    # The first challenge frame can still be fading in. Do not treat a
+    # missing balance / four prices / refresh cost as an empty shop.
+    for _ in range(2):
+        if config.mode != "challenge" or (
+            obs.gold is not None
+            and obs.round_no is not None
+            and obs.refresh_cost is not None
+            and len(obs.shop_slots) == 4
+            and all(slot.sold_out or slot.price is not None for slot in obs.shop_slots)
+        ):
+            break
+        await asyncio.sleep(0.4)
+        obs = await observe_board(game, fresh=True, cal=cal)
+    starting_gold = obs.gold
+    refresh_limit = engine.refresh_limit(config, starting_gold or 0)
     ignored = set()
+    stop_reason = "预算或阵容已满足"
+    refresh_blocked = False
+    retried_free = False
+    reread = False
     for step in range(max_substeps + 1):
         if obs.state != GameState.PREP_SHOP:
             raise TaskError("anomaly_chess_prep_lost", "备战界面已改变，停止购物")
@@ -458,19 +478,38 @@ async def run_prep_shop_phase(
                 )
         obs.shop_slots = [s for s in obs.shop_slots if s.index not in ignored]
         action = engine.next_action(obs, board, config)
-        if (
-            step == max_substeps
-            or isinstance(action, RefreshShopAction)
-            and (refresh_blocked or refreshes >= 4)
-        ):
+        if step == max_substeps or time.monotonic() >= deadline:
+            stop_reason = "备战时限"
             action = StartBattleAction()
+        elif isinstance(action, RefreshShopAction) and (
+            refresh_blocked or refreshes >= refresh_limit
+        ):
+            stop_reason = "未确认刷新结果" if refresh_blocked else "刷新次数上限"
+            action = StartBattleAction()
+        elif isinstance(action, StartBattleAction) and (
+            obs.gold is None or obs.refresh_cost is None
+        ):
+            if not reread and (config.mode == "challenge" or (obs.gold or 0) >= 10):
+                reread = True
+                await asyncio.sleep(0.35)
+                obs = await observe_board(game, fresh=True, cal=cal)
+                continue
+            stop_reason = "金币或刷新价格未识别"
         executed.append(type(action).__name__)
         await execute_prep_action(controls, board, action, cal=cal)
         if isinstance(action, StartBattleAction):
             _emit_phase(
                 game,
                 "battle_start",
-                f"第 {obs.round_no} 回合开始战斗，购买 {bought} 次，刷新 {refreshes} 次",
+                f"第 {obs.round_no} 回合开始战斗，购买 {bought} 次，刷新 {refreshes} 次，"
+                f"金币 {starting_gold} → {obs.gold}，背包占用 {obs.backpack.occupied_count() if obs.backpack else '?'} 格（{stop_reason}）",
+                gold_start=starting_gold,
+                gold_end=obs.gold,
+                refresh_cost=obs.refresh_cost,
+                refreshes=refreshes,
+                bought=bought,
+                stop_reason=stop_reason,
+                occupied=obs.backpack.occupied_count() if obs.backpack else None,
             )
             break
 
@@ -501,16 +540,27 @@ async def run_prep_shop_phase(
                     obs = after
                     continue
         elif isinstance(action, RefreshShopAction):
-            if after.gold == obs.gold and after.shop_slots == obs.shop_slots:
+            if (after.gold, after.refresh_cost, after.shop_slots) == (
+                obs.gold,
+                obs.refresh_cost,
+                obs.shop_slots,
+            ):
                 await asyncio.sleep(0.8)
                 after = await observe_board(game, fresh=True, cal=cal)
-                if after.gold == obs.gold and after.shop_slots == obs.shop_slots:
-                    # A second paid refresh must never serve as confirmation.
-                    _emit_phase(game, "refresh_unverified", "未确认商店变化，本轮不再刷新")
-                    refresh_blocked = True
+                if (after.gold, after.refresh_cost, after.shop_slots) == (
+                    obs.gold,
+                    obs.refresh_cost,
+                    obs.shop_slots,
+                ):
+                    # Only a confirmed free refresh may be retried once.
+                    if not retried_free and after.refresh_cost == 0:
+                        retried_free = True
+                    else:
+                        refresh_blocked = True
                     obs = after
                     continue
             refreshes += 1
+            reread = False
             ignored.clear()
         elif isinstance(action, (MoveItemAction, SellItemAction)):
             source = board.items[action.instance_id]
@@ -536,7 +586,7 @@ async def run_prep_shop_phase(
                 _emit_phase(
                     game,
                     "placement",
-                    f"{action.item_name} 已移至{action.to_zone} ({action.to_row}, {action.to_col})，方向 {action.rotation}",
+                    f"{action.item_name} 已移至{'背包' if action.to_zone == 'backpack' else '仓库'}第 {action.to_row + 1} 行第 {action.to_col + 1} 列",
                 )
         engine.apply_action(board, action)
         obs = after
@@ -544,6 +594,7 @@ async def run_prep_shop_phase(
     return {
         "round_no": obs.round_no,
         "gold_end": obs.gold,
+        "stop_reason": stop_reason,
         "bought": bought,
         "refreshes": refreshes,
         "started_battle": True,

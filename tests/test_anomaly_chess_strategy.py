@@ -327,13 +327,15 @@ def test_filler_cap_and_upgrade_budget_survive_up_badges_and_resume():
     ]
     assert purchases == ["火腿", "坂井蜜瓜包"]
     assert (
-        engine.score_shop_slot(_slot(0, "大肉包", 2, has_up=True), board, bp, "mid_4_8", 20) is None
+        engine.score_shop_slot(_slot(0, "大肉包", 2, has_up=True), board, bp, "early_1_4", 20)
+        is None
     )
     assert engine.score_shop_slot(_slot(0, "大肉包", 2), board, bp, "early_1_4", 6) is None
     board.place("backpack", "坂井蜜瓜包", 0, 0)
     board.place("backpack", "噗卡好梦棉花糖", 1, 0)
-    for stage in ("early_1_4", "mid_4_8", "challenge"):
-        assert engine.score_shop_slot(_slot(0, "大肉包"), board, bp, stage, 50) is None
+    assert engine.score_shop_slot(_slot(0, "大肉包"), board, bp, "early_1_4", 50) is None
+    for stage in ("mid_4_8", "challenge"):
+        assert engine.score_shop_slot(_slot(0, "大肉包"), board, bp, stage, 50) is not None
         assert engine.score_shop_slot(_slot(0, "冰点冷萃"), board, bp, stage, 50) is not None
 
 
@@ -351,3 +353,92 @@ def test_blocked_core_moves_filler_to_warehouse_before_buying():
     actions = engine.plan_shop_view(obs, board, AnomalyChessConfig())
     purchase = next(a for a in actions if isinstance(a, BuyAndPlaceAction))
     assert (purchase.zone, purchase.row, purchase.col) == ("backpack", 1, 1)
+
+
+def test_expanded_board_accepts_supports_and_spends_on_food_and_medicine_upgrades():
+    engine = PrepDecisionEngine()
+    config = AnomalyChessConfig(mode="challenge")
+    board = ShadowBoard.full_unlocked()
+    for spec in get_blueprint("decomposer").anchors:
+        board.place("backpack", spec.item_name, spec.row, spec.col, spec.rotation, level=5)
+    empty = BoardObservation(state=GameState.PREP_SHOP, round_no=9, gold=250, refresh_cost=2)
+    # All seven named pieces are maxed. Free cells still justify searching.
+    assert isinstance(engine.next_action(empty, board, config), RefreshShopAction)
+    gold = 250
+    for name in (
+        "分解射线",
+        "治疗宝石",
+        "动感冰川",
+        "锈迹护腕",
+        "剑士肩甲",
+        "柠檬水",
+        "双效针",
+        "大肉包",
+        "噗卡好梦棉花糖",
+        "净化守护含片",
+        "解毒丸",
+        "清凉凉提神药",
+    ):
+        obs = BoardObservation(
+            state=GameState.PREP_SHOP,
+            round_no=9,
+            gold=gold,
+            refresh_cost=2,
+            shop_slots=[_slot(0, name, 12)],
+        )
+        action = engine.next_action(obs, board, config)
+        if isinstance(action, BuyAndPlaceAction):
+            engine.apply_action(board, action)
+            gold -= action.price
+    assert board.unlocked_free_cells("backpack") <= 1
+    assert gold < 150
+    for name, should_merge in (
+        ("托盘", False),
+        ("分解射线", False),
+        ("大肉包", True),
+        ("净化守护含片", True),
+    ):
+        obs.shop_slots = [_slot(0, name, 12, has_up=True)]
+        assert isinstance(engine.next_action(obs, board, config), BuyAndMergeAction) == should_merge
+    for item in board.items.values():
+        item.level = 5
+    for r in range(5):
+        for c in range(7):
+            if board.can_place("backpack", "大肉包", r, c):
+                board.place("backpack", "大肉包", r, c, level=5)
+    assert isinstance(engine.next_action(empty, board, config), StartBattleAction)
+
+
+@pytest.mark.asyncio
+async def test_first_challenge_fade_reloads_four_slots_and_refreshes_until_low_balance(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from cloud_nte.game.modules.anomaly_chess import task
+
+    def panel(gold):
+        return BoardObservation(
+            state=GameState.PREP_SHOP,
+            round_no=9,
+            gold=gold,
+            refresh_cost=10,
+            shop_slots=[_slot(i, "武器架", 24) for i in range(4)],
+        )
+
+    retry = AsyncMock(side_effect=[panel(g) for g in range(250, 0, -10)])
+    monkeypatch.setattr(task, "observe_board", retry)
+    monkeypatch.setattr(task, "execute_prep_action", AsyncMock())
+    monkeypatch.setattr(task.asyncio, "sleep", AsyncMock())
+    config = AnomalyChessConfig(mode="challenge")
+    initial = BoardObservation(state=GameState.PREP_SHOP, round_no=9)
+    result = await task.run_prep_shop_phase(
+        SimpleNamespace(), ShadowBoard.full_unlocked(), config, initial=initial
+    )
+    assert result["refreshes"] == 24 and result["gold_end"] == 10
+    assert result["actions"][-1] == "StartBattleAction"
+    assert PrepDecisionEngine.refresh_limit(AnomalyChessConfig(), 25) == 10
+    assert PrepDecisionEngine.refresh_limit(config, 250) == 28
+    result = await task.run_prep_shop_phase(
+        SimpleNamespace(), ShadowBoard.full_unlocked(), config, initial=panel(250), prep_timeout=0
+    )
+    assert result["refreshes"] == 0 and result["stop_reason"] == "备战时限"

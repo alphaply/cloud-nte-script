@@ -604,7 +604,7 @@ class PrepDecisionEngine:
             return None
         if blueprint.id == "decomposer":
             core = blueprint.stage_rule("challenge").max_out_items
-            if meta.name not in core:
+            if meta.name not in core and stage == "early_1_4":
                 # Two different fillers suffice for the three-food passive with ham.
                 # Keep money available for the next refresh and a core purchase.
                 if "food" in meta.tags:
@@ -613,15 +613,9 @@ class PrepDecisionEngine:
                         for name in board.owned_names()
                         if name not in core and "food" in ITEMS[name].tags
                     }
-                    if is_upgrade or len(fillers) >= 2 or (stage != "challenge" and price > 4):
+                    if is_upgrade or len(fillers) >= 2 or price > 4:
                         return None
-                if stage != "challenge" and gold - price < 5:
-                    return None
-                if (
-                    stage == "challenge"
-                    and gold - price < 15
-                    and meta.name not in blueprint.stage_rule(stage).keep_base_only_items
-                ):
+                if gold - price < 5:
                     return None
 
         # If owned and already maxed out, skip buying extra copies for keep_base_only or maxed core.
@@ -687,7 +681,14 @@ class PrepDecisionEngine:
             if self.score_shop_slot(slot, board, blueprint, stage, gold) is not None:
                 return False
 
-        # Free refresh is always taken when nothing left to buy.
+        # At 7×5, keep searching while empty cells or upgrade targets remain.
+        expanded = blueprint.id == "decomposer" and stage != "early_1_4"
+        if expanded and board.unlocked_free_cells("backpack") == 0:
+            if not any(
+                it.level < MAX_ITEM_LEVEL and should_upgrade(blueprint, stage, it.meta)
+                for it in board.items_in("backpack")
+            ):
+                return False
         if refresh_cost == 0:
             return True
 
@@ -703,12 +704,21 @@ class PrepDecisionEngine:
         if remaining < min_buy_gold:
             return False
 
+        if expanded:
+            return remaining >= 9
         deficit = self.core_deficit_weight(board, blueprint, stage)
         if deficit >= 2.0:
             return True
         if deficit >= 1.0 and remaining >= max(config.refresh_reserve_gold + 2, 5):
             return True
         return False
+
+    @staticmethod
+    def refresh_limit(config: AnomalyChessConfig, starting_gold: int) -> int:
+        # A high opening balance can also occur before the eighth win.
+        if config.mode == "challenge" or starting_gold >= 100:
+            return 28
+        return 10
 
     def align_core(
         self,
@@ -883,7 +893,10 @@ class PrepDecisionEngine:
 
             # 2c. For high-priority core items, try selling one transitional backpack item first.
             role = item_role(blueprint, stage, meta)
-            if role in ("max_out", "priority"):
+            if role in ("max_out", "priority") and (
+                blueprint.id != "decomposer"
+                or meta.name in blueprint.stage_rule("challenge").max_out_items
+            ):
                 sellables = board.choose_sell_candidates(slot.item_name, blueprint, stage)
                 for victim in sellables:
                     sim = board.clone()
@@ -901,8 +914,8 @@ class PrepDecisionEngine:
                         )
 
             # 2d. Backpack full: hoard core/keep-base pieces in the 7x3 warehouse.
-            if role in ("max_out", "priority", "keep_base_only") or (
-                blueprint.id == "decomposer" and slot.item_name == "原木书桌"
+            if (blueprint.id == "decomposer" and blueprint.anchor_for(slot.item_name)) or (
+                blueprint.id != "decomposer" and role in ("max_out", "priority", "keep_base_only")
             ):
                 wh_place = board.find_best_placement(
                     slot.item_name, blueprint, stage, zone="warehouse"
@@ -922,7 +935,7 @@ class PrepDecisionEngine:
         if self.should_refresh(
             gold,
             obs.refresh_cost,
-            obs.shop_slots,
+            [],  # All offers were evaluated above, including items that cannot fit.
             board,
             blueprint,
             stage,
