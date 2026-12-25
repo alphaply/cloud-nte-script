@@ -64,11 +64,18 @@ async def test_live_viewer_input_cannot_reach_game_or_change_game_geometry(tmp_p
             await page.keyboard.press("Escape")
             await page.keyboard.press("w")
             await page.mouse.wheel(0, 500)
-            await page.wait_for_function("document.getElementById('status').textContent.includes('实时')")
+            await page.locator(".pill-fps.live").wait_for()
             assert await browser.page.evaluate("inputs") == []
             assert await browser.page.evaluate("[innerWidth,innerHeight,scrollX,scrollY]") == geometry
             assert viewer.capture_count > 0
-            assert not await page.locator("input,button,textarea").count()
+            await page.set_viewport_size({"width": 320, "height": 720})
+            assert await page.evaluate("""() => {
+                const picture = document.querySelector('#picture').getBoundingClientRect()
+                const logs = document.querySelector('.log-panel').getBoundingClientRect()
+                return picture.height > 150 && picture.bottom <= logs.top &&
+                    logs.height > 100 && document.body.scrollWidth <= innerWidth
+            }""")
+            assert not await page.locator("input,button,textarea,select,a").count()
         finally:
             await context.close()
             await viewer.__aexit__(None, None, None)
@@ -83,7 +90,8 @@ async def test_manual_window_holds_keys_and_releases_on_blur(tmp_path):
         await game.page.set_content('<div id="gameVideo"><video width="320" height="180"></video></div>')
         await game.page.evaluate("""() => {
           const canvas=document.createElement('canvas');canvas.width=320;canvas.height=180;
-          canvas.getContext('2d').fillRect(0,0,320,180);
+          const draw=()=>canvas.getContext('2d').fillRect(0,0,320,180);
+          draw(); setInterval(draw, 100);
           const v=document.querySelector('video');v.srcObject=canvas.captureStream(30);v.muted=true;v.play();
           window.received=[];
           for (const type of ['keydown','keyup','mousedown','mouseup'])
@@ -91,16 +99,22 @@ async def test_manual_window_holds_keys_and_releases_on_blur(tmp_path):
         }""")
         async with InspectionViewer(game, tmp_path, control=True) as viewer:
             page = viewer.window.page
-            take = page.get_by_role("button", name="接管键鼠")
+            take = page.get_by_role("button", name="接管操控")
             await take.wait_for()
             assert await take.is_disabled()
             viewer.control.ready = True
+            await page.get_by_role("button", name="抽屉").click()
+            await page.get_by_role("button", name="调试").click()
             await page.locator("summary").filter(has_text="步骤编排").click()
             await page.get_by_role("button", name="重载并执行").click()
+            async with asyncio.timeout(5):
+                while not viewer.control.steps:
+                    await asyncio.sleep(0.05)
             assert [step["name"] for step in viewer.control.steps] == ["reload", "session_status"]
+            await page.get_by_role("button", name="收起抽屉").click()
             running = viewer.control.start_step(asyncio.sleep(30), "reload")
             await take.click()
-            await page.get_by_role("button", name="交还控制 (F8)").wait_for()
+            await page.get_by_role("button", name="交还 (F8)").wait_for()
             assert running.cancelled() and not viewer.control.running
             viewer.control.complete(running)
             await page.wait_for_function("picture.naturalWidth === 320")
@@ -116,6 +130,7 @@ async def test_manual_window_holds_keys_and_releases_on_blur(tmp_path):
             assert await game.page.evaluate("received.some(e=>e[0]==='mousedown' && Math.abs(e[3]-168)<=1 && Math.abs(e[4]-98)<=1)")
             other = await viewer.window.context.new_page()
             await other.goto(viewer.url)
+            await other.get_by_text("只读观看", exact=True).wait_for()
             assert await other.evaluate("typeof window.inspectionControl") == "undefined"
             assert not await other.get_by_role("button").count()
 

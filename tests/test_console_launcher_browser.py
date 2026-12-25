@@ -58,10 +58,20 @@ async def test_console_from_dashboard_separate_tab_and_stop(settings):
                 async with ctx.expect_page() as popup:
                     await page.get_by_role("link", name="诊断", exact=True).click()
                 launcher = await popup.value
+
+                async def start_console():
+                    await launcher.get_by_role("button", name="启动诊断").click()
+                    # The manager spawns a fresh Python process before the
+                    # launcher receives its URL. Allow for emulated amd64 startup
+                    # without weakening the normal 8s timeout for UI actions.
+                    await launcher.wait_for_url(re.compile(r".*/c/[^/]+/$"), timeout=30000)
+
                 await launcher.get_by_role("button", name="启动诊断").wait_for()
                 assert await launcher.get_by_label("游戏账号").input_value() == account
                 assert await launcher.get_by_role("radio", name="不限时").is_checked()
                 assert app.state.controller.inspection.active is None
+                assert not await launcher.locator(".profile-fold").evaluate("el => el.open")
+                await launcher.locator(".profile-fold > summary").click()
                 await launcher.get_by_role("button", name="模型配置").click()
                 await launcher.get_by_label("服务商").select_option(label="自定义")
                 await launcher.get_by_label("Base URL").fill("https://gateway.invalid/v1")
@@ -110,10 +120,12 @@ async def test_console_from_dashboard_separate_tab_and_stop(settings):
                     )
                 await launcher.get_by_role("radio", name="15 分钟").check()
                 await launcher.get_by_text("到时自动退出游戏", exact=False).wait_for()
-                await launcher.get_by_role("button", name="启动诊断").click()
-                await launcher.wait_for_url(re.compile(r".*/c/[^/]+/$"))
-                await launcher.get_by_role("button", name="游戏 Agent").wait_for()
-                await launcher.get_by_role("button", name="游戏 Agent").click()
+                await start_console()
+                drawer = launcher.get_by_role("button", name="抽屉", exact=True)
+                assert await drawer.get_attribute("aria-expanded") == "false"
+                await drawer.click()
+                await launcher.locator(".advanced-fold > summary").click()
+                await launcher.get_by_label("工具模式").select_option("classic")
                 await launcher.get_by_text("flash · gateway.invalid").wait_for()
                 await picker.select_option(saved)
                 await launcher.get_by_text("group/deepseek · gateway.invalid").wait_for()
@@ -121,7 +133,7 @@ async def test_console_from_dashboard_separate_tab_and_stop(settings):
                 await plan_picker.select_option("")
                 await launcher.get_by_text("已关闭 Planner").wait_for()
                 assert await picker.input_value() == saved
-                assert await plan_picker.count() == 0
+                await plan_picker.wait_for(state="detached")
                 await launcher.set_viewport_size({"width": 375, "height": 812})
                 assert await toggle.locator("svg").is_visible()
                 await toggle.click()
@@ -129,7 +141,7 @@ async def test_console_from_dashboard_separate_tab_and_stop(settings):
                 await plan_picker.select_option(planner)
                 await launcher.get_by_text("双模型可能分别计费").wait_for()
                 await launcher.get_by_role("link", name="工作台").wait_for()
-                await launcher.get_by_text("会话剩余", exact=False).wait_for()
+                await launcher.locator(".timer-pill", has_text="剩余").wait_for()
                 await page.get_by_role("button", name="结束诊断").wait_for()
                 assert await page.get_by_role("button", name="运行", exact=True).is_disabled()
                 check = await ctx.request.get(url + "/api/v1/inspection")
@@ -145,8 +157,8 @@ async def test_console_from_dashboard_separate_tab_and_stop(settings):
                 await launcher.get_by_role("button", name="启动诊断").wait_for()
                 assert app.state.controller.inspection.active is None
                 assert await launcher.get_by_role("radio", name="不限时").is_checked()
-                await launcher.get_by_role("button", name="启动诊断").click()
-                await launcher.get_by_text("会话不限时", exact=True).wait_for()
+                await start_console()
+                await launcher.locator(".timer-pill", has_text="不限时").wait_for()
                 await page.get_by_text("会话不限时", exact=False).wait_for()
                 check = await ctx.request.get(url + "/api/v1/inspection")
                 assert (await check.json())["expires_at"] is None

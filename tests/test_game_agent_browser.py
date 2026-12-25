@@ -20,6 +20,17 @@ from cloud_nte.runtime.browser import BrowserSession
 from scripts.probe_game_agent import load_dialogue, load_fixture
 
 
+async def open_agent_settings(page):
+    drawer = page.get_by_role("button", name="抽屉", exact=True)
+    assert await drawer.get_attribute("aria-expanded") == "false"
+    await drawer.click()
+    assert await page.get_by_role("button", name="Agent", exact=True).get_attribute(
+        "aria-pressed"
+    ) == "true"
+    assert not await page.locator(".advanced-fold").evaluate("el => el.open")
+    await page.locator(".advanced-fold > summary").click()
+
+
 @pytest.mark.browser
 async def test_local_agent_panel_and_real_key_delivery(tmp_path, monkeypatch):
     settings = Settings()
@@ -73,6 +84,7 @@ async def test_local_agent_panel_and_real_key_delivery(tmp_path, monkeypatch):
         try:
             page = await context.new_page()
             await page.goto(viewer.control_url)
+            await open_agent_settings(page)
             await page.get_by_text("offline · model.invalid").wait_for(timeout=5000)
             await page.wait_for_function("picture.naturalWidth === 960")
             assert "private-key" not in await page.content()
@@ -169,11 +181,11 @@ async def test_local_agent_panel_and_real_key_delivery(tmp_path, monkeypatch):
             assert len(requests) == 3 and not viewer.profile_store.path.exists()
 
             goal = page.get_by_placeholder("输入本轮目标")
-            yolo = page.get_by_role("button", name="YOLO", exact=True)
+            yolo = page.get_by_role("button", name="自动托管", exact=True)
             assert await yolo.get_attribute("aria-pressed") == "true"
             continuous = page.get_by_role("button", name="持续执行", exact=True)
             assert await continuous.get_attribute("aria-pressed") == "true"
-            await page.get_by_role("button", name="开发", exact=True).click()
+            await page.get_by_role("button", name="调试", exact=True).click()
             await page.get_by_text("工具、记忆与源码", exact=True).click()
             search = page.get_by_role("searchbox", name="搜索工具")
             await search.fill("滚动")
@@ -182,7 +194,7 @@ async def test_local_agent_panel_and_real_key_delivery(tmp_path, monkeypatch):
             assert not await page.get_by_text("click_point", exact=True).count()
             await search.fill("拖拽")
             await page.get_by_text("drag", exact=True).wait_for()
-            await page.get_by_role("button", name="游戏 Agent").click()
+            await page.get_by_role("button", name="Agent", exact=True).click()
             assert await goal.input_value() == ""
             assert not await page.get_by_role("log").get_by_role("button").count()
             for preset in ("推进剧情", "观察周围", "试转镜头", "打开周本", "翻找周本", "向前探索", "按住 W", "沿路线跑"):
@@ -203,6 +215,9 @@ async def test_local_agent_panel_and_real_key_delivery(tmp_path, monkeypatch):
             await page.get_by_role("button", name="停止 Agent").wait_for()
             assert control.agent_request.max_steps is None and control.agent_request.compact_vision
             assert control.agent_request.goal == "拖动地图让金色任务点居中，停在地图"
+            await page.get_by_placeholder("中途纠偏").fill("先看地图")
+            await page.get_by_role("button", name="中途纠偏", exact=True).click()
+            assert await asyncio.wait_for(control.steer_queue.get(), 3) == "先看地图"
             await page.get_by_role("button", name="停止 Agent").click()
             await vision.select_option("native")
             await page.get_by_role("button", name="建议", exact=True).click()
@@ -212,11 +227,13 @@ async def test_local_agent_panel_and_real_key_delivery(tmp_path, monkeypatch):
             assert control.agent_request.mode == "suggest" and not control.agent_request.use_som
             await page.get_by_role("button", name="停止 Agent").click()
             await page.get_by_role("button", name="单步", exact=True).click()
-            await page.get_by_role("spinbutton").fill("1")
+            await page.get_by_role("spinbutton", name="步数上限").fill("1")
             await goal.fill("前进一小步")
             await page.get_by_role("button", name="发送目标").click()
             await page.get_by_role("button", name="停止 Agent").wait_for(timeout=5000)
             assert control.agent_request.mode == "step"
+            await page.get_by_role("button", name="调试", exact=True).click()
+            await page.get_by_role("button", name="收起抽屉").click()
             model = AsyncMock(kind="openai")
             model.decide.return_value = Decision(
                 tool_name="move_direction", tool_args=dict(direction="w", duration_ms=300)
@@ -226,6 +243,9 @@ async def test_local_agent_panel_and_real_key_delivery(tmp_path, monkeypatch):
             )
             approve = page.get_by_role("button", name="允许此次")
             await approve.wait_for(timeout=10000)
+            assert await page.get_by_role("button", name="Agent", exact=True).get_attribute(
+                "aria-pressed"
+            ) == "true"
             detail = await page.get_by_role("group", name="待确认的操作").inner_text()
             assert "秒后过期" not in detail and "前进 · W · 300 ms" in detail
             assert await browser.page.evaluate("events") == []
@@ -258,6 +278,7 @@ async def test_local_agent_panel_and_real_key_delivery(tmp_path, monkeypatch):
             assert await browser.page.evaluate("events") == [["keydown", "KeyW"], ["keyup", "KeyW"]]
             assert not browser.input.held
             await page.goto(viewer.url)
+            await page.get_by_text("只读观看", exact=True).wait_for()
             assert await page.locator("button, textarea").count() == 0
         finally:
             await context.close()
@@ -413,7 +434,12 @@ async def test_model_catalog_add_pick_reopen_and_probe_without_game(tmp_path, mo
             page = await browser.new_page(viewport={"width": 390, "height": 844})
             page.set_default_timeout(6000)
             await page.goto(viewer.control_url)
-            await page.get_by_role("button", name="游戏 Agent").click()
+            await open_agent_settings(page)
+            await page.set_viewport_size({"width": 320, "height": 720})
+            assert await page.locator(".agent-chat").evaluate("""el =>
+                [el,...el.querySelectorAll('.row, .stack, details, .autonomy')].every(
+                    n => !n.offsetWidth || n.scrollWidth <= n.clientWidth + 1)""")
+            await page.set_viewport_size({"width": 390, "height": 844})
             settings = page.get_by_role("button", name="模型配置", exact=True)
             await settings.click()
             await page.get_by_label("服务商").select_option(label="自定义")
@@ -444,6 +470,7 @@ async def test_model_catalog_add_pick_reopen_and_probe_without_game(tmp_path, mo
             assert chosen.effort_format == "reasoning" and key not in store.path.read_text()
             assert key not in await page.content()
             await page.reload()
+            await open_agent_settings(page)
             await settings.click()
             await page.get_by_text("已读取 2 个模型", exact=False).wait_for()
             assert await page.get_by_label("API Key").input_value() == ""

@@ -57,12 +57,14 @@ it('模型回复只渲染加粗，不执行标签或链接', async () => {
   expect(html).not.toContain('href="javascript:')
 })
 
-it('空闲态显示当前模型、计费提示、四档自主等级及新目标输入', async () => {
+it('空闲态默认折叠高级参数，显示简明模式与目标输入', async () => {
   const { render } = await panel()
   const html = await render()
-  for (const label of ['模型配置', 'test-vlm', '可能计费', '建议', '单步', '协作', 'YOLO', '发送目标']) {
+  for (const label of ['模型与高级设置', '模型配置', 'test-vlm', '可能计费', '建议', '单步', '协作', '自动托管', '发送目标']) {
     expect(html).toContain(label)
   }
+  expect(html).toMatch(/<details class="advanced-fold">(?!.*open)/)
+  expect(html).not.toContain('YOLO')
   expect(html).not.toContain('停止 Agent')
   expect(html).toContain('aria-label="持续执行" aria-pressed="true"')
   expect(html).toContain('省流 720p')

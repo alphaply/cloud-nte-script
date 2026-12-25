@@ -1,6 +1,7 @@
 """Exercise the real manager, process guard and same-origin relay without an account."""
 
 import asyncio
+import io
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,11 +12,18 @@ import pytest
 from fastapi import WebSocketDisconnect
 from fastapi.testclient import TestClient
 from filelock import FileLock, Timeout
+from PIL import Image
 
 from cloud_nte.core.models import Account, Run
 from cloud_nte.game.inspection.viewer import InspectionViewer
 from cloud_nte.orchestration.inspection import HostedSession
 from tests.test_sharing import share
+
+
+def public_frame():
+    output = io.BytesIO()
+    Image.new("RGB", (320, 180), "#273841").save(output, format="JPEG")
+    return output.getvalue()
 
 
 def local_console(spec, pipe, stop):
@@ -29,7 +37,8 @@ def local_console(spec, pipe, stop):
         )
         viewer.start_server()
         viewer.control.ready = True
-        viewer.frame = (b"public-frame", time.monotonic())
+        data = public_frame()
+        viewer.frame = (data, time.monotonic())
         viewer.capture_count = 1
         viewer.task = asyncio.create_task(asyncio.sleep(60))
         try:
@@ -39,6 +48,8 @@ def local_console(spec, pipe, stop):
             hosted.budget(timer)
             hosted.ready()
             while not stop.is_set() and not viewer.control.quit_requested:
+                viewer.last_video_alive = time.monotonic()
+                viewer.frame = (data, viewer.last_video_alive)
                 await asyncio.sleep(0.04)
         finally:
             await viewer.__aexit__(None, None, None)
@@ -152,13 +163,16 @@ def test_hosted_transport_reuses_owner_login_with_separate_readonly_view(client,
                 assert event["ok"] and len(event["result"]) >= 22
                 break
     with client.websocket_connect(control + "frames") as ws:
-        assert ws.receive_bytes() == b"public-frame"
+        assert ws.receive_bytes() == public_frame()
     guest = TestClient(client.app)
     assert guest.get(control).status_code == 404
     assert guest.get("/api/v1/inspection").status_code == 401
     assert guest.get(ro.path).status_code == 200
-    assert guest.get(ro.path + "frame.jpg").content == b"public-frame"
+    assert guest.get(ro.path + "frame.jpg").content == public_frame()
     assert guest.get(ro.path + "control.js").status_code == 404
+    with guest.websocket_connect(ro.path + "frames?keepalive=1") as ws:
+        assert ws.receive_bytes() == public_frame()
+        assert ws.receive_json() == {"type": "keepalive", "static": True}
     assert guest.post(ro.path + "api", json={"type": "quit"}).status_code == 404
     with guest.websocket_connect(ro.path + "ws") as ws:
         event = ws.receive_json()

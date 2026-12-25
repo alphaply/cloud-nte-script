@@ -149,6 +149,8 @@ def install_inspection_routes(app):
         target = _target(app, ws, token, path)
         if not target:
             return await ws.close(code=1008)
+        if path == "frames" and ws.url.query == "keepalive=1":
+            target += "?keepalive=1"
         readonly = ws.url.path.startswith("/ro/")
 
         async def from_client(upstream):

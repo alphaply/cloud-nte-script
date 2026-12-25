@@ -368,16 +368,25 @@ class DemoRecorder:
         if not self.capture_frames or self._closed:
             return
         delay = self.after_delay_ms / 1000.0
+        # Overlapping key and mouse releases can finish two gestures before
+        # either delayed capture fires. Keep the earlier event even then.
+        if pending := self._pending_after:
+            pending.task.cancel()
+            if pending.entry is self._active_wheel:
+                self._active_wheel = None
+            self._enqueue_event(pending.entry)
 
         async def _capture_after():
             try:
                 await asyncio.sleep(delay)
                 if self._pending_after is None or self._pending_after.entry is not entry:
                     return
+                # Keep this task reachable until capture completes. A checkpoint
+                # or finish() can then preempt it without losing this event.
+                raw = await self._grab_frame()
                 self._pending_after = None
                 if kind == "wheel" and self._active_wheel is entry:
                     self._active_wheel = None
-                raw = await self._grab_frame()
                 ref = self._enqueue_frame(filename, raw)
                 if ref is not None:
                     ref.attach(entry, "after_frame")
@@ -404,26 +413,9 @@ class DemoRecorder:
             return None
         stamp = self.clock() if stamp is None else stamp
 
-        # Mid-drag secondary button press or outermost drag release: if a previous
-        # mid-drag button has a pending delayed frame, capture it right now before
-        # the next button edge alters the dragged item state.
-        if kind == "down" and self.pressed:
-            if self._pending_after is not None and self._pending_after.kind == "mid_button":
-                pending = await self._cancel_pending_after()
-                raw = await self._grab_frame()
-                ref = self._enqueue_frame(pending.filename, raw)
-                if ref is not None:
-                    ref.attach(pending.entry, "after_frame")
-                self._enqueue_event(pending.entry)
-            return None
-
-        if kind == "up":
-            if (
-                len(self.pressed) == 1
-                and event.get("button") in self.pressed
-                and self._pending_after is not None
-                and self._pending_after.kind == "mid_button"
-            ):
+        # Another button can change state while two or more are still held.
+        if kind == "up" or (kind == "down" and self.pressed):
+            if self._pending_after is not None and self._pending_after.kind in {"mid_button", "mouse"}:
                 pending = await self._cancel_pending_after()
                 raw = await self._grab_frame()
                 ref = self._enqueue_frame(pending.filename, raw)
@@ -565,45 +557,36 @@ class DemoRecorder:
                 self._active_mouse = entry
             else:
                 # Secondary button pressed while primary drag is held (e.g., right-click rotate).
+                seq = self._next_seq()
+                if self._active_mouse is not None:
+                    self._active_mouse["mid_actions"].append(seq)
                 self._active_mid[button] = {
+                    "seq": seq,
+                    "type": "mid_button",
+                    "parent_seq": self._active_mouse["seq"] if self._active_mouse else None,
                     "at_ms": at,
                     "x": item["x"],
                     "y": item["y"],
                     "button": button,
+                    "before_frame": None,
+                    "after_frame": None,
                 }
             return
 
         if kind == "up":
             button = item["button"]
-            if self.pressed:
-                # Mid-drag secondary button released while another button stays held.
-                started_mid = self._active_mid.pop(button, None)
-                mid_seq = self._next_seq()
-                parent_seq = self._active_mouse["seq"] if self._active_mouse else None
-                mid_at = started_mid["at_ms"] if started_mid else at
-                mid_entry = {
-                    "seq": mid_seq,
-                    "type": "mid_button",
-                    "parent_seq": parent_seq,
-                    "at_ms": mid_at,
-                    "duration_ms": max(0, at - mid_at),
-                    "button": button,
-                    "x": item["x"],
-                    "y": item["y"],
-                    "before_frame": None,
-                    "after_frame": None,
-                }
-                if self._active_mouse is not None:
-                    self._active_mouse["mid_actions"].append(mid_seq)
+            if mid_entry := self._active_mid.pop(button, None):
+                mid_entry.update(
+                    duration_ms=max(0, at - mid_entry["at_ms"]), x=item["x"], y=item["y"]
+                )
                 self._schedule_after(
                     mid_entry,
-                    f"frames/{mid_seq:04d}_mid_{button}.png",
+                    f"frames/{mid_entry['seq']:04d}_mid_{button}.png",
                     kind="mid_button",
                 )
-            elif self._active_mouse is not None:
+            elif self._active_mouse is not None and self._active_mouse["button"] == button:
                 entry = self._active_mouse
                 self._active_mouse = None
-                self._active_mid.clear()
                 start_pt = tuple(entry["start"])
                 end_pt = (item["x"], item["y"])
                 duration_ms = max(0, at - entry["at_ms"])
@@ -851,7 +834,7 @@ class DemoRecorder:
             self._enqueue_event(pending.entry)
 
         # Flush any unfinished gesture when interrupted mid-hold (e.g. F8 / blur / disconnect).
-        for active in (self._active_mouse, self._active_key, self._active_wheel):
+        for active in (self._active_mouse, *self._active_mid.values(), self._active_key, self._active_wheel):
             if active is not None:
                 active.pop("point_count", None)
                 active["interrupted"] = True

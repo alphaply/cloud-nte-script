@@ -196,14 +196,37 @@ class InspectionServer:
             if viewer.task is None and not viewer.closed:
                 viewer.task = asyncio.create_task(viewer.capture(), name="inspection-preview")
             sequence = -1
+            # Existing consumers decode every message as JPEG. Only the console
+            # opts in to text heartbeats for repeated or sparse frames.
+            keepalive = ws.url.query == "keepalive=1"
+            previous = None
+            sent_at = 0.0
             # Wake even on a stalled video when the peer closes or sends a command.
             peer = asyncio.create_task(ws.receive())
             try:
                 while not viewer.closed and not peer.done():
                     viewer.last_request = time.monotonic()
-                    if await viewer.wait_frame(sequence):
+                    fresh = await viewer.wait_frame(sequence, timeout=0.5 if keepalive else 1)
+                    if viewer.closed or peer.done():
+                        break
+                    if fresh:
                         sequence = viewer.capture_count
-                        await ws.send_bytes(viewer.frame[0])
+                    if not keepalive:
+                        if fresh:
+                            await ws.send_bytes(viewer.frame[0])
+                        continue
+                    if not viewer.video_alive:
+                        previous = None
+                        continue
+                    data = viewer.frame[0]
+                    if data != previous:
+                        await ws.send_bytes(data)
+                        previous = data
+                    elif time.monotonic() - sent_at >= 0.5:
+                        await ws.send_text('{"type":"keepalive","static":true}')
+                    else:
+                        continue
+                    sent_at = time.monotonic()
                 if peer.done() and peer.result()["type"] == "websocket.receive":
                     await ws.close(code=1008)
             except (WebSocketDisconnect, OSError):

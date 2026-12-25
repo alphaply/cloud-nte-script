@@ -13,15 +13,30 @@ from cloud_nte.game.inspection.control import InspectionControl
 from cloud_nte.game.inspection.server import InspectionServer
 from cloud_nte.runtime.browser import BrowserSession
 
+# Allow sparse video updates, but never treat a responsive DOM alone as
+# evidence that the decoder is still delivering frames.
+MAX_FRAME_GAP = 3.0
+MAX_PROBE_AGE = 0.75
+
 CAPTURE = """() => {
  const video=document.querySelector('#gameVideo video');
- if(!video || video.readyState<2 || !video.videoWidth) return null;
+ if(!video || video.readyState<2 || !video.videoWidth || !video.videoHeight ||
+    video.paused || video.ended || video.error || video.seeking) return null;
+ const stream=video.srcObject;
+ if(stream?.getVideoTracks && (!stream.active || !stream.getVideoTracks().some(
+    track=>track.readyState==='live' && track.enabled && !track.muted))) return null;
+ // A media clock can continue to run during a video freeze (e.g. audio
+ // is still playing). Prefer presented frames to playback time in Chromium.
+ const quality=video.getVideoPlaybackQuality?.();
+ const frame=quality ? quality.totalVideoFrames-quality.droppedVideoFrames :
+    (video.webkitDecodedFrameCount ?? video.currentTime);
+ if(!Number.isFinite(frame)) return null;
  let state=window.__cloudNteViewerCapture;
- if(!state || state.video!==video){
+ if(!state || state.video!==video || state.stream!==stream){
    const canvas=document.createElement('canvas');
-   state=window.__cloudNteViewerCapture={video,canvas,ctx:canvas.getContext('2d'),time:-1};
+   state=window.__cloudNteViewerCapture={video,stream,canvas,ctx:canvas.getContext('2d')};
  }
- if(state.time===video.currentTime) return null;
+ if(state.frame===frame) return '';
  const width=Math.min(960,video.videoWidth);
  const height=Math.round(width*video.videoHeight/video.videoWidth);
  if(state.canvas.width!==width || state.canvas.height!==height){
@@ -29,7 +44,8 @@ CAPTURE = """() => {
  }
  state.ctx.drawImage(video,0,0,width,height);
  const data=state.canvas.toDataURL('image/jpeg',.7).split(',')[1];
- state.time=video.currentTime;
+ if(!data) return null;
+ state.frame=frame;
  return data;
 }"""
 
@@ -46,6 +62,7 @@ class InspectionViewer:
         self.frames_changed = threading.Condition()
         self.closed = False
         self.frame = None
+        self.last_video_alive = 0.0
         self.last_request = 0.0
         self.capture_count = 0
         self.capture_ms = 0.0
@@ -140,10 +157,21 @@ class InspectionViewer:
             await self.__aexit__(None, None, None)
             raise
 
-    async def wait_frame(self, sequence):
+    @property
+    def video_alive(self):
+        now = time.monotonic()
+        return (
+            not self.closed
+            and self.frame is not None
+            and now - self.frame[1] < MAX_FRAME_GAP
+            and self.last_video_alive > 0
+            and now - self.last_video_alive < MAX_PROBE_AGE
+        )
+
+    async def wait_frame(self, sequence, *, timeout=1):
         if not self.closed and (not self.frame or self.capture_count == sequence):
             try:
-                async with asyncio.timeout(1):
+                async with asyncio.timeout(timeout):
                     await self.frame_ready.wait()
             except TimeoutError:
                 return False
@@ -157,8 +185,8 @@ class InspectionViewer:
                 try:
                     async with asyncio.timeout(2):
                         data = await self.browser.page.evaluate(CAPTURE)
-                    if data:
-                        frame = (base64.b64decode(data), time.monotonic())
+                    if isinstance(data, str) and data:
+                        frame = (base64.b64decode(data, validate=True), started)
                         with self.frames_changed:
                             self.frame = frame
                             self.capture_count += 1
@@ -166,13 +194,22 @@ class InspectionViewer:
                         self.frame_ready.set()
                         self.frame_ready.clear()
                         self.capture_ms += (time.monotonic() - started) * 1000
+                        self.last_video_alive = started
+                    elif data == "" and self.frame and started - self.frame[1] < MAX_FRAME_GAP:
+                        self.last_video_alive = started
+                    else:
+                        self.last_video_alive = 0.0
+                except Exception:
+                    self.last_video_alive = 0.0
+                try:
                     if self.control and self.control.ready and started >= next_editor_check:
                         # DOM changes (e.g. the cloud text editor) need not
                         # advance video.currentTime. Never composite page text.
                         next_editor_check = started + 0.25
-                        await self.control.refresh_editor()
+                        async with asyncio.timeout(0.5):
+                            await self.control.refresh_editor()
                 except Exception:
-                    # A preview failure never takes over or interrupts game input.
+                    # An editor probe is independent of video health.
                     pass
             # Only the latest frame is kept; slow viewers never build a queue.
             await asyncio.sleep(

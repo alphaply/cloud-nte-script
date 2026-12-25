@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { ArrowDown, ArrowUp, CirclePause, Trash2 } from 'lucide-vue-next'
 import { idle, mine, notice, request, session, type Presets, type Step } from './wsClient'
 
@@ -48,8 +48,12 @@ async function save() {
     notice('已保存到自定义预设')
   } catch (error) { notice(error) }
 }
-function loadDemo(step: Step) { replace([step]); start.value = 1; panel.value!.open = true }
-function pick(x: number, y: number) { replace([...list.value, { type: 'click', x, y }]); panel.value!.open = true }
+function reveal() {
+  panel.value!.open = true
+  void nextTick(() => panel.value?.scrollIntoView({ block: 'start' }))
+}
+function loadDemo(step: Step) { replace([step]); start.value = 1; reveal() }
+function pick(x: number, y: number) { replace([...list.value, { type: 'click', x, y }]); reveal() }
 defineExpose({ loadDemo, pick })
 </script>
 
@@ -60,7 +64,7 @@ defineExpose({ loadDemo, pick })
       <button v-if="session.status.paused_step != null" class="warning" @click="restore">恢复中断编排至第 {{ session.status.paused_step + 1 }} 步（不执行）</button>
       <select aria-label="动作模板" @change="choose">
         <option value="">选择分组预设…</option>
-        <optgroup v-for="(group,key) in presets" :key="key" :label="String(key)">
+        <optgroup v-for="(group,key) in presets" :key="key" :label="`${String(key)} (${Object.keys(group).length})`">
           <option v-for="(_,label) in group" :key="label" :value="JSON.stringify([key,label])">{{ label }}</option>
         </optgroup>
       </select>

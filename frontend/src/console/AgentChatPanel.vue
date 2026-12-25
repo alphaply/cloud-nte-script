@@ -10,6 +10,7 @@ import { idle, modes, notice, phases, request, sendGoal, session, toolLabels, ty
 
 const mode = ref<Mode>('auto_play'), steps = ref(8), text = ref(''), note = ref('')
 const transcript = ref<HTMLElement>(), pending = ref(false)
+const advancedOpen = ref(false)
 const vision = ref<'native'|'compact'|'som'>('native')
 const toolMode = ref<ToolMode>('concise'), visualWindow = ref(4), allowCombat = ref(false)
 watch(toolMode, value => { if (value === 'concise' && vision.value === 'som') vision.value = 'native' })
@@ -34,6 +35,13 @@ watch(() => running.value && progress.value && [progress.value.step, progress.va
   onCleanup(() => window.clearInterval(timer))
 }, { immediate: true })
 const approval = computed(() => session.messages.find(m => m.pending_approval && m.id === session.status.approval_id))
+const decision = ref<HTMLElement>()
+watch(approval, async current => {
+  if (current) {
+    await nextTick()
+    decision.value?.scrollIntoView({ block: 'nearest' })
+  }
+})
 const movement = computed(() => {
   const { tool_name, tool_args: args } = approval.value ?? {}
   if (!args) return ''
@@ -121,24 +129,42 @@ function stop() { request('agent_stop').catch(notice) }
 
 <template>
   <section class="agent-chat">
-    <AgentProfiles :single-model="concise" />
-    <div v-if="!running" class="row tool-mode">
-      <select class="flex" v-model="toolMode" aria-label="工具模式">
-        <option value="concise">简洁模式</option>
-        <option value="classic">经典技能模式</option>
-      </select>
-      <select v-if="vision !== 'som'" v-model.number="visualWindow" class="compact" aria-label="视觉窗口" title="含当前全图，历史帧缩至 640 像素宽">
-        <option v-for="n in 6" :key="n" :value="n">看 {{ n }} 帧</option>
-      </select>
-      <label v-if="concise" title="允许调用本地自动战斗技能"><input type="checkbox" v-model="allowCombat">战斗辅助</label>
-    </div>
-    <div v-if="agent" class="model-warning">
-      <span v-if="running && session.status.agent_tool_mode">{{ concise ? '简洁' : '经典' }} · {{ session.status.agent_use_som ? '视觉编号' : (session.status.agent_visual_window ?? 4) + ' 帧' }}</span>
-      <span class="ellipsis" :title="agent.model + ' · ' + agent.host">{{ agent.model }} · {{ agent.host }}</span>
+    <div v-if="agent" class="agent-model-line">
+      <span class="ellipsis flex" :title="agent.model + ' · ' + agent.host">{{ agent.model }} · {{ agent.host }}</span>
       <small v-if="planner?.busy" class="planning"><LoaderCircle :size="12" class="spin"/>Planner · {{ planner.reason }}</small>
       <small v-else-if="planner?.failed && running" class="warning">Worker 独立执行</small>
       <small v-else title="目标、对话、工具结果及遮挡后的游戏画面将发送给所选服务">{{ planner ? '双模型可能分别计费' : '发送画面可能计费' }}</small>
+      <button type="button" class="quiet" @click="advancedOpen = !advancedOpen">{{ advancedOpen ? '收起设置' : '切换/设置' }}</button>
     </div>
+    <details class="advanced-fold" :open="advancedOpen" @toggle="advancedOpen = ($event.target as HTMLDetailsElement).open">
+      <summary>模型与高级设置<small v-if="!running"> · {{ toolMode === 'concise' ? '简洁' : '经典' }} · {{ vision === 'som' ? '视觉编号' : visualWindow + ' 帧' }}</small></summary>
+      <div class="stack">
+        <AgentProfiles :single-model="concise" />
+        <div v-if="!running" class="row tool-mode">
+          <select class="flex" v-model="toolMode" aria-label="工具模式">
+            <option value="concise">简洁模式</option>
+            <option value="classic">经典技能模式</option>
+          </select>
+          <select v-if="vision !== 'som'" v-model.number="visualWindow" class="compact" aria-label="视觉窗口" title="含当前全图，历史帧缩至 640 像素宽">
+            <option v-for="n in 6" :key="n" :value="n">看 {{ n }} 帧</option>
+          </select>
+          <label v-if="concise" title="允许调用本地自动战斗技能"><input type="checkbox" v-model="allowCombat">战斗辅助</label>
+        </div>
+        <div v-if="!running" class="row tool-mode">
+          <select v-model="vision" aria-label="看图方式" class="flex"
+            title="当前画面使用脱敏原图或 720p。经典技能模式可切换视觉编号。">
+            <option value="native">直接看图</option>
+            <option value="compact">省流 720p</option>
+            <option v-if="!concise" value="som">视觉编号</option>
+          </select>
+          <button v-if="mode !== 'suggest'" class="vision-toggle" title="持续执行取消每轮步数和五分钟时限，可随时停止或按 F8" aria-label="持续执行"
+            :aria-pressed="continuous" @click="unlimited[mode] = !continuous">
+            <Unlimited :size="15"/>{{ continuous ? '不限步数' : '限步数' }}
+          </button>
+          <label v-if="!continuous" class="step-limit"><input type="number" v-model.number="steps" aria-label="步数上限" min="1" max="30"> 步</label>
+        </div>
+      </div>
+    </details>
     <div v-if="session.messages.length" class="row conversation-head">
       <strong class="ellipsis flex" :title="goal">{{ goal || '本轮记录' }}</strong>
       <button v-if="!running" title="清空对话" aria-label="清空对话" class="icon quiet" :disabled="!idle" @click="clear"><Trash2 :size="15"/></button>
@@ -146,8 +172,9 @@ function stop() { request('agent_stop').catch(notice) }
     </div>
     <div class="conversation" ref="transcript" role="log" aria-label="游戏 Agent 对话">
       <div v-if="!agent && !session.messages.length" class="empty-chat">
-        <strong>还没有选择模型</strong>
-        <p>打开模型配置，测试连通后保存并选用。</p>
+        <strong>还没有配置视觉模型</strong>
+        <p>展开上方「模型与高级设置」，测试连通后保存并选用。</p>
+        <button type="button" @click="advancedOpen = true">打开模型设置</button>
       </div>
       <template v-for="(m, i) in session.messages" :key="m.id">
         <div v-if="m.kind === 'plan' && m.plan" class="plan-receipt">
@@ -216,7 +243,7 @@ function stop() { request('agent_stop').catch(notice) }
         </div>
       </template>
     </div>
-    <div v-if="approval" class="decision" role="group" aria-label="待确认的操作">
+    <div v-if="approval" ref="decision" class="decision" role="group" aria-label="待确认的操作">
       <strong><MessageSquare :size="15"/> {{ approval.kind === 'question' ? '需要你回答' : '请求批准 · ' + (toolLabels[approval.tool_name || ''] || approval.tool_name) }}</strong>
       <p v-if="movement" :title="JSON.stringify(approval.tool_args)">{{ movement }}</p>
       <code v-else-if="approval.kind !== 'question'">{{ approval.tool_name }} {{ JSON.stringify(approval.tool_args) }}</code>
@@ -246,21 +273,9 @@ function stop() { request('agent_stop').catch(notice) }
       <textarea v-model="text" :placeholder="progress?.phase === 'holding' ? '发送「停」或按 F8 立即松键' : running ? '中途纠偏，补充方向或要求…' : paused ? '补充说明后继续，或发送新目标…' : '输入本轮目标…'"
         :rows="running ? 1 : 2" maxlength="300" :disabled="!agent || !session.connected || session.status.active" @keydown.ctrl.enter.prevent="send()" @keydown.meta.enter.prevent="send()" />
       <div class="row composer-actions">
-        <template v-if="!running">
-          <select v-model="vision" aria-label="看图方式" class="compact vision-toggle"
-            title="当前画面使用脱敏原图或 720p。经典技能模式可切换视觉编号。">
-            <option value="native">直接看图</option>
-            <option value="compact">省流 720p</option>
-            <option v-if="!concise" value="som">视觉编号</option>
-          </select>
-          <button v-if="mode !== 'suggest'" class="vision-toggle" title="持续执行取消每轮步数和五分钟时限，可随时停止或按 F8" aria-label="持续执行"
-            :aria-pressed="continuous" @click="unlimited[mode] = !continuous">
-            <Unlimited :size="15"/>{{ continuous ? '不限步数' : '不限' }}
-          </button>
-          <label v-if="!continuous" class="step-limit"><input type="number" v-model.number="steps" aria-label="步数上限" min="1" max="30"> 步</label>
-        </template>
-        <small v-else-if="!session.messages.length"><button class="danger" @click="stop">停止 Agent</button></small>
-        <small v-else>急停请按 F8</small>
+        <small v-if="running && !session.messages.length"><button class="danger" @click="stop">停止 Agent</button></small>
+        <small v-else-if="running">急停请按 F8</small>
+        <small v-else>Ctrl / ⌘ + Enter 发送</small>
         <span class="spacer" />
         <button class="primary" :disabled="!text.trim() || !canSend" title="Ctrl / ⌘ + Enter" @click="send()">{{ running ? '中途纠偏' : '发送目标' }}<ArrowUp :size="15"/></button>
       </div>

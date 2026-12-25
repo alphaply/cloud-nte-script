@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import time
 from types import SimpleNamespace
@@ -42,6 +43,72 @@ async def call(ws, kind, **kwargs):
     answer = await read(ws, "reply")
     assert answer["rid"] == 42
     return answer
+
+
+async def test_frames_ws_keepalive_is_opt_in_and_stops_even_if_frozen_dom_responds(tmp_path):
+    game = browser()
+    samples = iter([base64.b64encode(b"static-jpeg").decode()])
+    game.page.evaluate = AsyncMock(side_effect=lambda _: next(samples, ""))
+    async with InspectionViewer(game, tmp_path, control=True, open_window=False) as viewer:
+        async with (
+            channel(viewer.console_url, "frames?keepalive=1") as frames,
+            channel(viewer.readonly_url, "frames?keepalive=1") as watcher,
+            channel(viewer.console_url, "frames") as legacy,
+        ):
+            for ws in (frames, watcher, legacy):
+                assert await asyncio.wait_for(ws.recv(), 2) == b"static-jpeg"
+            for ws in (frames, watcher):
+                assert json.loads(await asyncio.wait_for(ws.recv(), 2)) == {
+                    "type": "keepalive",
+                    "static": True,
+                }
+            assert viewer.video_alive
+            viewer.frame = (viewer.frame[0], time.monotonic() - 5)
+            assert not viewer.video_alive
+            # Re-opening a modern stream must not deliver the cached JPEG as live.
+            async with channel(viewer.console_url, "frames?keepalive=1") as reopened:
+                for ws in (legacy, reopened):
+                    with pytest.raises(TimeoutError):
+                        await asyncio.wait_for(ws.recv(), 0.15)
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(frames.recv(), 1.2)
+            assert game.page.evaluate.await_count > 10 and not viewer.video_alive
+
+
+@pytest.mark.parametrize("failure", [None, RuntimeError("page crashed"), "invalid-base64"])
+async def test_capture_failure_does_not_refresh_alive_time_or_replace_last_frame(tmp_path, failure):
+    game = browser()
+    failed = asyncio.Event()
+
+    async def sample(_):
+        failed.set()
+        if isinstance(failure, Exception):
+            raise failure
+        return failure
+
+    game.page.evaluate = sample
+    async with InspectionViewer(game, tmp_path, open_window=False) as viewer:
+        viewer.last_video_alive = viewer.last_request = time.monotonic()
+        viewer.frame = (b"good", viewer.last_request)
+        assert viewer.video_alive
+        await asyncio.wait_for(failed.wait(), 1)
+        assert not viewer.video_alive and viewer.capture_count == 0
+        assert viewer.frame[0] == b"good"
+
+
+async def test_draft_failure_is_reported_without_reusing_previous_bundle(tmp_path, monkeypatch):
+    async with InspectionViewer(browser(), tmp_path, control=True, open_window=False) as viewer:
+        ctl = viewer.control
+        ctl.ready = True
+        ctl.last_demo = {"status": "saved", "bundle_dir": "old"}
+        lease = await ctl.dispatch({"type": "take"})
+        await ctl.dispatch({"type": "demo_begin", "id": lease, "capture_frames": True})
+        monkeypatch.setattr(ctl.demo, "finish", AsyncMock(side_effect=OSError("full")))
+        await ctl.dispatch({"type": "emergency"})
+        state = ctl.status()
+        assert not state["active"] and not state["recording"] and "last_demo" not in state
+        assert "自动保存草稿失败" in state["demo_error"]
+        assert "demo_error" not in viewer.server._state(True)
 
 
 async def test_console_legacy_http_frame_stream_and_readonly_isolation(tmp_path):

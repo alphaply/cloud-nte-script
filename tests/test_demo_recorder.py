@@ -215,6 +215,44 @@ async def test_frame_bundle_drag_mid_right_rotate_checkpoint_and_sanitization(tm
         assert int(img[100, 320].max()) > 100
 
 
+@pytest.mark.parametrize("release_order", [("right", "middle", "left"), ("left", "right", "middle")])
+async def test_overlapping_mouse_releases_keep_every_trace_and_parent(tmp_path, release_order):
+    ctl = _control_with_frames(tmp_path, AsyncMock(return_value=_solid_frame()))
+    lease = await ctl.dispatch({"type": "take"})
+    await ctl.dispatch(dict(type="demo_begin", id=lease, name="chord", capture_frames=True))
+    for kind, buttons in [("down", ("left", "right", "middle")), ("up", release_order)]:
+        for button in buttons:
+            await ctl.dispatch(dict(type=kind, id=lease, button=button, x=0.25, y=0.4))
+    result = await ctl.dispatch(dict(type="demo_save", id=lease, name="chord"))
+    rows = [json.loads(line) for line in Path(result["bundle"]["events_file"]).read_text().splitlines()]
+    assert [row["button"] for row in rows] == list(release_order)
+    drag = next(row for row in rows if row["type"] == "drag")
+    assert drag["button"] == "left"
+    children = [row for row in rows if row["type"] == "mid_button"]
+    assert sorted(row["seq"] for row in children) == drag["mid_actions"]
+    assert all(row["parent_seq"] == drag["seq"] and row["after_frame"] for row in children)
+
+
+async def test_finish_during_delayed_capture_keeps_the_inflight_event(tmp_path):
+    started = asyncio.Event()
+
+    async def slow_capture():
+        if not started.is_set() and demo.events:
+            started.set()
+            await asyncio.Event().wait()
+        return _solid_frame()
+
+    demo = DemoRecorder(tmp_path, capture_frames=True, capture_frame=slow_capture, after_delay_ms=50)
+    demo.start()
+    demo.append({"type": "key_down", "key": "KeyW"})
+    demo.append({"type": "key_up", "key": "KeyW"})
+    await asyncio.wait_for(started.wait(), 2)
+    result = await demo.finish(status="draft")
+    assert result["bundle"]["trace_count"] == 1
+    row = json.loads(demo.events_path.read_text())
+    assert row["key"] == "KeyW" and (demo.bundle_dir / row["after_frame"]).exists()
+
+
 async def test_frame_bundle_unsanitized_keeps_bottom_regions(tmp_path):
     import cv2
 

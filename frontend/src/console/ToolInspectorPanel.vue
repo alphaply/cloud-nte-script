@@ -18,10 +18,10 @@ const groups = computed(() => {
   })).filter(group => group.items.length)
 })
 function policy(tool: AgentTool) {
-  if (tool.name === 'ask_human') return 'YOLO 汇报后停止'
-  if (tool.risk === 'confirm') return '仅 YOLO 自动'
+  if (tool.name === 'ask_human') return '自动托管汇报后停止'
+  if (tool.risk === 'confirm') return '仅自动托管执行'
   if (!tool.mutated) return '无游戏输入'
-  return 'YOLO 自动'
+  return '自动托管执行'
 }
 async function refresh() {
   if (!session.connected) return
@@ -34,7 +34,7 @@ watch([() => session.connected, () => session.status.agent?.running, () => sessi
 <template>
   <AgentMemory />
   <div class="row"><strong class="flex">Agent 工具 · {{ tools.length }}</strong><button @click="refresh" :disabled="!session.connected">刷新统计</button></div>
-  <p class="tool-note">简洁模式默认 11 项，可加自动战斗。经典模式直接看图 {{ direct }} 项，视觉编号最多 {{ tools.length }} 项。YOLO 自动执行，不弹审批。单步和协作模式保留确认。</p>
+  <p class="tool-note">简洁模式精简常用工具，可按需开启自动战斗。经典模式直接看图 {{ direct }} 项，视觉编号最多 {{ tools.length }} 项。自动托管模式不弹审批；单步和协作模式保留确认。</p>
   <label class="tool-search">
     <Search :size="16" />
     <input type="search" v-model="query" aria-label="搜索工具" placeholder="搜索动作、用途或工具名" />

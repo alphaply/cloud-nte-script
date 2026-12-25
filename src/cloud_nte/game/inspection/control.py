@@ -45,6 +45,7 @@ class ControlArbiter:
         self.recorder = self.demo = self.data_dir = None
         self.capture_frame = None
         self.last_demo = None
+        self.demo_error = ""
         self.recording = False
         self.storage = None
         self.agent_provider = self.agent_request = self.paused_agent = None
@@ -119,8 +120,11 @@ class ControlArbiter:
         )
         if self.demo is not None:
             state["demo_info"] = self.demo.summary()
+            state["demo_info"]["elapsed_ms"] = round((self.demo.clock() - self.demo.started) * 1000)
         if self.last_demo is not None:
             state["last_demo"] = self.last_demo
+        if self.demo_error:
+            state["demo_error"] = self.demo_error
         if self.agent_provider:
             state["agent"] = {
                 **self.agent_provider.public(),
@@ -292,6 +296,7 @@ class ControlArbiter:
                 draft = await demo.finish(status="draft")
                 self.last_demo = draft.get("bundle")
             except Exception:
+                self.demo_error = f"自动保存草稿失败，请检查录制目录：{demo.bundle_dir}"
                 await demo.close()
             self.notify()
 
@@ -567,7 +572,8 @@ class ControlArbiter:
                 )
                 if capture_frames:
                     demo.start()
-                    self.last_demo = None
+                self.last_demo = None
+                self.demo_error = ""
                 self.demo = demo
                 self.recording = True
                 return demo.summary() if capture_frames else True

@@ -155,10 +155,6 @@ onBeforeUnmount(() => {
             <div v-if="state.phase === 'failed' && state.account_id === accountId" class="problem" role="alert">
               <CircleAlert :size="16"/><span>{{ state.message }}</span>
             </div>
-            <div class="profile-setup">
-              <div class="label-line">游戏 Agent<span>可选</span></div>
-              <AgentProfiles :launcher="profileRequest" :disabled="busy" @saving="savingModel = $event"/>
-            </div>
             <form v-if="accounts.length" @submit.prevent="start">
               <div>
                 <div class="label-line">
@@ -208,6 +204,12 @@ onBeforeUnmount(() => {
               <p>在工作台添加游戏账号并登录，即可开始诊断。</p>
               <a class="action" href="/">前往工作台<ArrowRight :size="16"/></a>
             </div>
+            <details class="profile-setup profile-fold">
+              <summary>高级：预先配置游戏 Agent 模型（可选）</summary>
+              <div class="profile-fold-body">
+                <AgentProfiles :launcher="profileRequest" :disabled="busy" @saving="savingModel = $event"/>
+              </div>
+            </details>
           </template>
         </div>
         <aside aria-label="会话说明">
@@ -258,11 +260,20 @@ section {
 }
 .settings { padding: clamp(26px, 3.6vw, 44px); min-width: 0 }
 .profile-setup {
-  margin-top: 24px; --panel: var(--surface); --ink: var(--text); --edge: var(--border);
+  margin-top: 20px; --panel: var(--surface); --ink: var(--text); --edge: var(--border);
   --raised: var(--surface); --line: var(--border-strong); --hover: var(--surface-hover);
   --warn: var(--warning-text); --danger: light-dark(#b32624, #ffabab);
 }
-.profile-setup + form { margin-top: 20px }
+.profile-fold {
+  border: 1px solid var(--border); border-radius: 10px; background: var(--surface-muted);
+  overflow: hidden;
+}
+.profile-fold > summary {
+  cursor: pointer; padding: 11px 14px; font-size: 13px; font-weight: 550; color: var(--muted);
+  list-style-position: inside;
+}
+.profile-fold > summary:hover { color: var(--text) }
+.profile-fold-body { padding: 4px 14px 14px }
 .profile-setup :deep(.row), .profile-setup :deep(button) { display: flex; gap: 8px; align-items: center }
 .profile-setup :deep(.flex), .profile-setup :deep(.spacer) { flex: 1; min-width: 0 }
 .profile-setup :deep(button), .profile-setup :deep(input), .profile-setup :deep(select) {

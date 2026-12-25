@@ -2,7 +2,7 @@ import { computed, reactive } from 'vue'
 
 export type Region = [number, number, number, number]
 export type Shape = { box: Region; label?: string; score?: number; text?: string; code?: string; crosshair?: boolean }
-export const modes = { suggest: '建议', step: '单步', copilot: '协作', auto_play: 'YOLO' }
+export const modes = { suggest: '建议', step: '单步', copilot: '协作', auto_play: '自动托管' }
 export type ToolMode = 'concise' | 'classic'
 export type VisualSettings = { tool_mode: ToolMode; visual_window: number; allow_combat: boolean }
 export type Mode = keyof typeof modes
@@ -61,10 +61,11 @@ export type Entry = { id: number; time: string; message: string; level: 'info'|'
 export type Step = { type?: string; name?: string; breakpoint?: boolean; [key: string]: unknown }
 export type Presets = Record<string, Record<string, Step[]>>
 export type Source = { ok: boolean; source_revision?: string; file?: string; line?: number; scope?: string; error?: string }
+export type DemoResult = { sequence: Step; python: string; macro: string; bundle?: DemoInfo }
 export type DemoInfo = {
   name: string; status: 'recording'|'saved'|'draft'; capture_frames: boolean; sanitize: boolean
   after_delay_ms: number; event_count: number; trace_count: number; frames_saved: number
-  dropped_frames: number; bytes_saved: number; limit_reached: boolean
+  dropped_frames: number; bytes_saved: number; limit_reached: boolean; elapsed_ms?: number
   video_size?: { width: number; height: number } | null
   bundle_dir?: string | null; manifest?: string | null; events_file?: string | null; macro_file?: string | null
 }
@@ -74,7 +75,7 @@ interface Status {
   storage?: { root_bytes: number; tracked_bytes: number; days: number; limit_bytes: number } | null
   state: string; ready?: boolean; running?: boolean; checking_idle?: boolean; active?: boolean; owner?: string; take_request?: string
   label?: string; message?: string; step?: number; paused_step?: number; recording?: boolean; demo?: boolean
-  demo_info?: DemoInfo; last_demo?: DemoInfo
+  demo_info?: DemoInfo; last_demo?: DemoInfo; demo_error?: string
   agent?: { id?: string; host: string; model: string; effort?: Effort; running: boolean; progress?: AgentProgress | null }
   planner?: { id: string; model: string; effort: Effort; busy: boolean; reason: string; failed: boolean }
   agent_paused?: boolean; source?: Source; parked_in_menu?: boolean
@@ -88,10 +89,17 @@ export const session = reactive({
   connected: false, hosted: false, client: '', share: '', status: {} as Status, lease: null as number|null,
   messages: [] as AgentMessage[], goal: '', logs: [] as Entry[], shapes: [] as Shape[], hits: [] as Shape[], roi: null as Region|null,
   offer: null as { x: number; y: number; label: string; cost: number }|null,
-  fps: 0, live: false, feedback: '', error: false, acquiring: false, picking: false, recordingBusy: false,
+  fps: 0, live: false, staticFrame: false, feedback: '', error: false, acquiring: false, picking: false, recordingBusy: false,
+  demoName: 'demo', demoCaptureFrames: true, demoSanitize: true,
+  lastDemoResult: null as DemoResult | null,
 })
 export const mine = computed(() => !readonly && session.connected && session.lease !== null)
-export const idle = computed(() => session.connected && session.status.ready && !session.status.running && !session.status.active)
+export const idle = computed(() => session.connected && session.status.ready && !session.status.running &&
+  !session.status.active && !mine.value && !session.acquiring && !session.recordingBusy)
+export const canStartDemo = computed(() => !readonly && session.connected && session.live &&
+  session.status.ready && !session.acquiring && !session.recordingBusy && !session.status.recording &&
+  !session.status.cloud_editor && (!session.status.active || mine.value))
+export const myDemo = computed(() => Boolean(mine.value && session.status.recording && session.status.demo))
 export function notice(value: unknown, error = false) {
   session.feedback = value instanceof Error ? value.message : String(value)
   session.error = error || value instanceof Error
@@ -108,14 +116,24 @@ export function endpoint(path: string) {
 
 let socket: WebSocket | undefined
 let serial = 0
+let leaseEpoch = 0
+let autoDemoLease: number | null = null
 const pending = new Map<number, { resolve: (value: any) => void; reject: (e: Error) => void }>()
-export function request<T = boolean>(type: string, fields: Record<string, unknown> = {}): Promise<T> {
+export function request<T = boolean>(type: string, fields: Record<string, unknown> = {}, timeoutMs = 0): Promise<T> {
   const ws = socket
   if (readonly || !ws || ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error('无操控连接'))
   const rid = ++serial
   return new Promise((resolve, reject) => {
     ws.send(JSON.stringify({ ...fields, type, rid }))
-    pending.set(rid, { resolve, reject })
+    const timeout = timeoutMs ? window.setTimeout(() => {
+      pending.delete(rid)
+      reject(new Error('操控请求超时，已断开连接，不会自动重发'))
+      ws.close()
+    }, timeoutMs) : undefined
+    pending.set(rid, {
+      resolve(value) { clearTimeout(timeout); resolve(value) },
+      reject(error) { clearTimeout(timeout); reject(error) },
+    })
   })
 }
 
@@ -158,7 +176,13 @@ export function connect() {
           break
         case 'state':
           session.status = msg.state
-          if (msg.state.owner !== session.client || !msg.state.active) session.lease = null
+          if (msg.state.demo || (msg.state.last_demo &&
+              msg.state.last_demo.bundle_dir !== session.lastDemoResult?.bundle?.bundle_dir)) {
+            session.lastDemoResult = null
+          }
+          if (msg.state.owner !== session.client || !msg.state.active) {
+            session.lease = autoDemoLease = null
+          }
           break
         case 'agent_messages': {
           if (readonly) break
@@ -187,7 +211,9 @@ export function connect() {
       }
     }
     ws.onclose = () => {
-      session.lease = null
+      leaseEpoch++
+      session.lease = autoDemoLease = null
+      session.status = { state: 'DISCONNECTED' }
       session.connected = false
       for (const p of pending.values()) p.reject(new Error('连接中断，不会自动重发'))
       pending.clear()
@@ -195,35 +221,157 @@ export function connect() {
     }
   }
   open()
+  let beating = false
   const beat = window.setInterval(() => {
-    if (mine.value) request<Status>('status', { id: session.lease }).then(s => {
-      if (!s.active || s.owner !== session.client) session.lease = null
-    }).catch(() => socket?.close())
+    if (!mine.value || beating) return
+    const id = session.lease
+    beating = true
+    request<Status>('status', { id }, session.recordingBusy ? 30000 : 5000).then(s => {
+      if (session.lease === id && (!s.active || s.owner !== session.client)) session.lease = null
+    }).catch(() => { if (session.lease === id) socket?.close() })
+      .finally(() => { beating = false })
   }, 800)
-  return () => { closed = true; clearTimeout(retry); clearInterval(beat); socket?.close() }
+  return () => {
+    closed = true
+    clearTimeout(retry)
+    clearInterval(beat)
+    socket?.close()
+  }
 }
 
-export async function take() {
-  if (mine.value) return release()
-  if (session.status.active) {
-    await request('request_take').then(() => notice('已通知操作者，待其交还后再接管')).catch(notice)
-    return
-  }
+async function acquire() {
+  const epoch = leaseEpoch
   session.acquiring = true
   session.picking = false
   try {
-    const id = await request<number|null>('take')
-    if (!id) return notice('当前未能接管，请核对控制权状态', true)
+    const id = await request<number|null>('take', {}, 5000)
+    if (!id) throw new Error('当前未能接管，请核对控制权状态')
+    if (epoch !== leaseEpoch || !session.live || !document.hasFocus()) {
+      // A blur, stream failure or emergency may precede the take reply.
+      // Return only this lease, never a subsequently acquired one.
+      if (session.connected) void request('return', { id }).catch(notice)
+      return null
+    }
     session.lease = id
-    if (!document.hasFocus()) release()
-    else (document.activeElement as HTMLElement)?.blur()
-  } catch (error) { notice(error) }
+    blurButton()
+    return id
+  } catch (error) { notice(error); return null }
   finally { session.acquiring = false }
+}
+
+function blurButton() {
+  const el = document.activeElement
+  if (el && el instanceof HTMLButtonElement) el.blur()
+}
+
+export async function take() {
+  if (readonly || !session.connected || session.acquiring) return
+  if (mine.value) return release()
+  if (!session.status.ready || !session.live || session.recordingBusy) return
+  if (session.status.active) {
+    await request('request_take').then(ok => {
+      if (ok) notice('已通知操作者，待其交还后再接管')
+      else notice('接管请求未送达，请核对控制权状态', true)
+    }).catch(notice)
+    return
+  }
+  await acquire()
 }
 
 export function release(emergency = false) {
   const id = session.lease
-  session.lease = null
+  leaseEpoch++
+  session.lease = autoDemoLease = null
   if (document.pointerLockElement) document.exitPointerLock()
   if ((id || emergency) && !readonly) request(emergency ? 'emergency' : 'return', { id }).catch(notice)
+}
+
+export async function startDemoQuick(options?: { name?: string; captureFrames?: boolean; sanitize?: boolean }) {
+  if (!canStartDemo.value) return false
+  const name = (options?.name ?? session.demoName).trim() || 'demo'
+  if (!/^[\p{L}\p{N}_-]{1,64}$/u.test(name)) {
+    notice('名称仅支持 1–64 个汉字、字母、数字、下划线或短横线', true)
+    return false
+  }
+  const captureFrames = options?.captureFrames ?? session.demoCaptureFrames
+  const sanitize = options?.sanitize ?? session.demoSanitize
+  const auto = !mine.value
+  let id = session.lease
+  session.recordingBusy = true
+  try {
+    if (auto) id = await acquire()
+    if (!id || id !== session.lease) return false
+    if (session.status.cloud_editor) throw new Error('请先关闭云端输入框')
+    const result = await request<DemoInfo | boolean>('demo_begin', {
+      id, name, capture_frames: captureFrames, sanitize,
+    }, 8000)
+    if (id !== session.lease) return false
+    if (!result) throw new Error('示范录制未启动，请核对控制权状态')
+    autoDemoLease = auto ? id : null
+    session.demoName = name
+    session.lastDemoResult = null
+    // The reply can arrive before the coalesced state broadcast.
+    if (!session.status.demo) {
+      Object.assign(session.status, {
+        demo: true, recording: true, last_demo: undefined,
+        demo_info: typeof result === 'object' ? result : undefined,
+      })
+    }
+    notice(!captureFrames ? '已开始示范录制，仅记录操作' :
+      sanitize ? '已开始示范录制，同步保存脱敏原帧' : '已开始示范录制，原帧未脱敏')
+    return true
+  } catch (error) {
+    if (auto && id && id === session.lease) release()
+    notice(error)
+    return false
+  } finally {
+    session.recordingBusy = false
+    blurButton()
+  }
+}
+
+export async function saveDemoQuick(name?: string) {
+  if (session.recordingBusy || !myDemo.value) return null
+  const id = session.lease
+  session.recordingBusy = true
+  try {
+    const result = await request<DemoResult>('demo_save', {
+      id,
+      name: (name ?? session.demoName).trim() || 'demo',
+    }, 30000)
+    if (result && typeof result === 'object' && 'sequence' in result) {
+      Object.assign(session.status, { recording: false, demo: false, demo_info: undefined, last_demo: result.bundle })
+      session.lastDemoResult = result
+      if (id && autoDemoLease === id && session.lease === id) release()
+      const frames = result.bundle?.frames_saved
+      notice(frames != null ? `示范已保存 · ${frames} 帧原图` : '示范已保存')
+      return result
+    }
+    throw new Error('未收到示范保存结果，请核对录制状态')
+  } catch (error) {
+    notice(error)
+    return null
+  } finally {
+    session.recordingBusy = false
+    blurButton()
+  }
+}
+
+export async function markDemoCheckpoint(label = '') {
+  if (session.recordingBusy || !myDemo.value) return null
+  const id = session.lease
+  session.recordingBusy = true
+  try {
+    const result = await request<{ frame?: string } | number>('checkpoint', { id, label: label.trim() }, 10000)
+    if (id !== session.lease) return null
+    if (!result) throw new Error('未能标记检查点，请核对录制状态')
+    notice(result && typeof result === 'object' && result.frame ? '已标记检查点并保存原帧' : '已标记检查点')
+    return result
+  } catch (error) {
+    notice(error)
+    return null
+  } finally {
+    session.recordingBusy = false
+    blurButton()
+  }
 }
