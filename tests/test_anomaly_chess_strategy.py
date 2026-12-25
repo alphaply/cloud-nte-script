@@ -42,40 +42,40 @@ def _slot(
 
 
 def test_shadow_board_rotation_and_collision_detection():
-    # Only a 1-col x 2-row vertical slit is unlocked at col=3, rows 1..2.
+    # Only a 1-col x 2-row vertical slit is unlocked at col=0, rows 1..2.
     mask = [[False] * 7 for _ in range(5)]
-    mask[1][3] = True
-    mask[2][3] = True
+    mask[1][0] = True
+    mask[2][0] = True
     board = ShadowBoard(backpack_unlocked=mask)
     bp = get_blueprint("decomposer")
 
     # 腐蚀斩击 is 2x1 horizontally; unrotated cannot fit, rotated (1x2) CAN fit!
-    assert board.can_place("backpack", "腐蚀斩击", 1, 3, rotation=0) is False
-    assert board.can_place("backpack", "腐蚀斩击", 1, 3, rotation=1) is True
+    assert board.can_place("backpack", "腐蚀斩击", 1, 0, rotation=0) is False
+    assert board.can_place("backpack", "腐蚀斩击", 1, 0, rotation=1) is True
 
     cand = board.find_best_placement("腐蚀斩击", bp, "early_1_4", zone="backpack")
     assert cand is not None
-    assert (cand.row, cand.col, cand.rotation) == (1, 3, 1)
+    assert (cand.row, cand.col, cand.rotation) == (1, 0, 1)
 
     placed = board.place("backpack", "腐蚀斩击", cand.row, cand.col, cand.rotation)
-    assert placed.cells() == [(1, 3), (2, 3)]
+    assert placed.cells() == [(1, 0), (2, 0)]
     # Collision check prevents placing another item on occupied cells.
-    assert board.can_place("backpack", "怀表", 1, 3, rotation=0) is False
+    assert board.can_place("backpack", "怀表", 1, 0, rotation=0) is False
     with pytest.raises(ValueError):
-        board.place("backpack", "怀表", 1, 3, rotation=0)
+        board.place("backpack", "怀表", 1, 0, rotation=0)
 
 
 def test_anchor_preference_and_link_weighted_selection():
     bp = get_blueprint("decomposer")
     full_board = ShadowBoard.full_unlocked()
 
-    # When anchor cells are free, 腐蚀斩击 picks its blueprint anchor (row=1, col=1, rot=0).
+    # Orientation matters: the stars surround the blade's tip.
     cand = full_board.find_best_placement("腐蚀斩击", bp, "early_1_4")
     assert cand is not None
     assert cand.anchor_matched is True
-    assert (cand.row, cand.col) == (1, 1)
+    assert (cand.row, cand.col, cand.rotation) == (0, 3, 1)
 
-    # Now lock 怀表's anchor (2,2) and test pure link-synergy placement:
+    # Now lock 怀表's anchor (0,2) and test pure link-synergy placement:
     # Place 腐蚀斩击 at (1, 4) on a sparse board with (1, 6) and (4, 6) free.
     mask = [[False] * 7 for _ in range(5)]
     mask[1][4] = True
@@ -95,8 +95,8 @@ def test_upgrade_merge_and_keep_base_only_filtering():
     engine = PrepDecisionEngine()
     cfg = AnomalyChessConfig(archetype="decomposer", mode="challenge")
     board = ShadowBoard.full_unlocked()
-    slash = board.place("backpack", "腐蚀斩击", 1, 1, rotation=0, level=1)
-    board.place("backpack", "托盘", 4, 3, rotation=0, level=1)
+    slash = board.place("backpack", "腐蚀斩击", 0, 3, rotation=1, level=1)
+    board.place("backpack", "托盘", 2, 5, rotation=0, level=1)
 
     obs = BoardObservation(
         state=GameState.PREP_SHOP,
@@ -104,9 +104,9 @@ def test_upgrade_merge_and_keep_base_only_filtering():
         round_no=10,
         refresh_cost=2,
         shop_slots=[
-            _slot(0, "托盘", price=3, has_up=True),       # keep_base_only & owned -> MUST SKIP!
-            _slot(1, "腐蚀斩击", price=4, has_up=True),   # max_out & owned -> MUST MERGE!
-            _slot(2, "柠檬水", price=2, has_up=False),    # keep_base_only & NOT owned -> buy once!
+            _slot(0, "托盘", price=3, has_up=True),  # keep_base_only & owned -> MUST SKIP!
+            _slot(1, "腐蚀斩击", price=4, has_up=True),  # max_out & owned -> MUST MERGE!
+            _slot(2, "柠檬水", price=2, has_up=False),  # keep_base_only & NOT owned -> buy once!
             _slot(3, None, sold_out=True),
         ],
     )
@@ -148,8 +148,8 @@ def test_warehouse_staging_and_promotion_after_expansion():
     engine.apply_action(board, action)
     assert len(board.items_in("warehouse")) == 1
 
-    # Now expand backpack at (2, 2): next action should promote 怀表 from warehouse -> backpack!
-    board.unlock_cell(2, 2)
+    # Now expand backpack at (0, 2): next action should promote 怀表 from warehouse -> backpack!
+    board.unlock_cell(0, 2)
     empty_shop = BoardObservation(
         state=GameState.PREP_SHOP,
         gold=1,
@@ -161,7 +161,7 @@ def test_warehouse_staging_and_promotion_after_expansion():
     assert isinstance(promote, MoveItemAction)
     assert promote.from_zone == "warehouse"
     assert promote.to_zone == "backpack"
-    assert (promote.to_row, promote.to_col) == (2, 2)
+    assert (promote.to_row, promote.to_col) == (0, 2)
 
 
 def test_sell_transitional_item_for_high_priority_core():
@@ -170,11 +170,11 @@ def test_sell_transitional_item_for_high_priority_core():
 
     # Backpack has only 2 cells unlocked, filled with two secondary transitional items.
     mask = [[False] * 7 for _ in range(5)]
-    mask[1][1] = True
-    mask[1][2] = True
+    mask[1][0] = True
+    mask[2][0] = True
     board = ShadowBoard(backpack_unlocked=mask)
-    board.place("backpack", "大肉包", 1, 1)
-    board.place("backpack", "冰点冷萃", 1, 2)
+    board.place("backpack", "大肉包", 1, 0)
+    board.place("backpack", "冰点冷萃", 2, 0)
 
     obs = BoardObservation(
         state=GameState.PREP_SHOP,
@@ -261,3 +261,93 @@ def test_solver_runs_within_millisecond_budget():
     elapsed_ms = (time.perf_counter() - started) * 1000
     assert len(actions) >= 4
     assert elapsed_ms < 100.0
+
+
+def test_real_stars_and_graduation_layout_stay_connected_through_expansion():
+    board = ShadowBoard()
+    bp = get_blueprint("decomposer")
+    engine = PrepDecisionEngine()
+    cfg = AnomalyChessConfig()
+    board.place("backpack", "腐蚀斩击", 0, 1)
+    first = BoardObservation(state=GameState.PREP_SHOP, round_no=1, gold=15)
+    move = engine.next_action(first, board, cfg)
+    assert isinstance(move, MoveItemAction)
+    assert (move.to_row, move.to_col, move.rotation) == (0, 3, 1)
+    engine.apply_action(board, move)
+    for spec in bp.anchors[1:]:
+        if spec.item_name == "原木书桌":
+            board.sync_unlocked_mask(
+                "backpack", [[r < 4 and c < 6 for c in range(7)] for r in range(5)]
+            )
+        if spec.item_name == "托盘":
+            board.sync_unlocked_mask("backpack", [[True] * 7 for _ in range(5)])
+        pos = board.find_best_placement(spec.item_name, bp, "early_1_4")
+        assert pos is not None and pos.anchor_matched
+        board.place("backpack", spec.item_name, pos.row, pos.col, pos.rotation)
+    pieces = {it.item_name: it for it in board.items.values()}
+    for name, dest in (
+        ("腐蚀斩击", "火腿"),
+        ("腐蚀斩击", "冰点冷萃"),
+        ("垃圾袋", "火腿"),
+        ("怀表", "垃圾袋"),
+        ("怀表", "腐蚀斩击"),
+        ("腐朽护符", "腐蚀斩击"),
+        ("原木书桌", "火腿"),
+        ("原木书桌", "冰点冷萃"),
+    ):
+        assert pieces[name].links_to(pieces[dest])
+    assert not pieces["怀表"].links_to(pieces["火腿"])
+    pieces["腐朽护符"].rotation = 0
+    assert not pieces["腐朽护符"].links_to(pieces["腐蚀斩击"])
+    bun = board.place("backpack", "大肉包", 1, 5)
+    assert pieces["托盘"].links_to(bun)
+    assert not pieces["托盘"].links_to(pieces["冰点冷萃"])
+    assert len(pieces["原木书桌"].cells()) == 6
+    assert board.can_place("backpack", "双效针", 3, 2)
+
+
+def test_filler_cap_and_upgrade_budget_survive_up_badges_and_resume():
+    board = ShadowBoard.full_unlocked()
+    engine = PrepDecisionEngine()
+    bp = get_blueprint("decomposer")
+    offers = BoardObservation(
+        state=GameState.PREP_SHOP,
+        round_no=4,
+        gold=40,
+        shop_slots=[
+            _slot(0, "坂井蜜瓜包", 2),
+            _slot(1, "坂井蜜瓜包", 2),
+            _slot(2, "火腿", 6),
+            _slot(3, "坂井蜜瓜包", 2),
+        ],
+    )
+    actions = engine.plan_shop_view(offers, board, AnomalyChessConfig())
+    purchases = [
+        a.item_name for a in actions if isinstance(a, (BuyAndPlaceAction, BuyAndMergeAction))
+    ]
+    assert purchases == ["火腿", "坂井蜜瓜包"]
+    assert (
+        engine.score_shop_slot(_slot(0, "大肉包", 2, has_up=True), board, bp, "mid_4_8", 20) is None
+    )
+    assert engine.score_shop_slot(_slot(0, "大肉包", 2), board, bp, "early_1_4", 6) is None
+    board.place("backpack", "坂井蜜瓜包", 0, 0)
+    board.place("backpack", "噗卡好梦棉花糖", 1, 0)
+    for stage in ("early_1_4", "mid_4_8", "challenge"):
+        assert engine.score_shop_slot(_slot(0, "大肉包"), board, bp, stage, 50) is None
+        assert engine.score_shop_slot(_slot(0, "冰点冷萃"), board, bp, stage, 50) is not None
+
+
+def test_blocked_core_moves_filler_to_warehouse_before_buying():
+    engine = PrepDecisionEngine()
+    board = ShadowBoard.full_unlocked()
+    blocker = board.place("backpack", "大肉包", 1, 1)
+    obs = BoardObservation(
+        state=GameState.PREP_SHOP, round_no=5, gold=10, shop_slots=[_slot(0, "火腿")]
+    )
+    action = engine.next_action(obs, board, AnomalyChessConfig())
+    assert isinstance(action, MoveItemAction) and action.to_zone == "warehouse"
+    assert action.instance_id == blocker.instance_id
+    engine.apply_action(board, action)
+    actions = engine.plan_shop_view(obs, board, AnomalyChessConfig())
+    purchase = next(a for a in actions if isinstance(a, BuyAndPlaceAction))
+    assert (purchase.zone, purchase.row, purchase.col) == ("backpack", 1, 1)

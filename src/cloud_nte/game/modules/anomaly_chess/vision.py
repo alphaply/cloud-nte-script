@@ -345,10 +345,11 @@ def classify_screen(
         return GameState.MATCH_END
     if _contains_any(_hits_in(valid, cal.match_end_region), kw["match_end"]):
         return GameState.MATCH_END
-    if _contains_any(_hits_in(valid, cal.round_result_region), kw["round_result"]) or (
-        _contains_any(valid, ("胜利场数", "重来机会"))
-        and _contains_any(valid, ("下一回合", "继续挑战", "结算"))
-    ):
+    # During the last round's animation 结算奖励 appears before 离开.
+    # Neither that caption nor the outcome alone identifies a next round.
+    if _contains_any(
+        _hits_in(valid, cal.round_result_continue_region), ("下一回合", "点击继续", "继续")
+    ) and _contains_any(valid, (*kw["round_result"], "胜利场数", "重来机会")):
         return GameState.ROUND_RESULT
     if _contains_any(_hits_in(valid, cal.expand_grid_title_region), kw["expand_grid"]):
         return GameState.EXPAND_GRID

@@ -46,6 +46,16 @@ class PlacedItem:
     def meta(self) -> ItemMeta:
         return ITEMS[self.item_name]
 
+    def links_to(self, other: PlacedItem) -> bool:
+        if self.meta.link_tags and not set(self.meta.link_tags).intersection(other.meta.tags):
+            return False
+        target = set(other.cells())
+        for star in self.meta.stars:
+            dr, dc = self.meta.rotated(star, self.rotation)
+            if (self.row + dr, self.col + dc) in target:
+                return True
+        return False
+
     @property
     def width(self) -> int:
         return self.meta.effective_size(self.rotation)[0]
@@ -55,8 +65,7 @@ class PlacedItem:
         return self.meta.effective_size(self.rotation)[1]
 
     def cells(self) -> list[tuple[int, int]]:
-        w, h = self.width, self.height
-        return [(self.row + dr, self.col + dc) for dr in range(h) for dc in range(w)]
+        return [(self.row + dr, self.col + dc) for dr, dc in self.meta.offsets(self.rotation)]
 
 
 @dataclass(frozen=True)
@@ -233,11 +242,10 @@ class ShadowBoard:
             return False
         mask = self._mask(zone)
         occupied = self.occupancy_map(zone, ignore_id=ignore_id)
-        for dr in range(h):
-            for dc in range(w):
-                r, c = row + dr, col + dc
-                if not mask[r][c] or (r, c) in occupied:
-                    return False
+        for dr, dc in meta.offsets(turns):
+            r, c = row + dr, col + dc
+            if not mask[r][c] or (r, c) in occupied:
+                return False
         return True
 
     def place(
@@ -369,7 +377,7 @@ class ShadowBoard:
     ) -> PlacementCandidate:
         meta = ITEMS[item_name]
         w, h = meta.effective_size(rotation)
-        cells = [(row + dr, col + dc) for dr in range(h) for dc in range(w)]
+        cells = [(row + dr, col + dc) for dr, dc in meta.offsets(rotation)]
 
         anchor_matched = False
         score = 0.0
@@ -379,13 +387,25 @@ class ShadowBoard:
                 anchor is not None
                 and anchor.row == row
                 and anchor.col == col
-                and (not meta.rotatable or (rotation % 2) == (anchor.rotation % 2))
+                and rotation == anchor.rotation
             ):
                 anchor_matched = True
-                score += 60.0 + anchor.priority * 1.5
+                score += 1000.0 + anchor.priority * 1.5
 
-        neighbors = self.adjacent_items(zone, cells, ignore_id=ignore_id)
-        link_score = sum(self._pair_synergy(meta, nb.meta) for nb in neighbors)
+        if blueprint.id == "decomposer" and zone == "backpack":
+            # Supplementary food beside the bag or the tray, never on top of
+            # a future anchor. This leaves the center intact from round one.
+            if "food" in meta.tags and not anchor and (row, col) in ((0, 0), (1, 5)):
+                score += 45
+            candidate = PlacedItem("", item_name, zone, row, col, rotation)
+            link_score = sum(
+                8.0 * (candidate.links_to(it) + it.links_to(candidate))
+                for it in self.items_in(zone)
+                if it.instance_id != ignore_id
+            )
+        else:
+            neighbors = self.adjacent_items(zone, cells, ignore_id=ignore_id)
+            link_score = sum(self._pair_synergy(meta, nb.meta) for nb in neighbors)
         score += link_score * 3.0
 
         # Compactness: reward touching existing items or unlocked-region borders,
@@ -445,13 +465,28 @@ class ShadowBoard:
         meta = ITEMS[item_name]
         rows, cols = self._dims(zone)
         rotations = meta.allowed_rotations()
+        anchor = blueprint.anchor_for(item_name)
+        if anchor and anchor.rotation not in rotations:
+            rotations = (*rotations, anchor.rotation)
 
+        reserved = set()
+        if zone == "backpack" and blueprint.id == "decomposer":
+            for spec in blueprint.anchors:
+                if spec.item_name != item_name:
+                    reserved.update(
+                        (spec.row + dr, spec.col + dc)
+                        for dr, dc in ITEMS[spec.item_name].offsets(spec.rotation)
+                    )
         best: PlacementCandidate | None = None
         for rot in rotations:
             w, h = meta.effective_size(rot)
             for r in range(rows - h + 1):
                 for c in range(cols - w + 1):
                     if not self.can_place(zone, item_name, r, c, rot, ignore_id=ignore_id):
+                        continue
+                    if reserved and any(
+                        (r + dr, c + dc) in reserved for dr, dc in meta.offsets(rot)
+                    ):
                         continue
                     cand = self.placement_score(
                         item_name,
@@ -479,11 +514,9 @@ class ShadowBoard:
             meta = ITEMS.get(spec.item_name)
             if meta is None:
                 continue
-            w, h = meta.effective_size(spec.rotation)
-            for dr in range(h):
-                for dc in range(w):
-                    cell = (spec.row + dr, spec.col + dc)
-                    anchor_weights[cell] = max(anchor_weights.get(cell, 0.0), float(spec.priority))
+            for dr, dc in meta.offsets(spec.rotation):
+                cell = (spec.row + dr, spec.col + dc)
+                anchor_weights[cell] = max(anchor_weights.get(cell, 0.0), float(spec.priority))
 
         def cell_score(cell: tuple[int, int]) -> tuple[float, float, float]:
             r, c = cell
@@ -566,6 +599,31 @@ class PrepDecisionEngine:
         is_owned = board.count_owned(slot.item_name) > 0
         is_upgrade = bool(slot.has_up_badge or upgrade_target is not None)
 
+        # An UP badge also reveals an existing copy on a resumed board.
+        if is_upgrade and not should_upgrade(blueprint, stage, meta):
+            return None
+        if blueprint.id == "decomposer":
+            core = blueprint.stage_rule("challenge").max_out_items
+            if meta.name not in core:
+                # Two different fillers suffice for the three-food passive with ham.
+                # Keep money available for the next refresh and a core purchase.
+                if "food" in meta.tags:
+                    fillers = {
+                        name
+                        for name in board.owned_names()
+                        if name not in core and "food" in ITEMS[name].tags
+                    }
+                    if is_upgrade or len(fillers) >= 2 or (stage != "challenge" and price > 4):
+                        return None
+                if stage != "challenge" and gold - price < 5:
+                    return None
+                if (
+                    stage == "challenge"
+                    and gold - price < 15
+                    and meta.name not in blueprint.stage_rule(stage).keep_base_only_items
+                ):
+                    return None
+
         # If owned and already maxed out, skip buying extra copies for keep_base_only or maxed core.
         if is_owned and (upgrade_target is None or not should_upgrade(blueprint, stage, meta)):
             return None
@@ -580,6 +638,11 @@ class PrepDecisionEngine:
         if score is None:
             return None
 
+        if (
+            blueprint.id == "decomposer"
+            and meta.name in blueprint.stage_rule("challenge").max_out_items
+        ):
+            score += 90
         # Slight preference for cheaper cost per score when gold is tight.
         score -= price * 0.3
         return round(score, 4)
@@ -647,6 +710,73 @@ class PrepDecisionEngine:
             return True
         return False
 
+    def align_core(
+        self,
+        board: ShadowBoard,
+        blueprint: ArchetypeBlueprint,
+        stage: StageKind,
+        *,
+        incoming: str | None = None,
+    ) -> MoveItemAction | None:
+        """Move only identified pieces. Unknown occupied cells stay masked on resume."""
+        if blueprint.id != "decomposer":
+            return None
+        occupied = board.occupancy_map("backpack")
+        by_name = {it.item_name: it for it in board.items.values()}
+        for anchor in blueprint.anchors:
+            name = anchor.item_name
+            if incoming and name != incoming:
+                continue
+            source = by_name.get(name)
+            if source is None and name != incoming:
+                continue
+            target = PlacedItem("", name, "backpack", anchor.row, anchor.col, anchor.rotation)
+            if (
+                source
+                and source.zone == "backpack"
+                and source.cells() == target.cells()
+                and source.rotation == anchor.rotation
+            ):
+                continue
+            if not all(board.backpack_unlocked[r][c] for r, c in target.cells()):
+                continue
+            for cell in target.cells():
+                blocker = board.items.get(occupied.get(cell, ""))
+                if blocker is None or blocker is source:
+                    continue
+                if blueprint.anchor_for(blocker.item_name):
+                    break
+                dest = board.find_best_placement(
+                    blocker.item_name, blueprint, stage, zone="warehouse"
+                )
+                if dest:
+                    return MoveItemAction(
+                        blocker.instance_id,
+                        blocker.item_name,
+                        "backpack",
+                        blocker.row,
+                        blocker.col,
+                        "warehouse",
+                        dest.row,
+                        dest.col,
+                        dest.rotation,
+                    )
+                break
+            else:
+                if source:
+                    return MoveItemAction(
+                        source.instance_id,
+                        name,
+                        source.zone,
+                        source.row,
+                        source.col,
+                        "backpack",
+                        anchor.row,
+                        anchor.col,
+                        anchor.rotation,
+                    )
+        return None
+
     def _try_promote_warehouse_item(
         self,
         board: ShadowBoard,
@@ -692,7 +822,15 @@ class PrepDecisionEngine:
         """Choose the single highest-priority next action for the current prep screen."""
         blueprint = get_blueprint(config.archetype)
         stage = stage_for_round(obs.round_no, config.mode)
+        if "常规赛" in obs.raw_texts and (obs.round_no or 0) > 8:
+            stage = "mid_4_8"
         gold = obs.gold if obs.gold is not None else 0
+
+        # Expansion needs no clicks. Re-align only the pieces whose target opens up.
+        if obs.round_no == 1 or (obs.round_no or 0) >= 5:
+            align = self.align_core(board, blueprint, stage)
+            if align is not None:
+                return align
 
         # 1. Promote any staged warehouse item if backpack now has room.
         promote = self._try_promote_warehouse_item(board, blueprint, stage)
@@ -725,6 +863,10 @@ class PrepDecisionEngine:
                     target_col=target.col,
                     price=price,
                 )
+
+            clear = self.align_core(board, blueprint, stage, incoming=slot.item_name)
+            if clear is not None:
+                return clear
 
             # 2b. Place directly in the 7x5 backpack.
             bp_place = board.find_best_placement(slot.item_name, blueprint, stage, zone="backpack")
@@ -759,7 +901,9 @@ class PrepDecisionEngine:
                         )
 
             # 2d. Backpack full: hoard core/keep-base pieces in the 7x3 warehouse.
-            if role in ("max_out", "priority", "keep_base_only"):
+            if role in ("max_out", "priority", "keep_base_only") or (
+                blueprint.id == "decomposer" and slot.item_name == "原木书桌"
+            ):
                 wh_place = board.find_best_placement(
                     slot.item_name, blueprint, stage, zone="warehouse"
                 )

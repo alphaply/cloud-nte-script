@@ -26,8 +26,8 @@ def normalize_item_key(raw: str) -> str:
 class ItemMeta:
     """Standard metadata for an 「异象竞逐」 shop/board item.
 
-    The desk and weapon rack reserve their bounding rectangles to prevent
-    overlaps at the expense of a few unused slots. Prices vary by quality.
+    Shapes and link offsets use the unrotated item's upper-left cell.
+    Prices vary by quality.
     Shop purchases always require a current price read from the live frame.
     """
 
@@ -40,6 +40,25 @@ class ItemMeta:
     tags: tuple[str, ...] = ()
     link_preferences: dict[str, float] = field(default_factory=dict)
     base_cost: int = 3
+
+    holes: tuple[tuple[int, int], ...] = ()
+    stars: tuple[tuple[int, int], ...] = ()
+    link_tags: tuple[str, ...] = ()
+
+    def rotated(self, cell: tuple[int, int], rotation: int) -> tuple[int, int]:
+        r, c = cell
+        w, h = self.width, self.height
+        for _ in range(rotation % 4 if self.rotatable else 0):
+            r, c, w, h = c, h - r - 1, h, w
+        return r, c
+
+    def offsets(self, rotation: int = 0) -> tuple[tuple[int, int], ...]:
+        return tuple(
+            self.rotated((r, c), rotation)
+            for r in range(self.height)
+            for c in range(self.width)
+            if (r, c) not in self.holes
+        )
 
     def effective_size(self, rotation: int = 0) -> tuple[int, int]:
         turns = rotation % 4
@@ -108,6 +127,8 @@ _ITEM_LIST: tuple[ItemMeta, ...] = (
     # --- Decomposer core & shield / sustain items ---
     ItemMeta(
         id="corrosive_slash",
+        stars=((-1, 1), (0, 2), (1, 1)),
+        link_tags=("food",),
         name="腐蚀斩击",
         aliases=("腐蚀斩", "蚀斩击", "腐蚀新击"),
         width=2,
@@ -119,6 +140,7 @@ _ITEM_LIST: tuple[ItemMeta, ...] = (
     ),
     ItemMeta(
         id="pocket_watch",
+        stars=((0, -1), (0, 1)),
         name="怀表",
         aliases=("老旧怀表", "怀表表", "老怀表"),
         width=1,
@@ -130,6 +152,8 @@ _ITEM_LIST: tuple[ItemMeta, ...] = (
     ),
     ItemMeta(
         id="ham",
+        stars=((-1, 0), (-1, 1), (0, -1), (0, 2), (1, 0), (1, 1)),
+        link_tags=("food",),
         name="火腿",
         aliases=("发霉的火腿", "大火腿", "烤火腿"),
         width=2,
@@ -141,6 +165,8 @@ _ITEM_LIST: tuple[ItemMeta, ...] = (
     ),
     ItemMeta(
         id="trash_bag",
+        stars=((-1, 0), (0, -1), (0, 1), (1, 0)),
+        link_tags=("food", "weapon"),
         name="垃圾袋",
         aliases=("黑垃圾袋", "垃圾代"),
         width=1,
@@ -163,6 +189,8 @@ _ITEM_LIST: tuple[ItemMeta, ...] = (
     ),
     ItemMeta(
         id="tray",
+        stars=((-1, 0), (-1, 1)),
+        link_tags=("food",),
         name="托盘",
         aliases=("餐盘", "银托盘"),
         width=2,
@@ -174,17 +202,21 @@ _ITEM_LIST: tuple[ItemMeta, ...] = (
     ),
     ItemMeta(
         id="decay_amulet",
+        stars=((-1, 0), (1, 0)),
+        link_tags=("weapon",),
         name="腐朽护符",
         aliases=("腐朽符", "腐朽护"),
         width=1,
         height=1,
-        rotatable=False,
+        rotatable=True,
         tags=("amulet", "poison", "decomposer_core"),
         link_preferences={"poison": 4.5, "腐蚀斩击": 5.0, "垃圾袋": 4.0},
         base_cost=5,
     ),
     ItemMeta(
         id="meat_bun",
+        stars=((-1, 0), (1, 0), (0, -1), (0, 1)),
+        link_tags=("food",),
         name="大肉包",
         aliases=("肉包", "大肉包儿"),
         width=1,
@@ -200,7 +232,14 @@ _ITEM_LIST: tuple[ItemMeta, ...] = (
         tags=("food",),
         base_cost=2,
     ),
-    ItemMeta(id="candy", name="噗卡好梦棉花糖", tags=("food",), base_cost=2),
+    ItemMeta(
+        id="candy",
+        name="噗卡好梦棉花糖",
+        tags=("food",),
+        base_cost=2,
+        stars=((-1, 0), (1, 0), (0, -1), (0, 1)),
+        link_tags=("food",),
+    ),
     ItemMeta(id="lozenge", name="净化守护含片", tags=("medicine",), base_cost=2),
     ItemMeta(id="stimulant", name="清凉凉提神药", tags=("medicine",), base_cost=2),
     ItemMeta(id="antidote", name="解毒丸", tags=("medicine",), base_cost=2),
@@ -219,11 +258,14 @@ _ITEM_LIST: tuple[ItemMeta, ...] = (
     ),
     ItemMeta(
         id="wooden_desk",
+        stars=((-1, 0), (-1, 1), (-1, 2), (-1, 3)),
+        link_tags=("food",),
         name="原木书桌",
         aliases=("书桌", "原木桌", "原木书"),
         width=4,
         height=2,
         rotatable=False,
+        holes=((1, 1), (1, 2)),
         tags=("furniture", "support", "universal_core"),
         link_preferences={
             "weapon": 3.0,
@@ -504,14 +546,14 @@ DECOMPOSER_BLUEPRINT = ArchetypeBlueprint(
         "early_1_4": StageRule(
             stage="early_1_4",
             priority_items=("腐蚀斩击", "怀表", "火腿", "垃圾袋"),
-            secondary_items=("分解射线", "托盘", "腐朽护符", "大肉包", "冰点冷萃"),
+            secondary_items=("分解射线", "托盘", "腐朽护符", "大肉包", "冰点冷萃", "原木书桌"),
             secondary_tags=("food",),
             max_out_items=("腐蚀斩击", "怀表", "火腿", "垃圾袋"),
         ),
         "mid_4_8": StageRule(
             stage="mid_4_8",
             priority_items=("腐蚀斩击", "怀表", "火腿", "垃圾袋", "腐朽护符", "冰点冷萃"),
-            secondary_items=("原木书桌", "锈迹护腕", "剑士肩甲", "治疗宝石"),
+            secondary_items=("托盘", "原木书桌", "锈迹护腕", "剑士肩甲", "治疗宝石"),
             secondary_tags=("food",),
             max_out_items=("腐蚀斩击", "怀表", "火腿", "垃圾袋", "腐朽护符", "冰点冷萃"),
         ),
@@ -538,22 +580,17 @@ DECOMPOSER_BLUEPRINT = ArchetypeBlueprint(
             ),
         ),
     },
+    # 7×5 board. The top-left 5×3 is open from turn one. Stars are
+    # relative to the item, with clockwise turns from the shop icon.
     anchors=(
-        AnchorSpec("原木书桌", row=3, col=3, rotation=0, priority=20),
-        AnchorSpec("腐蚀斩击", row=1, col=1, rotation=0, priority=22),
-        AnchorSpec("怀表", row=2, col=2, rotation=0, priority=21),
-        AnchorSpec("腐朽护符", row=2, col=1, rotation=0, priority=20),
-        AnchorSpec("垃圾袋", row=3, col=1, rotation=0, priority=19),
-        AnchorSpec("火腿", row=0, col=1, rotation=0, priority=18),
-        AnchorSpec("冰点冷萃", row=1, col=5, rotation=0, priority=18),
-        AnchorSpec("托盘", row=4, col=0, rotation=0, priority=14),
-        AnchorSpec("大肉包", row=3, col=2, rotation=0, priority=12),
-        AnchorSpec("治疗宝石", row=2, col=0, rotation=1, priority=10),
-        AnchorSpec("分解射线", row=0, col=4, rotation=0, priority=11),
-        AnchorSpec("锈迹护腕", row=1, col=3, rotation=0, priority=10),
-        AnchorSpec("剑士肩甲", row=1, col=4, rotation=0, priority=10),
-        AnchorSpec("动感冰川", row=1, col=6, rotation=0, priority=9),
-        AnchorSpec("柠檬水", row=0, col=0, rotation=0, priority=8),
+        AnchorSpec("腐蚀斩击", row=0, col=3, rotation=1, priority=22),
+        AnchorSpec("怀表", row=0, col=2, priority=21),
+        AnchorSpec("火腿", row=1, col=1, priority=20),
+        AnchorSpec("垃圾袋", row=0, col=1, priority=19),
+        AnchorSpec("冰点冷萃", row=1, col=4, priority=18),
+        AnchorSpec("腐朽护符", row=0, col=4, rotation=1, priority=18),
+        AnchorSpec("原木书桌", row=2, col=1, priority=17),
+        AnchorSpec("托盘", row=2, col=5, priority=14),
     ),
 )
 
@@ -667,6 +704,8 @@ def should_upgrade(blueprint: ArchetypeBlueprint, stage: StageKind, item: ItemMe
     if role in ("max_out", "priority"):
         return True
     if role == "secondary":
+        if blueprint.id == "decomposer":
+            return item.name in blueprint.stage_rule("challenge").max_out_items
         # In challenge mode secondary doesn't exist; in early/mid allow upgrading
         # secondary items that are listed in max_out for challenge or current stage.
         rule = blueprint.stage_rule(stage)

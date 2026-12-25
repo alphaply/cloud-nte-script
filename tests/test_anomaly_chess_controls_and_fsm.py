@@ -841,6 +841,9 @@ def test_real_result_labels_do_not_mistake_win_counter_for_victory():
         is False
     )
     hits.pop()
+    # Last life lost: reward caption animates in before the two buttons.
+    hits.append(_hit("结算奖励", cal.match_end_region))
+    assert classify_screen(hits) == GameState.UNKNOWN
     hits.extend([_hit(name, cal.settlement_actions_region) for name in ("挑战赛", "离开")])
     assert classify_screen(hits) == GameState.MATCH_END
 

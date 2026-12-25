@@ -512,8 +512,29 @@ async def run_prep_shop_phase(
         elif isinstance(action, (MoveItemAction, SellItemAction)):
             source = board.items[action.instance_id]
             grid = after.backpack if source.zone == "backpack" else after.warehouse
-            if not grid or not all(grid.cells[r][c] == "empty" for r, c in source.cells()):
+            vacated = set(source.cells())
+            if isinstance(action, MoveItemAction):
+                dest = after.backpack if action.to_zone == "backpack" else after.warehouse
+                target = PlacedItem(
+                    "",
+                    action.item_name,
+                    action.to_zone,
+                    action.to_row,
+                    action.to_col,
+                    action.rotation,
+                )
+                if source.zone == target.zone:
+                    vacated.difference_update(target.cells())
+                if not dest or not all(dest.cells[r][c] == "occupied" for r, c in target.cells()):
+                    raise TaskError("anomaly_chess_move_unverified", "未确认道具进入目标格位")
+            if not grid or not all(grid.cells[r][c] == "empty" for r, c in vacated):
                 raise TaskError("anomaly_chess_move_unverified", "未确认原格位已腾空")
+            if isinstance(action, MoveItemAction):
+                _emit_phase(
+                    game,
+                    "placement",
+                    f"{action.item_name} 已移至{action.to_zone} ({action.to_row}, {action.to_col})，方向 {action.rotation}",
+                )
         engine.apply_action(board, action)
         obs = after
 

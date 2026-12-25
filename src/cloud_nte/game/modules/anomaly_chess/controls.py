@@ -154,7 +154,7 @@ async def drag_with_rotate(
     rotate_mode: RotateMode = "right_click_mid_drag",
     steps: int = 14,
     step_delay: float = 0.025,
-    right_click_hold: float = 0.04,
+    right_click_hold: float = 0.09,
     settle: float = 0.95,
     cal: CalibrationConfig = CALIBRATION,
 ) -> None:
