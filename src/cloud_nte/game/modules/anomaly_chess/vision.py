@@ -74,6 +74,8 @@ class CalibrationConfig:
     battle_hud_region: Region = (0.41, 0.00, 0.18, 0.144)
     round_result_region: Region = (0.28, 0.14, 0.44, 0.20)
     round_result_continue_region: Region = (0.394, 0.773, 0.21, 0.105)
+    leave_prompt_region: Region = (0.27, 0.43, 0.46, 0.09)
+    leave_confirm_region: Region = (0.52, 0.61, 0.17, 0.09)
     settlement_actions_region: Region = (0.295, 0.77, 0.412, 0.112)
     match_end_region: Region = (0.17, 0.08, 0.66, 0.82)
     rewards_panel_region: Region = (0.14, 0.12, 0.72, 0.76)

@@ -630,6 +630,7 @@ async def handle_rewards_panel(
 
 async def handle_match_end(
     game: Any,
+    obs: BoardObservation,
     *,
     cal: CalibrationConfig = CALIBRATION,
 ) -> None:
@@ -638,6 +639,32 @@ async def handle_match_end(
     if not btn:
         raise TaskError("anomaly_chess_no_exit", "整局结算未确认离开按钮")
     await game.tap(btn.x, btn.y, settle=1.4)
+    if "挑战赛" in obs.raw_texts:
+        # Leaving an eight-win regular game forfeits this match's optional
+        # challenge. Never acknowledge unrelated prompts with the same buttons.
+        for _ in range(3):
+            hits = await game.texts(FULL, fresh=True)
+            if any(
+                h.score >= 0.65
+                and "放弃挑战赛资格" in h.text
+                and "是否离开" in h.text
+                and in_region(h, cal.leave_prompt_region)
+                for h in hits
+            ):
+                confirm = next(
+                    (
+                        h
+                        for h in hits
+                        if h.score >= 0.65
+                        and h.text == "确认"
+                        and in_region(h, cal.leave_confirm_region)
+                    ),
+                    None,
+                )
+                if confirm:
+                    await game.tap(confirm.x, confirm.y, settle=1.4)
+                    return
+            await asyncio.sleep(0.4)
 
 
 # ---------------------------------------------------------------------------
@@ -843,7 +870,7 @@ async def anomaly_chess(
                 "match_end",
                 f"完成第 {metrics.matches} 局异象竞逐（胜场：{metrics.wins}，最高回合：{metrics.stage_reached}）",
             )
-            await handle_match_end(game, cal=cal)
+            await handle_match_end(game, obs, cal=cal)
             if ("结算奖励" in obs.raw_texts or "离开" in obs.raw_texts) and hasattr(
                 game, "wait_map"
             ):

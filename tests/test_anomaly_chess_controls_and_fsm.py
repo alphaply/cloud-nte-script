@@ -860,10 +860,20 @@ async def test_eighth_win_leaves_regular_match_without_starting_challenge():
             TextHit("离开", 0.99, 0.604, 0.826, 0.06, 0.04),
         ],
     )
-    game = ScriptedGame([final, ScriptedScene(map_ready=True, hits=[])])
+    confirm = ScriptedScene(
+        map_ready=False,
+        hits=[
+            _hit("选择离开后会放弃挑战赛资格重新开始，是否离开？", cal.leave_prompt_region),
+            TextHit("取消", 0.99, 0.396, 0.659, 0.06, 0.04),
+            TextHit("确认", 0.99, 0.604, 0.659, 0.06, 0.04),
+        ],
+    )
+    game = ScriptedGame([final, confirm, ScriptedScene(map_ready=True, hits=[])])
     result = await anomaly_chess(game, AnomalyChessConfig(run_mode="fixed_runs"))
     assert result.details["wins"] == 1 and result.details["matches"] == 1
-    assert [a for a in game.actions if a[0] == "tap"] == [("tap", 0.604, 0.826)]
+    assert [a for a in game.actions if a[0] == "tap"] == [
+        ("tap", 0.604, 0.826), ("tap", 0.604, 0.659)
+    ]
 
 
 @pytest.mark.asyncio
