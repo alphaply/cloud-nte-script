@@ -1044,18 +1044,22 @@ def test_hud_digits_recover_single_digit_and_reject_incomplete_readings():
 
 
 @pytest.mark.asyncio
-async def test_battle_fade_cannot_reopen_activities_before_settlement(monkeypatch):
+@pytest.mark.parametrize("result_state", [GameState.ROUND_RESULT, GameState.MATCH_END])
+async def test_battle_fade_cannot_reopen_activities_or_shop_before_settlement(monkeypatch, result_state):
     from cloud_nte.game.modules.anomaly_chess import task
     from cloud_nte.game.modules.anomaly_chess.vision import BoardObservation
 
     sequence = AsyncMock(side_effect=[
+        BoardObservation(state=GameState.PREP_SHOP, round_no=10),
+        BoardObservation(state=GameState.UNKNOWN),
         BoardObservation(state=GameState.OVERWORLD),
-        BoardObservation(state=GameState.ROUND_RESULT),
+        BoardObservation(state=GameState.IN_BATTLE),
+        BoardObservation(state=result_state),
     ])
     monkeypatch.setattr(task, "observe_board", sequence)
     obs = await task.wait_battle_end(SimpleNamespace(), AnomalyChessConfig(), poll_interval=0)
-    assert obs.state == GameState.ROUND_RESULT
-    assert sequence.await_count == 2
+    assert obs.state == result_state
+    assert sequence.await_count == 5
 
 
 @pytest.mark.parametrize("caption", ["取消匹配", "匹配进行中"])

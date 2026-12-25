@@ -639,9 +639,10 @@ async def wait_battle_end(
     _emit_phase(game, "in_battle", "自动战斗进行中，静默等待结算")
     while time.monotonic() < deadline:
         obs = await observe_board(game, fresh=True, cal=cal)
-        # A fading combat HUD can transiently match the world map. Never
-        # send F4 from that frame or lose the board before settlement.
-        if obs.state not in (GameState.IN_BATTLE, GameState.UNKNOWN, GameState.OVERWORLD):
+        # During matchmaking the shop can briefly reappear, and the combat
+        # fade can resemble the world map. Both settlements require a click,
+        # so no other frame authorizes an action after combat is confirmed.
+        if obs.state in (GameState.ROUND_RESULT, GameState.MATCH_END):
             return obs
         await asyncio.sleep(poll_interval)
     raise TaskError(
