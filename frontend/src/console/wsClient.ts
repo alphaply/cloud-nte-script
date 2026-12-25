@@ -61,12 +61,20 @@ export type Entry = { id: number; time: string; message: string; level: 'info'|'
 export type Step = { type?: string; name?: string; breakpoint?: boolean; [key: string]: unknown }
 export type Presets = Record<string, Record<string, Step[]>>
 export type Source = { ok: boolean; source_revision?: string; file?: string; line?: number; scope?: string; error?: string }
+export type DemoInfo = {
+  name: string; status: 'recording'|'saved'|'draft'; capture_frames: boolean; sanitize: boolean
+  after_delay_ms: number; event_count: number; trace_count: number; frames_saved: number
+  dropped_frames: number; bytes_saved: number; limit_reached: boolean
+  video_size?: { width: number; height: number } | null
+  bundle_dir?: string | null; manifest?: string | null; events_file?: string | null; macro_file?: string | null
+}
 interface Status {
   cloud_editor?: ''|'empty'|'filled'
   remaining_seconds?: number
   storage?: { root_bytes: number; tracked_bytes: number; days: number; limit_bytes: number } | null
   state: string; ready?: boolean; running?: boolean; checking_idle?: boolean; active?: boolean; owner?: string; take_request?: string
   label?: string; message?: string; step?: number; paused_step?: number; recording?: boolean; demo?: boolean
+  demo_info?: DemoInfo; last_demo?: DemoInfo
   agent?: { id?: string; host: string; model: string; effort?: Effort; running: boolean; progress?: AgentProgress | null }
   planner?: { id: string; model: string; effort: Effort; busy: boolean; reason: string; failed: boolean }
   agent_paused?: boolean; source?: Source; parked_in_menu?: boolean

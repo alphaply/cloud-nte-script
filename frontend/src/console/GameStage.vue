@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Activity, Crosshair, Gamepad2, Maximize2, Minimize2, MonitorPlay, Scan, Smartphone, VideoOff } from 'lucide-vue-next'
 import OverlayLayer from './OverlayLayer.vue'
+import { diffMouseButtons, INDEX_TO_BUTTON, maskAfterDown, maskAfterUp } from './pointerButtons'
 import { endpoint, idle, mine, notice, phases, readonly, release, request, session, take, toolLabels } from './wsClient'
 
 const emit = defineEmits<{ pick: [x: number, y: number] }>()
@@ -86,7 +87,7 @@ function stream() {
 }
 
 const keys = new Set<string>()
-const buttons = ['left', 'middle', 'right']
+let pressedMask = 0
 let origin: [number, number]|undefined
 function point(e: PointerEvent): [number, number] {
   const rect = picture.value!.getBoundingClientRect()
@@ -105,14 +106,21 @@ function input(type: string, fields: Record<string, unknown>) {
     }
   }).catch(e => { if (session.lease === id) release(); notice(e) })
 }
+function syncButtons(nextMask: number, x: number, y: number) {
+  const changes = diffMouseButtons(pressedMask, nextMask)
+  pressedMask = nextMask & 7
+  for (const change of changes) {
+    input(change.type, { button: change.button, ...(!locked.value && { x, y }) })
+  }
+}
 function down(e: PointerEvent) {
-  if (readonly || !buttons[e.button]) return
+  if (readonly || !INDEX_TO_BUTTON[e.button]) return
   e.preventDefault()
   const [x, y] = point(e)
   if (!locked.value) picture.value!.setPointerCapture(e.pointerId)
   if (mine.value) {
     ;(document.activeElement as HTMLElement)?.blur()
-    input('down', { button: buttons[e.button], ...(!locked.value && { x, y }) })
+    syncButtons(maskAfterDown(pressedMask, e.button, e.buttons), x, y)
   } else if (session.picking) {
     session.picking = false; emit('pick', x, y)
   } else {
@@ -122,7 +130,13 @@ function down(e: PointerEvent) {
 function up(e: PointerEvent) {
   origin = undefined
   const [x, y] = point(e)
-  if (buttons[e.button]) input('up', { button: buttons[e.button], ...(!locked.value && { x, y }) })
+  const button = INDEX_TO_BUTTON[e.button]
+  if (!mine.value) return
+  if (pressedMask) {
+    syncButtons(maskAfterUp(pressedMask, e.button, e.buttons), x, y)
+  } else if (button) {
+    input('up', { button, ...(!locked.value && { x, y }) })
+  }
 }
 let raf = 0, dx = 0, dy = 0, position: [number,number] | undefined
 function flush() {
@@ -135,6 +149,14 @@ function move(e: PointerEvent) {
   const [x, y] = point(e)
   coord.value = `${x.toFixed(4)} / ${y.toFixed(4)}`
   if (mine.value) {
+    const nextMask = e.buttons & 7
+    if (pressedMask && nextMask !== pressedMask) {
+      if (locked.value) { dx += e.movementX; dy += e.movementY }
+      else position = [x, y]
+      flush()
+      syncButtons(nextMask, x, y)
+      return
+    }
     if (locked.value) { dx += e.movementX; dy += e.movementY }
     else position = [x, y]
     raf ||= requestAnimationFrame(flush)
@@ -184,7 +206,7 @@ watch(editor, visible => {
 watch(mine, active => {
   origin = undefined
   if (!active) {
-    keys.clear(); clearTimeout(escapeTimer); flush()
+    keys.clear(); pressedMask = 0; clearTimeout(escapeTimer); flush()
     if (locked.value) document.exitPointerLock()
   }
 })

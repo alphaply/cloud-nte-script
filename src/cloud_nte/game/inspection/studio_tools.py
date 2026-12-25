@@ -55,14 +55,29 @@ async def roi_ocr(game, region):
     }
 
 
-def _png(path, pixels):
+def sanitize_frame(pixels):
+    # Same pre-resize masks as agent.perception.model_image.
+    masked = pixels.copy()
+    h, w = masked.shape[:2]
+    masked[round(h * 0.95) :] = 0
+    masked[round(h * 0.79) :, : round(w * 0.23)] = 0
+    return masked
+
+
+def encode_png(pixels) -> bytes:
     import cv2
 
     ok, data = cv2.imencode(".png", pixels)
     if not ok:
         raise ValueError("PNG 编码失败")
+    return data.tobytes()
+
+
+def _png(path, pixels):
+    raw = encode_png(pixels)
     path.parent.mkdir(exist_ok=True, parents=True)
-    path.write_bytes(data.tobytes())
+    path.write_bytes(raw)
+    return len(raw)
 
 
 def _matches(image, template):
@@ -128,10 +143,8 @@ async def export_sanitized_fixture(game, topic, with_ocr=True):
     def export():
         # Same pre-resize masks as agent.perception.model_image. Keep native PNG resolution
         # and OCR only the masked copy, never cached recognition of the original frame.
-        masked = pixels.copy()
+        masked = sanitize_frame(pixels)
         h, w = masked.shape[:2]
-        masked[round(h * 0.95) :] = 0
-        masked[round(h * 0.79) :, : round(w * 0.23)] = 0
         _png(folder / "frame.png", masked)
         if with_ocr:
             result = game.vision.text(masked)

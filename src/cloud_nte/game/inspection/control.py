@@ -7,7 +7,7 @@ from enum import StrEnum
 
 from cloud_nte.game.common.cloud_editor import dismiss_editor, editor_state
 
-from .demo_recorder import DEMO_TYPES, MAX_EVENTS, DemoRecorder
+from .demo_recorder import DEFAULT_AFTER_DELAY_MS, DEMO_TYPES, MAX_EVENTS, DemoRecorder
 
 
 class ControlState(StrEnum):
@@ -43,6 +43,8 @@ class ControlArbiter:
         self.label = ""
         self.on_take = lambda: None
         self.recorder = self.demo = self.data_dir = None
+        self.capture_frame = None
+        self.last_demo = None
         self.recording = False
         self.storage = None
         self.agent_provider = self.agent_request = self.paused_agent = None
@@ -115,6 +117,10 @@ class ControlArbiter:
                 self.agent_request or self.paused_agent, "compact_vision", None
             ),
         )
+        if self.demo is not None:
+            state["demo_info"] = self.demo.summary()
+        if self.last_demo is not None:
+            state["last_demo"] = self.last_demo
         if self.agent_provider:
             state["agent"] = {
                 **self.agent_provider.public(),
@@ -242,12 +248,52 @@ class ControlArbiter:
         self.message = "编排已就绪"
         self.notify()
 
+    async def _capture_demo_frame(self):
+        if callable(self.capture_frame):
+            return await self.capture_frame()
+        frames = getattr(self.browser, "frames", None)
+        if frames is None:
+            return None
+        lock = getattr(frames, "_game_capture_lock", None)
+
+        async def grab():
+            fast = getattr(frames, "_fast_video_frame", None)
+            if callable(fast):
+                data = await fast()
+                if data is not None:
+                    return data
+            capture = getattr(frames, "capture", None)
+            if callable(capture):
+                return await capture(game_only=True, max_game_capture_attempts=1)
+            return None
+
+        if lock is not None:
+            async with lock:
+                fast = getattr(frames, "_fast_video_frame", None)
+                if callable(fast):
+                    data = await fast()
+                    if data is not None:
+                        return data
+            capture = getattr(frames, "capture", None)
+            if callable(capture):
+                return await capture(game_only=True, max_game_capture_attempts=1)
+            return None
+        return await grab()
+
     async def _release(self):
+        demo = self.demo
         self.active = self.recording = False
         self.owner = self.take_request = self.demo = None
         self.returned = True
         self.notify()
         await self.browser.input.release()
+        if demo is not None and demo.capture_frames:
+            try:
+                draft = await demo.finish(status="draft")
+                self.last_demo = draft.get("bundle")
+            except Exception:
+                await demo.close()
+            self.notify()
 
     async def _stop(self):
         self.quit_requested = True
@@ -498,17 +544,40 @@ class ControlArbiter:
     async def _record(self, event):
         kind = event["type"]
         if kind == "checkpoint" and self.demo:
+            if self.demo.capture_frames:
+                return await self.demo.record_checkpoint(event.get("label"))
             return self.demo.checkpoint(event.get("label"))
         if self.browser.input.held or (self.demo and self.demo.pressed):
             raise ValueError("请先松开全部按键和鼠标")
         try:
             if kind == "demo_begin" and not self.recording and self.data_dir:
                 await self.browser.input.release()
-                self.demo = DemoRecorder(self.data_dir)
+                capture_frames = bool(event.get("capture_frames", False))
+                sanitize = bool(event.get("sanitize", True))
+                after_delay_ms = event.get("after_delay_ms", DEFAULT_AFTER_DELAY_MS)
+                name = event.get("name") or "demo"
+                demo = DemoRecorder(
+                    self.data_dir,
+                    name=name,
+                    capture_frames=capture_frames,
+                    sanitize=sanitize,
+                    after_delay_ms=after_delay_ms,
+                    capture_frame=self._capture_demo_frame if capture_frames else None,
+                    on_update=self.notify,
+                )
+                if capture_frames:
+                    demo.start()
+                    self.last_demo = None
+                self.demo = demo
                 self.recording = True
-                return True
+                return demo.summary() if capture_frames else True
             if kind == "demo_save" and self.demo:
-                result = self.demo.export(event["name"])
+                demo = self.demo
+                if demo.capture_frames:
+                    result = await demo.finish(event.get("name"), status="saved")
+                    self.last_demo = result.get("bundle")
+                else:
+                    result = demo.export(event["name"])
                 self.recording = False
                 self.demo = None
                 return result
@@ -542,6 +611,22 @@ class ControlArbiter:
                 await send_driving_input(io, command)
                 self.recorder.append(command, stamp)
             return
+        if kind in {"down", "up", "point"}:
+            if "x" in event and not self.cloud_editor:
+                x, y = event["x"], event["y"]
+                if not (0 <= x <= 1 and 0 <= y <= 1):
+                    raise ValueError("鼠标位置超出游戏画面")
+        elif kind in {"move", "wheel"}:
+            dx, dy = event["dx"], event["dy"]
+            if not (math.isfinite(dx) and math.isfinite(dy)):
+                raise ValueError("无效鼠标位移")
+        elif kind not in {"key_down", "key_up"}:
+            raise ValueError("未知手动输入")
+
+        before_state = None
+        if self.demo and self.demo.capture_frames:
+            before_state = await self.demo.before_input(event, stamp)
+
         if kind == "key_down":
             await io.key_down(event["key"])
         elif kind == "key_up":
@@ -549,8 +634,6 @@ class ControlArbiter:
         elif kind in {"down", "up", "point"}:
             if "x" in event and not self.cloud_editor:
                 x, y = event["x"], event["y"]
-                if not (0 <= x <= 1 and 0 <= y <= 1):
-                    raise ValueError("鼠标位置超出游戏画面")
                 box = self.bounds
                 await mouse.move(
                     box["x"] + x * (box["width"] - 1), box["y"] + y * (box["height"] - 1)
@@ -559,18 +642,13 @@ class ControlArbiter:
                 await mouse.down(button=event["button"])
             elif kind == "up":
                 await mouse.up(button=event["button"])
-        elif kind in {"move", "wheel"}:
-            dx, dy = event["dx"], event["dy"]
-            if not (math.isfinite(dx) and math.isfinite(dy)):
-                raise ValueError("无效鼠标位移")
-            if kind == "move":
-                await io.move_relative(dx, dy)
-            else:
-                await mouse.wheel(dx, dy)
+        elif kind == "move":
+            await io.move_relative(event["dx"], event["dy"])
         else:
-            raise ValueError("未知手动输入")
+            await mouse.wheel(event["dx"], event["dy"])
+
         if self.demo:
-            self.demo.append(event, stamp)
+            self.demo.append(event, stamp, before_state=before_state)
 
 
 InspectionControl = ControlArbiter

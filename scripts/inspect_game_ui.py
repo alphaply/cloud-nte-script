@@ -992,6 +992,17 @@ async def inspect(args, *, hosted=None):
                             control.agent_provider = agent_provider
                         # Analysis owns its frame cache and cannot replace the task's current frame.
                         viewer.game = VisualGame(ctx)
+
+                        async def capture_demo_frame():
+                            async with browser.frames._game_capture_lock:
+                                fast = await browser.frames._fast_video_frame()
+                                if fast is not None:
+                                    return fast
+                            return await browser.frames.capture(
+                                game_only=True, max_game_capture_attempts=1
+                            )
+
+                        control.capture_frame = capture_demo_frame
                         if viewer.window:
                             async def stop_on_close(_):
                                 await control.stop()

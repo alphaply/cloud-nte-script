@@ -1,13 +1,16 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { Copy } from 'lucide-vue-next'
-import { copy, idle, mine, notice, request, session, type Shape, type Step } from './wsClient'
+import { copy, idle, mine, notice, request, session, type DemoInfo, type Shape, type Step } from './wsClient'
 import WorkflowEditor from './WorkflowEditor.vue'
 
-type Demo = { sequence: Step; python: string; macro: string }
+type Demo = { sequence: Step; python: string; macro: string; bundle?: DemoInfo }
 const editor = ref<InstanceType<typeof WorkflowEditor>>()
 const busy = ref(false), name = ref('draft'), demoName = ref('demo'), topic = ref('scene')
+const captureFrames = ref(true), sanitize = ref(true), checkpointLabel = ref('')
 const demo = ref<Demo>(), withOcr = ref(true), match = ref(true), path = ref('')
+const liveDemo = computed(() => session.status.demo ? session.status.demo_info : undefined)
+const latestBundle = computed(() => !session.status.demo ? (session.status.last_demo || demo.value?.bundle) : undefined)
 async function analyze(type: string) {
   busy.value = true; path.value = ''
   session.hits = []
@@ -24,10 +27,25 @@ async function analyze(type: string) {
 async function record(type: string) {
   session.recordingBusy = true
   try {
-    const result = await request<Demo|string|number>(type, { id: session.lease, name: demoName.value })
-    if (type === 'demo_save' && typeof result === 'object') { demo.value = result; notice('示范已保存') }
-    else if (type === 'checkpoint') notice('已标记检查点')
-    else if (typeof result === 'string') notice(result)
+    const payload: Record<string, unknown> = { id: session.lease, name: demoName.value }
+    if (type === 'demo_begin') {
+      payload.capture_frames = captureFrames.value
+      payload.sanitize = sanitize.value
+    } else if (type === 'checkpoint') {
+      payload.label = checkpointLabel.value.trim()
+    }
+    const result = await request<Demo|DemoInfo|string|number|{frame?:string}>(type, payload)
+    if (type === 'demo_begin') {
+      demo.value = undefined
+      notice(captureFrames.value ? '已开始示范录制（同步保存操作前后原帧）' : '已开始示范录制')
+    } else if (type === 'demo_save' && result && typeof result === 'object' && 'sequence' in result) {
+      demo.value = result as Demo
+      const frames = result.bundle?.frames_saved
+      notice(frames != null ? `示范已保存 · ${frames} 帧原图` : '示范已保存')
+    } else if (type === 'checkpoint') {
+      checkpointLabel.value = ''
+      notice(result && typeof result === 'object' && 'frame' in result && result.frame ? '已标记检查点并保存原帧' : '已标记检查点')
+    } else if (typeof result === 'string') notice(result)
   } catch (error) { notice(error) }
   finally { session.recordingBusy = false; (document.activeElement as HTMLElement)?.blur() }
 }
@@ -61,13 +79,18 @@ defineExpose({ pick: (x: number,y: number) => editor.value?.pick(x,y) })
         </div>
       </div>
     </details>
-    <details :open="mine">
+    <details :open="mine || !!latestBundle">
       <summary>示范录制{{ session.status.recording ? ' · 录制中' : '' }}</summary>
       <div class="stack">
-        <small>先接管键鼠，再开始录制。松开按键后保存；交还控制会放弃未保存的录制。</small>
+        <small>先接管键鼠，再开始录制。启用原帧录制后，意外交还也会自动保留草稿数据包。</small>
         <input v-model="demoName" aria-label="示范名称" placeholder="示范名称" :disabled="session.status.recording">
         <div class="row">
+          <label><input type="checkbox" v-model="captureFrames" :disabled="session.status.recording"> 同步保存操作前后原帧</label>
+          <label><input type="checkbox" v-model="sanitize" :disabled="session.status.recording || !captureFrames"> 脱敏遮挡 UID/聊天</label>
+        </div>
+        <div class="row">
           <template v-if="session.status.demo">
+            <input class="flex" v-model="checkpointLabel" aria-label="检查点备注" placeholder="检查点备注（可选）" :disabled="session.recordingBusy">
             <button :disabled="session.recordingBusy" @click="record('checkpoint')">标记检查点</button>
             <button class="primary" :disabled="session.recordingBusy" @click="record('demo_save')">停止并导出</button>
           </template>
@@ -75,6 +98,28 @@ defineExpose({ pick: (x: number,y: number) => editor.value?.pick(x,y) })
             <button v-if="!session.status.recording" class="primary" :disabled="!mine || session.recordingBusy" @click="record('demo_begin')">录制示范</button>
             <button :disabled="!mine || session.recordingBusy" @click="record(session.status.recording ? 'record_save' : 'record_begin')">{{ session.status.recording ? '停车并保存为当前路线' : '录制营地路线' }}</button>
           </template>
+        </div>
+        <div v-if="liveDemo" class="stack">
+          <small>
+            已录输入 {{ liveDemo.event_count }}
+            <template v-if="liveDemo.capture_frames"> · 动作 {{ liveDemo.trace_count }} · 原帧 {{ liveDemo.frames_saved }}</template>
+            <span v-if="liveDemo.limit_reached" class="warning"> · 已达帧数/容量上限，仅续记事件</span>
+          </small>
+          <div v-if="liveDemo.bundle_dir" class="row">
+            <code class="flex">{{ liveDemo.bundle_dir }}</code>
+            <button @click="copy(liveDemo.bundle_dir)"><Copy :size="13" />路径</button>
+          </div>
+        </div>
+        <div v-if="latestBundle?.bundle_dir" class="stack">
+          <small :class="{ warning: latestBundle.status === 'draft' }">
+            {{ latestBundle.status === 'draft' ? '意外交还已自动保留草稿数据包' : '录制数据包已落盘' }}
+            · 动作 {{ latestBundle.trace_count }} · 原帧 {{ latestBundle.frames_saved }}
+            <template v-if="latestBundle.limit_reached">（已触发上限）</template>
+          </small>
+          <div class="row">
+            <code class="flex">{{ latestBundle.bundle_dir }}</code>
+            <button @click="copy(latestBundle.bundle_dir)"><Copy :size="13" />复制路径</button>
+          </div>
         </div>
         <template v-if="demo">
           <div class="row">
