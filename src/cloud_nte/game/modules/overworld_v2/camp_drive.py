@@ -83,6 +83,9 @@ NORTH_RETURN_REVERSE_SECONDS = (1.0, 1.5, 2.6, 3.8)
 CAMP_REVERSE_SECONDS = (1.6, 2.5, 3.5, 4.5)
 CAMP_REVERSE_DISTANCES = (.010, .017, .024, .032, .040)
 SOUTHEAST_BRIDGE_AXIS = bearing_deg(SOUTHEAST_BRIDGE_ENTRY, SOUTHEAST_BRIDGE_EXIT)
+SOUTHEAST_BRIDGE_LENGTH = distance(SOUTHEAST_BRIDGE_ENTRY, SOUTHEAST_BRIDGE_EXIT)
+SOUTHEAST_EXIT_RECOVERY = .075
+SOUTHEAST_ENTRY_YAW = 12.
 TURN_CHECK_RADIUS = .030
 NORTHEAST_BRIDGE_AXIS = bearing_deg(NORTHEAST_BRIDGE_ENTRY, NORTHEAST_BRIDGE_EXIT)
 NORTHEAST_BRIDGE_LENGTH = distance(NORTHEAST_BRIDGE_ENTRY, NORTHEAST_BRIDGE_EXIT)
@@ -310,13 +313,18 @@ async def adjust_on_bridge(car, adjustment, *, entrance):
 
 
 def southeast_bridge_course(point, *, reverse=False):
-    along, lateral, _, _ = _bridge_line(point, SOUTHEAST_BRIDGE_AXIS, SOUTHEAST_BRIDGE_ENTRY, SOUTHEAST_BRIDGE_EXIT)
+    along, lateral, _, _ = southeast_line(point, SOUTHEAST_BRIDGE_AXIS)
     # The rail prevents a car below the deck from moving back across its side.
     if reverse and along > 0. and abs(lateral) > .014:
         return SOUTHEAST_BRIDGE_AXIS
     if not reverse:
-        # The westbound lane passes left of the barrels along the north rail.
+        # The westbound lane passes just south of the barrels along the north
+        # rail (clean passes measured y=.714–.718) while keeping clear of the
+        # south concrete kerb at y=.725–.729.
         lateral += SOUTHEAST_BRIDGE_LEFT_CLEARANCE
+        if along >= 0. and lateral < 0.:
+            # Pull away from the south kerb sooner than we steer towards it.
+            return SOUTHEAST_BRIDGE_AXIS - max(-11., math.degrees(math.atan2(lateral, .025)))
     limit = 12. if along >= 0. else 20.
     trim = max(-limit, min(limit, math.degrees(math.atan2(lateral, .040))))
     return SOUTHEAST_BRIDGE_AXIS + (trim if reverse else -trim)
@@ -326,13 +334,19 @@ def southeast_line(point, heading):
     return _bridge_line(point, heading, SOUTHEAST_BRIDGE_ENTRY, SOUTHEAST_BRIDGE_EXIT)
 
 
+def at_southeast_stop(point, target, *, advance=0.):
+    """Trigger the mid-deck stop by along-bridge station so lateral error cannot skip it."""
+    along, lateral, _, _ = southeast_line(point, SOUTHEAST_BRIDGE_AXIS)
+    stop_along, _, _, _ = southeast_line(target, SOUTHEAST_BRIDGE_AXIS)
+    return stop_along - .007 - advance <= along <= stop_along + .030 and abs(lateral) <= .020
+
+
 def southeast_exit_course(point):
-    # Beyond the drums the southern kerb is the limiting edge. The stopped
-    # pose at 11.2 can already be .006 south of the axis. Parallel travel
-    # from there leaves no room for the initial turn to finish.
+    # Beyond the drums both rails are symmetric. Hold the bridge axis inside
+    # the centered ±.003 corridor and steer firmly away from either kerb once outside it.
     _, lateral, _, _ = southeast_line(point, SOUTHEAST_BRIDGE_AXIS)
     correction = lateral - max(-.003, min(.003, lateral))
-    return SOUTHEAST_BRIDGE_AXIS - max(-9., min(9., math.degrees(math.atan2(correction, .030))))
+    return SOUTHEAST_BRIDGE_AXIS - max(-9., min(9., math.degrees(math.atan2(correction, .025))))
 
 
 async def realign_southeast_exit(car, leg, index, used, limit):
@@ -362,12 +376,35 @@ async def realign_southeast_exit(car, leg, index, used, limit):
 
 
 def unsafe_bridge_entry(point, heading):
-    along, lateral, yaw, _ = _bridge_line(point, heading, SOUTHEAST_BRIDGE_ENTRY, SOUTHEAST_BRIDGE_EXIT)
-    # The north rail and drums leave no room to finish a diagonal turn
-    # after passing the lip. The center and south lane still allow a crawl.
-    if along > 0. and lateral > .006:
-        return lateral > .008 or abs(yaw) > 18.
-    return abs(yaw) > 45. or (along >= -.012 and abs(lateral) > .010)
+    along, lateral, yaw, _ = southeast_line(point, heading)
+    # At or past the east lip there is no turning room left between the north
+    # barrels and the south concrete kerb. Require tight alignment on the deck.
+    if along > -.004:
+        if lateral > .005 or lateral < -.007 or abs(yaw) > 15.:
+            return True
+        if (lateral < -.004 and yaw < -8.) or (lateral > .003 and yaw > 8.):
+            return True
+        return False
+    # On the immediate east apron, stay close enough to the bridge corridor to
+    # finish straightening before the front wheels reach the lip.
+    if along >= -.016:
+        if abs(lateral) > .008 or abs(yaw) > 30.:
+            return True
+        if (lateral < -.005 and yaw < -22.) or (lateral > .005 and yaw > 22.):
+            return True
+        return False
+    return abs(yaw) > 35. or abs(lateral) > .014
+
+
+def bridge_anchor(leg, index, travel):
+    # The camp road mask removes the central 18 px (about .158 world units),
+    # larger than either deck. Keep the stopped map as the anchor in both
+    # gears until the next stop, including short retreats from a kerb.
+    if leg.index == 9 and index >= 2:
+        return travel < (.090 if index == 2 else .145)
+    if leg.index == 10 and index >= 7:
+        return travel < .085
+    return leg.index == 11 and travel < (.115 if index <= 2 else .105)
 
 
 def at_west_tower(point, heading):
@@ -494,7 +531,8 @@ class CampCar:
         if self.waypoint is None:
             return False
         leg, index = self.waypoint
-        return (leg.index in (10, 11, 12) or (leg.index == 3 and 3 <= index <= 9)
+        return (leg.index in (10, 11, 12) or (leg.index == 9 and index >= 2)
+                or (leg.index == 3 and 3 <= index <= 9)
                 or (leg.index == 15 and index <= BAY_LANES[CAMP_NORTHEAST_BAY].last_index))
 
     async def driving_feedback(self):
@@ -583,13 +621,12 @@ class CampCar:
         # At these narrow turns a biased road match concealed up to .012
         # of drift. Limit dead reckoning to the short approaches immediately
         # after the stopped map checks, then resume normal road matching.
-        anchored = False
-        if not reverse and self.waypoint:
+        anchored = bool(self.waypoint and bridge_anchor(*self.waypoint, self.travel))
+        if not anchored and not reverse and self.waypoint:
             leg, index = self.waypoint
             anchored = ((leg.index == 3 and 6 <= index <= 8 and self.travel < .105) or
                         (leg.index == 3 and index == 9 and self.travel < .065) or
                         (leg.index == 6 and index <= 3 and self.travel < .060) or
-                        (leg.index == 11 and index == 3 and self.travel < .075) or
                         (leg.index == 12 and index >= 9 and self.travel < .050) or
                         (leg.index == 14 and 3 <= index <= 7 and self.travel < .095) or
                         (leg.index == 17 and 5 <= index <= 8 and leg.points[4] == CAMP_SOUTH_ROCK_OUTSIDE
@@ -705,7 +742,7 @@ class CampCar:
                     self.game.ctx.log(f"倒车停点 {leg.index}.{index} 偏差 {error:.3f}，按实测车位继续")
             if leg.index == 11:
                 deck = segment_progress(self.position, SOUTHEAST_BRIDGE_ENTRY, SOUTHEAST_BRIDGE_EXIT)
-                if not 0. < deck["t_raw"] < 1. or deck["deviation"] > .014:
+                if not 0. < deck["t_raw"] < 1. or deck["deviation"] > .011:
                     raise TaskError("overworld_v2_bridge_off_deck", "东南横桥停点的实测车位在桥面之外",
                                     details={**stop, "position": self.position, "leg_index": leg.index,
                                              "waypoint_index": index})
@@ -735,15 +772,19 @@ class CampCar:
         now = time.monotonic()
         slow = not reverse and now < self.slow_until
         # At 22 km/h Space + D preceded a 22° yaw toward the water.
-        # Coast on the narrow bridge and reserve braking for stationary
+        # Coast on narrow bridges and reserve braking for stationary
         # checks with steering released.
-        on_bridge = bool(self.waypoint and self.waypoint[0].index == 11)
+        on_se_bridge = bool(self.waypoint and self.waypoint[0].index == 11)
+        on_narrow_bridge = bool(self.waypoint and (
+            self.waypoint[0].index == 11 or (self.waypoint[0].index == 9 and self.waypoint[1] >= 3)
+        ))
         guarded = self.guarded_steering() and (self.waypoint[0].index != 10 or self.waypoint[1] >= 2)
-        if on_bridge:
+        if on_se_bridge:
             desired = min(desired, 8. if slow or reverse else 10.)
         if slow:
             desired = min(desired, 20.)
-        side = ("d" if (error > 0) != reverse else "a") if abs(error) > 4. else None
+        deadband = 2.5 if on_narrow_bridge and not reverse else 4.
+        side = ("d" if (error > 0) != reverse else "a") if abs(error) > deadband else None
         if side and (side != self.turn_key or side not in ctl.held):
             self.turn_until = now + _turn_seconds(error, self.speed)
         if slow and side and now >= self.turn_until:
@@ -756,7 +797,7 @@ class CampCar:
         if self.speed < desired or (not guarded and gas in ctl.held and self.speed < desired + 2.):
             if reverse or not coast:
                 keys.add(gas)
-        elif self.speed > desired + 7. and not on_bridge:
+        elif self.speed > desired + 7. and not on_narrow_bridge:
             if guarded:
                 # At 10.4/5 a delayed turn under braking sent the nose
                 # around the rock island and back north up the wrong fork.
@@ -806,6 +847,7 @@ async def back_to_east_apron(car, used, limit):
         return abs(angle_diff_deg(car.heading, SOUTHEAST_BRIDGE_AXIS)) < 90.
 
     rejoined = False
+    stationary = 0
     bend = (EAST_BANK_BRIDGE_TURN, EAST_BANK_GUIDE, SOUTHEAST_BRIDGE_APPROACH)
     staging_x = SOUTHEAST_BRIDGE_APPROACH[0] + .010
     while used < limit:
@@ -824,6 +866,7 @@ async def back_to_east_apron(car, used, limit):
             car.game.ctx.log("东南桥口已无向东倒车空间，保留本次停车地图")
             break
         used += 1
+        before = car.position
         action = "前进接回东岸弯道" if forward else "沿桥向倒回东岸"
         car.game.ctx.log(f"东南桥口调位 {used}/{limit}，{action}，停车核对上桥位置")
         try:
@@ -846,10 +889,14 @@ async def back_to_east_apron(car, used, limit):
         finally:
             await car.game.browser.input.release()
         await car.relocalize()
-        along, lateral, yaw, _ = _bridge_line(car.position, car.heading, SOUTHEAST_BRIDGE_ENTRY, SOUTHEAST_BRIDGE_EXIT)
+        along, lateral, yaw, _ = southeast_line(car.position, car.heading)
         if along <= -.016 and abs(lateral) <= .014 and abs(yaw) <= 35.:
             car.game.ctx.log("停车地图已确认回到东岸，有足够距离对正桥面")
             return used
+        stationary = stationary + 1 if distance(before, car.position) < .002 else 0
+        if stationary >= 2:
+            car.game.ctx.log("东南桥口连续两次调位无位移，车体可能骑上护栏或受卡，停止空转并保留停车地图")
+            break
     label = f"camp_bridge_entry_blocked_{time.time_ns()}"
     parked_map = car.game.last_parked_world_map[2]
     scene = await car.game.capture_evidence(label, fresh=True, required=True)
@@ -1126,6 +1173,19 @@ async def drive_leg(car, leg, following, first, final, retries):
     parked_map_handoff = None
     active_since = last_progress = last_log = time.monotonic()
     progress_at = car.position
+
+    async def recover_southeast():
+        nonlocal recoveries, index, resume_floor
+        # Only call with a stopped map. A missed drum stop on the west half
+        # must never send the car all the way back across the bridge.
+        along, _, _, _ = southeast_line(car.position, car.heading)
+        if along >= SOUTHEAST_EXIT_RECOVERY:
+            recoveries = await realign_southeast_exit(car, leg, index, recoveries, retries)
+        else:
+            recoveries = await back_to_east_apron(car, recoveries, retries)
+            events.clear()
+            index = resume_floor = 1
+
     while index < len(leg.points):
         car.waypoint = (leg, index)
         target = points[index]
@@ -1269,10 +1329,11 @@ async def drive_leg(car, leg, following, first, final, retries):
             progress_at = car.position
             active_since = last_progress = time.monotonic()
             continue
-        if bridge_entry and not bridge_checked:
+        if bridge_entry and (not bridge_checked or (
+                southeast_line(point, car.heading)[0] > -.004 and unsafe_bridge_entry(point, car.heading))):
             await car.relocalize()
             if unsafe_bridge_entry(car.position, car.heading):
-                recoveries = await back_to_east_apron(car, recoveries, retries)
+                await recover_southeast()
             game.ctx.log(f"东南横桥已停车核对，车头 {car.heading:.0f}°，桥轴 {SOUTHEAST_BRIDGE_AXIS % 360.:.0f}°，低速对正入桥")
             bridge_checked = True
             progress_at = car.position
@@ -1318,6 +1379,11 @@ async def drive_leg(car, leg, following, first, final, retries):
             reached |= outgoing["t_raw"] >= .5 and outgoing["deviation"] <= radius
         if target == CAMP_NORTHEAST_BRIDGE_STOP:
             reached = reached or at_northeast_stop(point, stalled=now - last_progress > 3.8)
+        if southeast_deck and index == 2:
+            reached = reached or at_southeast_stop(point, target, advance=car.advance)
+        if target == SOUTHEAST_BRIDGE_EXIT:
+            along, lateral, _, _ = southeast_line(point, SOUTHEAST_BRIDGE_AXIS)
+            reached = reached or (along >= SOUTHEAST_BRIDGE_LENGTH and abs(lateral) <= .020)
         if northeast_deck:
             along, bridge_course, aligned = northeast_bridge_guidance(point, car.heading)
             leaving = target == NORTHEAST_BRIDGE_EXIT
@@ -1367,7 +1433,8 @@ async def drive_leg(car, leg, following, first, final, retries):
             reached = distance(point, target) <= radius
         on_east_deck = bridge_entry and beyond_bridge_entrance(point, leg.points[2])
         if bridge_entry:
-            reached = (reached or on_east_deck) and abs(angle_diff_deg(SOUTHEAST_BRIDGE_AXIS, car.heading)) <= 18.
+            reached = ((reached or on_east_deck) and not unsafe_bridge_entry(point, car.heading)
+                       and abs(angle_diff_deg(SOUTHEAST_BRIDGE_AXIS, car.heading)) <= SOUTHEAST_ENTRY_YAW)
         if backing:
             lane = BAY_LANES[target]
             along, lateral, _, _ = _bridge_line(point, car.heading, lane.stop, lane.mouth)
@@ -1443,14 +1510,12 @@ async def drive_leg(car, leg, following, first, final, retries):
                         raise
                     # The stationary world map from wait_at_stop is authoritative.
                     # Retain the off-deck photo and earn the stop on a fresh crossing.
-                    game.ctx.log(f"桥面停车地图实测 {car.position[0]:.3f},{car.position[1]:.3f} 在桥外，回东岸重过")
+                    game.ctx.log(f"桥面停车地图实测 {car.position[0]:.3f},{car.position[1]:.3f} 在桥外，按车位调正")
                     car.reset_clock()
                     parked = False
                 if parked is False:
                     if southeast_deck:
-                        recoveries = await back_to_east_apron(car, recoveries, retries)
-                        events.clear()
-                        index = resume_floor = 1
+                        await recover_southeast()
                     else:
                         recoveries += 1
                         reverse_corrected = True
@@ -1490,7 +1555,8 @@ async def drive_leg(car, leg, following, first, final, retries):
                 await game.browser.input.release()
                 await _brake_to_rest(game, "Space")
             if target in CAMP_BRIDGE_MARKERS:
-                events.append({"name": CAMP_BRIDGE_MARKERS[target], "point": point, "time": time.time()})
+                events.append({"name": CAMP_BRIDGE_MARKERS[target], "point": point,
+                               "heading": car.heading, "time": time.time()})
             if stopping or target in CAMP_BRIDGE_MARKERS:
                 resume_floor = index + 1
             index += 1
@@ -1503,6 +1569,18 @@ async def drive_leg(car, leg, following, first, final, retries):
         deviation = segment_progress(point, points[index-1], target)["deviation"]
         parked_map_recheck = parked_map_handoff == index - 1 and deviation > .075
         blocked = now - last_progress > 3.8 or parked_map_recheck
+        if southeast_deck and index == 2:
+            along, lateral, yaw, _ = southeast_line(point, car.heading)
+            if along > .005 and (abs(yaw) > 20. or lateral < -.010 or lateral > .009):
+                await car.relocalize()
+                point = car.position
+                along = southeast_line(point, car.heading)[0]
+                if not at_southeast_stop(point, target) and (
+                        along >= SOUTHEAST_EXIT_RECOVERY or unsafe_bridge_entry(point, car.heading)):
+                    await recover_southeast()
+                progress_at = car.position
+                active_since = last_progress = time.monotonic()
+                continue
         if southeast_deck and index == 3:
             # A sudden yaw at zero speed beside the rail must be checked
             # before another W+turn command, not after the road stall timer.
@@ -1563,7 +1641,10 @@ async def drive_leg(car, leg, following, first, final, retries):
                 at_waypoint = False
             if bridge_entry:
                 at_waypoint = ((at_waypoint or beyond_bridge_entrance(point, leg.points[2])) and
-                               abs(angle_diff_deg(SOUTHEAST_BRIDGE_AXIS, car.heading)) <= 18.)
+                               not unsafe_bridge_entry(point, car.heading) and
+                               abs(angle_diff_deg(SOUTHEAST_BRIDGE_AXIS, car.heading)) <= SOUTHEAST_ENTRY_YAW)
+            if southeast_deck and index == 2 and at_southeast_stop(point, target):
+                continue
             if target == CAMP_NORTHEAST_BRIDGE_STOP:
                 # Never use the generic steered reverse beside the entrance drums.
                 if at_waypoint or at_northeast_stop(point, stalled=blocked):
@@ -1598,11 +1679,7 @@ async def drive_leg(car, leg, following, first, final, retries):
             if at_waypoint:
                 continue
             if southeast_deck and index <= 2 and (blocked or unsafe_bridge_entry(point, car.heading)):
-                recoveries = await back_to_east_apron(car, recoveries, retries)
-                # Returning to shore undoes this leg's entry. Count the actual
-                # re-entry once and still require the original mid-deck stop.
-                events.clear()
-                index = resume_floor = 1
+                await recover_southeast()
                 progress_at = car.position
                 active_since = last_progress = time.monotonic()
                 continue
@@ -1987,7 +2064,7 @@ async def drive_leg(car, leg, following, first, final, retries):
             # Slow before the rock island, while still on the straight.
             desired = 13. if now < car.slow_until else 18.
         elif leg.index == 11:
-            turning_in = bridge_entry and abs(angle_diff_deg(SOUTHEAST_BRIDGE_AXIS, car.heading)) > 18.
+            turning_in = bridge_entry and abs(angle_diff_deg(SOUTHEAST_BRIDGE_AXIS, car.heading)) > SOUTHEAST_ENTRY_YAW
             desired = 8. if turning_in or now < car.slow_until else 10.
         elif leg.index == 12 and index <= 5:
             desired = 20. if index == 1 or index >= 4 else 25.

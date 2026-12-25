@@ -420,21 +420,23 @@ async def stage_prepare(game, *, trial_slot=None, settings=None) -> dict:
     if active:
         await _log(game, "进场 HUD 仍有通缉，先通过角色教学消星，再传送电话亭")
         inherited_wanted = await stage_clear_wanted_via_tutorial(game, from_wanted_road=True)
+    phone = "active" if detention_info is not None and detention_info.get("phone") == "active" else None
+    if phone is None:
+        phone = await phone_gate(game, teleport=True)
+    if phone == "locked":
+        return {"detention": detention_info, "phone": phone, "arrival": None}
+
+    await _log(game, "已到达演训场南侧电话亭，检查并取消任务追踪")
     try:
         await clear_quest(game)
     except TaskError as error:
         if (inherited_wanted is not None or error.code != "overworld_quest_unknown" or not await game.find(
                 "通缉状态", (.46, .87, .51, .11), contains=True, fresh=True)):
             raise
-        await _log(game, "任务页显示上次留下的通缉，先通过角色教学消星，再传送电话亭")
+        await _log(game, "任务页显示上次留下的通缉，通过角色教学消星后重新检查任务追踪")
         await game.press("Escape", settle=.4)
         inherited_wanted = await stage_clear_wanted_via_tutorial(game, from_wanted_road=True)
         await clear_quest(game)
-    phone = "active" if detention_info is not None and detention_info.get("phone") == "active" else None
-    if phone is None:
-        phone = await phone_gate(game, teleport=True)
-    if phone == "locked":
-        return {"detention": detention_info, "phone": phone, "arrival": None}
 
     if member_slot:
         party = await prepare_combat_party(game, settings.team_slot, member_slot=member_slot)
@@ -554,6 +556,19 @@ async def stage_set_camp_time(game, *, target_hour: int = 10, weather: str | Non
     if daylight:
         target_hour = 12
         weather = "晴"
+    for attempt in range(2):
+        result = await _set_camp_clock(game, target_hour, weather, daylight)
+        if result is not None:
+            return result
+        if attempt or not daylight:
+            await safe_abort(game, "overworld_v2_time_sync_failed", "任务追踪仍锁定时间系统",
+                             evidence_label="overworld_v2_time_failed", state={"target_hour": target_hour})
+        await _log(game, "任务追踪锁定了时间系统，返回大世界取消追踪后重新调时一次")
+        await _close_camp_clock(game, confirmed=False)
+        await clear_quest(game)
+
+
+async def _set_camp_clock(game, target_hour, weather, daylight):
     await _log(game, f"v2 时间同步：打开手机时间系统，调整至 {target_hour:02d}:00" + (f"（{weather}）" if weather else ""))
     # A normal daylight run just returned from a verified destination map.
     # Recheck the field HUD before opening the phone, then confirm the app.
@@ -610,6 +625,10 @@ async def stage_set_camp_time(game, *, target_hour: int = 10, weather: str | Non
             end_pt = _dial_point((current_hour + step_hours) % 24., noon=daylight and step_hours == cw_hours)
             await game.drag(start_pt, end_pt, settle=.25)
         else:
+            # The mission lock banner hides the dial digits. Read the whole
+            # banner on this frame before sending any more clock input.
+            if await game.find("任务时间已锁定", (.27, .45, .46, .10), contains=True, score=.85):
+                return None
             target_pt = _dial_point(target_hour)
             await game.tap(target_pt[0], target_pt[1], settle=.25)
         time_hits = await game.texts(TIME_DIAL_OCR_ROI, fresh=True)
@@ -631,6 +650,11 @@ async def stage_set_camp_time(game, *, target_hour: int = 10, weather: str | Non
     if confirm:
         await game.tap(confirm.x, confirm.y, settle=1.0)
         confirmed = True
+    await _close_camp_clock(game, confirmed=confirmed)
+    return {"target_hour": target_hour, "weather": weather, "observed_time": list(observed_time), "confirmed": confirmed}
+
+
+async def _close_camp_clock(game, *, confirmed):
     # The clock can ignore close inputs throughout its time-change animation.
     close_deadline = time.monotonic() + (30 if confirmed else 8)
     while time.monotonic() < close_deadline:
@@ -645,7 +669,6 @@ async def stage_set_camp_time(game, *, target_hour: int = 10, weather: str | Non
     else:
         await safe_abort(game, "map_not_ready", "调时后未确认已返回大世界",
                          evidence_label="overworld_v2_time_exit_failed")
-    return {"target_hour": target_hour, "weather": weather, "observed_time": list(observed_time), "confirmed": confirmed}
 
 
 async def _read_wanted_frame(game) -> tuple[bool, int, np.ndarray]:

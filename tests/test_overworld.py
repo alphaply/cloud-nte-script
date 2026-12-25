@@ -272,6 +272,57 @@ def test_phone_states(words, enabled, expected):
     assert phone_state(words, enabled) == expected
 
 
+@pytest.mark.parametrize(("screens", "clicks"), [
+    (["loading"], 1),
+    (["dimmed"], 1),
+    (["other_panel"], 1),
+    (["phone", "loading"], 2),
+    (["phone", "phone", "loading"], 3),
+    (["phone", "phone", "phone"], 3),
+])
+async def test_phone_gate_retries_only_a_confirmed_enabled_phone_panel(monkeypatch, screens, clicks):
+    navigation = overworld_navigation
+    monkeypatch.setattr(navigation, "open_map", AsyncMock())
+    monkeypatch.setattr(navigation, "find_north", AsyncMock(return_value=(600, 400)))
+    monkeypatch.setattr(navigation, "select_map_point", AsyncMock())
+    monkeypatch.setattr(navigation.asyncio, "sleep", AsyncMock())
+    states = iter(["phone", *screens])
+    state = None
+
+    async def capture(*, fresh):
+        nonlocal state
+        assert fresh
+        state = next(states)
+        fill = 90 if state == "dimmed" else 200
+        return SimpleNamespace(width=800, height=450, pixels=np.full((450, 800, 3), fill, np.uint8))
+
+    async def find(label, region, **options):
+        if label == "电话亭":
+            assert region == navigation.PANEL and options["contains"]
+            return state == "phone"
+        assert label == "传送" and region == navigation.BUTTON and options["score"] == .85
+        if state != "loading":
+            return SimpleNamespace(x=.85 + game.tap.await_count * .001, y=.89)
+
+    game = SimpleNamespace(ctx=SimpleNamespace(log=lambda _: None), frame=capture, find=find,
+                           texts=AsyncMock(return_value=[]), tap=AsyncMock(), wait_map=AsyncMock(),
+                           capture_evidence=AsyncMock())
+    confirm = AsyncMock()
+    if screens[-1] == "phone":
+        with pytest.raises(TaskError, match="三次点击"):
+            await navigation.phone_gate(game, after_teleport=confirm)
+        game.capture_evidence.assert_awaited_once()
+        confirm.assert_not_awaited()
+        game.wait_map.assert_not_awaited()
+        assert not game.overworld_phone_spawn
+    else:
+        assert await navigation.phone_gate(game, after_teleport=confirm) == "active"
+        confirm.assert_awaited_once()
+        game.wait_map.assert_awaited_once()
+        assert game.overworld_phone_spawn
+    assert [call.args for call in game.tap.await_args_list] == [(.85 + i * .001, .89) for i in range(clicks)]
+
+
 @pytest.mark.asyncio
 async def test_locked_booth_skips_before_team_or_vehicle(monkeypatch):
     config = RoutineConfig()

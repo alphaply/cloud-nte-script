@@ -173,6 +173,33 @@ def phone_state(words, can_teleport):
     return "unknown"
 
 
+async def phone_teleport_button(game):
+    frame = await game.frame(fresh=True)
+    button = await game.find("传送", BUTTON, score=.85)
+    if button:
+        # The enabled control has a light fill and dark text.
+        px, py = int(button.x * frame.width), int(button.y * frame.height)
+        patch = frame.pixels[py-3:py+4, px+int(.035*frame.width):px+int(.055*frame.width)]
+        if patch.size and np.mean(patch) > 145:
+            return button
+    return None
+
+
+async def tap_phone_teleport(game, button):
+    for attempt in range(3):
+        await game.tap(button.x, button.y)
+        # tap already waits .8 s. Only a fresh, still-enabled phone panel
+        # warrants another click. Loading and confirmation dialogs end retries.
+        await asyncio.sleep(.6)
+        button = await phone_teleport_button(game)
+        if not button or not await game.find("电话亭", PANEL, contains=True):
+            return
+        if attempt < 2:
+            game.ctx.log(f"电话亭传送按钮仍可用，重新点击 {attempt + 2}/3")
+    await game.capture_evidence("overworld_phone_teleport_stalled", fresh=False, required=True)
+    raise TaskError("overworld_phone_teleport_stalled", "三次点击后仍停留在电话亭传送页")
+
+
 async def select_map_point(game, x, y, title, *, allow_map_label=True):
     if not await tap_landmark(game, (x, y), "phone" if title == "电话亭" else "camp"):
         raise TaskError("overworld_map_location", f"请重新定位{title}图标")
@@ -203,21 +230,14 @@ async def phone_gate(game, *, teleport=True, depart_if_here=False, map_open=Fals
             raise
         await game.capture_evidence("overworld_phone_unknown", required=True)
         raise TaskError("overworld_phone_unknown", "电话亭状态未确认", details=error.details) from error
-    frame = await game.frame(fresh=True)
-    button = await game.find("传送", BUTTON, score=.85)
-    bright = False
-    if button:
-        # The enabled control has a light fill and dark text.
-        px, py = int(button.x * frame.width), int(button.y * frame.height)
-        patch = frame.pixels[py-3:py+4, px+int(.035*frame.width):px+int(.055*frame.width)]
-        bright = bool(patch.size and np.mean(patch) > 145)
+    button = await phone_teleport_button(game)
     labels = await game.texts((.715, .16, .277, .77))
-    state = phone_state([h.text for h in labels if h.score >= .78], bright)
+    state = phone_state([h.text for h in labels if h.score >= .78], button is not None)
     if state == "unknown":
         await game.capture_evidence("overworld_phone_unknown", required=True)
         raise TaskError("overworld_phone_unknown", "电话亭状态未确认")
     if state == "active" and (teleport or here):
-        await game.tap(button.x, button.y)
+        await tap_phone_teleport(game, button)
         if after_teleport is not None:
             await after_teleport()
         await game.wait_map()

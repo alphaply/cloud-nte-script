@@ -4222,19 +4222,21 @@ async def test_stage_prepare_recovers_from_detention_and_skips_redundant_telepor
     assert res["arrival"] == "演训场南侧电话亭"
     leave_mock.assert_awaited_once_with(game, teleport=True)
     phone_mock.assert_not_awaited()
+    workflow.clear_quest.assert_awaited_once_with(game)
 
 
 @pytest.mark.asyncio
-async def test_stage_prepare_cancels_revive_prompt_and_teleports_before_switching(monkeypatch):
+async def test_stage_prepare_teleports_before_clearing_quest_and_switching(monkeypatch):
     from cloud_nte.game.modules.overworld_v2 import detention
 
     game = _make_fake_game()
     game.find.side_effect = [TextHit("使用复活道具", .98, .5, .23, .1, .02), None]
     monkeypatch.setattr(detention, "detention_entry", AsyncMock(return_value=False))
-    monkeypatch.setattr(workflow, "clear_quest", AsyncMock())
     sequence = Mock()
     sequence.attach_mock(game.click_text, "cancel")
     sequence.teleport = AsyncMock(return_value="active")
+    sequence.clear = AsyncMock()
+    monkeypatch.setattr(workflow, "clear_quest", sequence.clear)
     sequence.party = AsyncMock(return_value={"slot": 1, "members": ["残虹"]})
     sequence.switch = AsyncMock()
     monkeypatch.setattr(workflow, "phone_gate", sequence.teleport)
@@ -4245,8 +4247,20 @@ async def test_stage_prepare_cancels_revive_prompt_and_teleports_before_switchin
 
     assert result["arrival"] == "演训场南侧电话亭"
     assert sequence.mock_calls == [call.cancel("取消", (.18, .58, .36, .22), timeout=4),
-                                   call.teleport(game, teleport=True), call.party(game, ANY), call.switch(game)]
+                                   call.teleport(game, teleport=True), call.clear(game),
+                                   call.party(game, ANY), call.switch(game)]
     assert sequence.party.call_args.args[1].canhong_slot == 1
+
+
+async def test_stage_prepare_leaves_quest_untouched_if_booth_is_locked(monkeypatch):
+    from cloud_nte.game.modules.overworld_v2 import detention
+
+    game = _make_fake_game()
+    monkeypatch.setattr(detention, "detention_entry", AsyncMock(return_value=False))
+    monkeypatch.setattr(workflow, "phone_gate", AsyncMock(return_value="locked"))
+    monkeypatch.setattr(workflow, "clear_quest", AsyncMock())
+    assert (await workflow.stage_prepare(game))["arrival"] is None
+    workflow.clear_quest.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -6764,6 +6778,32 @@ async def test_daylight_phone_shortcut_requires_a_fresh_field_before_escape(monk
         game.press.assert_awaited_once_with("Escape", settle=.5)
         game.phone.assert_not_awaited()
     assert game.tap.await_args_list[0].args == pytest.approx((.93, .571))
+
+
+@pytest.mark.parametrize("locked_again", [False, True])
+async def test_daylight_only_retries_an_explicit_quest_time_lock_once(monkeypatch, locked_again):
+    game = _make_fake_game()
+    game.current.stale = False
+    monkeypatch.setattr(workflow, "field_hud", lambda _: False)
+    close = AsyncMock()
+    clear = AsyncMock()
+    monkeypatch.setattr(workflow, "_close_camp_clock", close)
+    monkeypatch.setattr(workflow, "clear_quest", clear)
+    game.find.side_effect = lambda label, *a, **kw: TextHit(label, .99, .9, .63, .06, .03)
+    game.texts.side_effect = [[], [] if locked_again else [TextHit("12:00", .99, .5, .44, .1, .03)]]
+    if locked_again:
+        with pytest.raises(TaskError, match="任务追踪仍锁定"):
+            await workflow.stage_set_camp_time(game, daylight=True)
+        assert close.await_count == 1
+        assert game.tap.await_count == 2  # only the two weather selections
+    else:
+        result = await workflow.stage_set_camp_time(game, daylight=True)
+        assert result["observed_time"] == [12, 0] and result["confirmed"]
+        assert close.await_count == 2
+        assert game.tap.await_count == 3  # weather twice, one confirmation
+    assert close.await_args_list[0].kwargs == {"confirmed": False}
+    clear.assert_awaited_once_with(game)
+    game.drag.assert_not_awaited()
 
 
 @pytest.mark.parametrize("after_sweep", ["12:00", "11:59", "15:00"])
