@@ -10,9 +10,9 @@ WebUI 默认只展示战斗模式、单场时限、闪避和传送恢复。「�
 
 ## 获取角色策略
 
-在「队伍适配与角色档案」点「获取角色策略」。先选择一套[教学方案](https://alphaply.github.io/cloud-nte-docs/strategies/)，展开「查看其余角色」可对照全部参考参数。应用只改当前草稿。时段里的改动还要点「应用时段」和「保存周计划」，下一次任务开始时才生效。
+在「队伍适配与角色档案」点「获取角色策略」。先选择一套[教学方案](https://cloudnte.netlify.app/strategies/)（[GitHub Pages 备用站](https://alphaply.github.io/cloud-nte-docs/strategies/)），展开「查看其余角色」可对照全部参考参数。应用只改当前草稿。时段里的改动还要点「应用时段」和「保存周计划」，下一次任务开始时才生效。
 
-本地目录随程序发布。点击「从文档站更新」才会从浏览器读取 [公开策略目录](https://alphaply.github.io/cloud-nte-docs/downloads/strategies.json)，不附加账号、当前配置或登录凭据。格式或内置资源版本不匹配、超时和读取失败时可继续使用原方案。方案只允许调整已知角色的基础出招参数。新增角色可通过 JSON 导入。
+本地教学方案随程序发布。可在「系统设置 → 在线资源」点「保存并立即同步」更新角色档案。默认先访问 Netlify 主站，再尝试 GitHub Pages 备用站，同步失败时保留上次有效目录。可直接查看[公开策略目录](https://cloudnte.netlify.app/downloads/strategies.json)或[备用站副本](https://alphaply.github.io/cloud-nte-docs/downloads/strategies.json)。方案只允许调整已知角色的基础出招参数。新增角色可通过 JSON 导入。
 
 ## 导入与恢复
 

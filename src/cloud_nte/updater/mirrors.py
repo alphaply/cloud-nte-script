@@ -10,6 +10,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -21,6 +22,7 @@ from cloud_nte.updater.models import (
     GITHUB_API_LATEST_URL,
     GITHUB_LATEST_JSON_URL,
     ReleaseInfo,
+    normalize_docs_override,
     validate_optional_http_url,
 )
 
@@ -62,14 +64,20 @@ def apply_mirror_prefix(prefix: str, github_url: str) -> str:
     return f"{clean.rstrip('/')}/{github_url}"
 
 
-def _dedupe_mirrors(candidates: Iterable[str]) -> list[str]:
+def github_mirror_candidates(
+    candidates: Iterable[str] = (), *, custom_mirror: str = ""
+) -> list[str]:
+    """Honor explicit overrides, then try usable automatic mirrors in order."""
     result: list[str] = []
     seen: set[str] = set()
-    for raw in candidates:
+    for raw in (custom_mirror, *candidates):
         if not raw or not isinstance(raw, str):
             continue
         try:
             normalized = validate_optional_http_url(raw, allow_template=True)
+            # Older mirrors.json files and cached lists still advertise this failing TLS host.
+            if raw != custom_mirror and urlsplit(normalized).hostname == "ghfast.top":
+                continue
         except ValueError:
             continue
         if normalized and normalized not in seen:
@@ -104,7 +112,7 @@ def _parse_mirrors_doc(data: dict) -> list[str]:
             url = entry.get("url") or entry.get("prefix")
             if isinstance(url, str):
                 extracted.append(url)
-    return _dedupe_mirrors(extracted)
+    return github_mirror_candidates(extracted)
 
 
 def _parse_release_info(data: dict) -> ReleaseInfo:
@@ -180,7 +188,10 @@ def _docs_candidate_bases(docs_manifest_url: str) -> tuple[list[str], list[str]]
     """Return (mirrors_json_urls, latest_json_urls) in priority order."""
     mirrors_urls: list[str] = []
     latest_urls: list[str] = []
-    custom = docs_manifest_url.strip()
+    try:
+        custom = normalize_docs_override(docs_manifest_url)
+    except ValueError:
+        custom = ""
     if custom:
         if custom.endswith(".json"):
             if custom.endswith("mirrors.json"):
@@ -226,7 +237,7 @@ def discover_latest_release(
     dynamic_mirrors: list[str] = []
     try:
         # 1. User custom mirror first if explicitly configured.
-        custom_list = _dedupe_mirrors([custom_mirror])
+        custom_list = github_mirror_candidates(custom_mirror=custom_mirror)
         if custom_list:
             prefix = custom_list[0]
             url = apply_mirror_prefix(prefix, github_latest_url)
@@ -267,7 +278,7 @@ def discover_latest_release(
                 errors.append(f"docs-latest({l_url}): {type(exc).__name__}")
 
         # 3. Dynamic mirrors + built-in domestic GitHub acceleration mirrors.
-        mirror_pool = _dedupe_mirrors([*dynamic_mirrors, *builtin_mirrors])
+        mirror_pool = github_mirror_candidates([*dynamic_mirrors, *builtin_mirrors])
         for prefix in mirror_pool:
             if prefix in custom_list:
                 continue
@@ -338,7 +349,9 @@ def download_release_archive(
     if not release.download_url:
         raise ValueError("发布清单缺少预构建包下载地址")
 
-    mirrors = _dedupe_mirrors([custom_mirror, *dynamic_mirrors, *builtin_mirrors])
+    mirrors = github_mirror_candidates(
+        [*dynamic_mirrors, *builtin_mirrors], custom_mirror=custom_mirror
+    )
     candidates: list[tuple[str | None, str]] = []
     if release.download_url.startswith("https://github.com/"):
         for prefix in mirrors:

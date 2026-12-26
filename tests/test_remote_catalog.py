@@ -9,11 +9,16 @@ import pytest
 from sqlalchemy import select
 
 from cloud_nte.core import remote_catalog as catalog
-from cloud_nte.core.models import RemoteRedeemCode
+from cloud_nte.core.models import AppPreference, RemoteRedeemCode
 from tests.test_catalog_schema import CHARACTER, CODE, HEADER, manifest, synergies
 from tests.test_sharing import share
 
 SETTINGS = "/api/v1/settings/remote-catalog"
+DEFAULTS = [
+    {"label": "Netlify 主站", "url": "https://cloudnte.netlify.app/"},
+    {"label": "GitHub Pages 备用站", "url": "https://alphaply.github.io/cloud-nte-docs/"},
+]
+RETIRED = "https://cnb.cool/alpha.ply/cloud-nte-docs/-/git/raw/docs-dist/"
 SOURCES = [
     {"url": f"https://{host}.example.org/docs/", "label": host} for host in ("main", "backup")
 ]
@@ -52,6 +57,84 @@ def mock_http(monkeypatch, payloads):
     )
 
 
+def test_default_catalog_sites_and_presets(client, app):
+    defaults = client.get(SETTINGS).json()
+    assert defaults["auto_sync"] is True
+    assert defaults["sources"] == defaults["presets"] == DEFAULTS
+    with app.state.sessions() as db:
+        assert db.get(AppPreference, catalog.PREFERENCE) is None
+
+
+def test_old_three_site_settings_migrate_once_without_touching_cache(client, app, settings):
+    original = [
+        {"label": "Netlify 镜像", "url": DEFAULTS[0]["url"]},
+        {"label": "国内直连", "url": RETIRED},
+        {"label": "GitHub Pages", "url": DEFAULTS[1]["url"]},
+    ]
+    proxy = "http://owner:password@localhost:8123/"
+    raw = {"sources": original, "auto_sync": False, "proxy_url": proxy, "proxy_enabled": True}
+    with app.state.sessions.begin() as db:
+        db.add(AppPreference(key=catalog.PREFERENCE, value=raw))
+    cache = settings.data_dir / "remote-catalog"
+    cache.mkdir()
+    marker = cache / "sync_state.json"
+    marker.write_bytes(json.dumps({"source": RETIRED, "version": "previous"}).encode())
+    before = marker.read_bytes()
+
+    expected = {**raw, "sources": [original[0], original[2]]}
+    migrated = client.get(SETTINGS).json()
+    assert {key: migrated[key] for key in expected} == expected
+    assert migrated["presets"] == DEFAULTS
+    assert migrated["status"]["version"] == "previous"
+    assert marker.read_bytes() == before
+    with app.state.sessions() as db:
+        assert db.get(AppPreference, catalog.PREFERENCE).value == expected
+        assert catalog.read_settings(db).model_dump() == expected
+        assert not db.dirty
+    assert client.get(SETTINGS).json() == migrated
+
+
+def test_retired_only_sources_restore_defaults_even_when_auto_sync_disabled(client, app, monkeypatch):
+    raw = {"sources": [RETIRED.rstrip("/"), RETIRED], "auto_sync": False}
+    with app.state.sessions.begin() as db:
+        db.add(AppPreference(key=catalog.PREFERENCE, value=raw))
+    sync = Mock()
+    monkeypatch.setattr(catalog, "sync_now", sync)
+    app.state.controller.sync_catalog()
+    sync.assert_not_called()
+    with app.state.sessions() as db:
+        assert db.get(AppPreference, catalog.PREFERENCE).value == {**raw, "sources": DEFAULTS}
+    assert client.put(SETTINGS, json=raw).json()["sources"] == DEFAULTS
+    assert client.put(SETTINGS, json={"sources": []}).status_code == 422
+
+
+def test_typed_and_unvalidated_sources_use_the_same_retirement_rule(client):
+    sources = [catalog.CatalogSource(url=RETIRED), catalog.CatalogSource(**SOURCES[0])]
+    assert catalog.RemoteCatalogSettings(sources=sources).sources == sources[1:]
+    for malformed in (RETIRED.replace("://", ":/"), RETIRED.replace("/git/", "\\git/")):
+        assert client.put(SETTINGS, json={"sources": [malformed]}).status_code == 422
+
+
+def test_catalog_migration_preserves_custom_urls_order_and_labels(client, app, account, monkeypatch):
+    custom = [
+        {"label": "本地", "url": "https://MY.example.org/docs"},
+        RETIRED + "other/",
+        RETIRED.replace("docs-dist/", "docs-dist-copy/"),
+        RETIRED.replace("https:", "http:"),
+        {"label": "我的备用", "url": DEFAULTS[0]["url"]},
+    ]
+    legacy = " " + RETIRED.replace("cnb.cool", "CNB.COOL:443").rstrip("/") + " "
+    raw = {"sources": [custom[0], legacy, *custom[1:], {"url": RETIRED, "label": "旧地址"}]}
+    with app.state.sessions.begin() as db:
+        db.add(AppPreference(key=catalog.PREFERENCE, value=raw))
+    sync = Mock(return_value={"ok": True})
+    monkeypatch.setattr("cloud_nte.web.redeem.sync_now", sync)
+    assert client.post(f"/api/v1/accounts/{account['id']}/redeem-codes/sync").json()["ok"]
+    assert sync.call_args.args[2].sources == catalog.RemoteCatalogSettings(sources=custom).sources
+    with app.state.sessions() as db:
+        assert db.get(AppPreference, catalog.PREFERENCE).value == {"sources": custom}
+
+
 def test_concurrent_probe_and_priority_fallback(client, settings, monkeypatch):
     docs = snapshot()
     barrier = threading.Barrier(2, timeout=3)
@@ -72,13 +155,6 @@ def test_concurrent_probe_and_priority_fallback(client, settings, monkeypatch):
         return httpx.Response(200, content=docs[request.url.path.split("/")[-1]])
 
     mock_http(monkeypatch, respond)
-    defaults = client.get(SETTINGS).json()
-    assert defaults["auto_sync"] is True
-    assert [source["url"] for source in defaults["sources"]] == [
-        "https://cloudnte.netlify.app/",
-        "https://cnb.cool/alpha.ply/cloud-nte-docs/-/git/raw/docs-dist/",
-        "https://alphaply.github.io/cloud-nte-docs/",
-    ]
     config = {
         "sources": SOURCES,
         "auto_sync": True,
@@ -220,27 +296,48 @@ def test_catalog_scheduled_at_startup_then_daily(client, app, monkeypatch):
 
 def test_automatic_failover_and_offline_cache(client, app, settings, monkeypatch, caplog):
     docs = snapshot()
-    hosts = []
+    requests = []
 
     def respond(request):
-        hosts.append(request.url.host)
+        requests.append(str(request.url))
         if request.url.host == "cloudnte.netlify.app":
             raise httpx.ReadTimeout("timeout")
-        if request.url.host == "cnb.cool":
-            raise httpx.ProxyError("private proxy")
         return httpx.Response(200, content=docs[request.url.path.split("/")[-1]])
 
     mock_http(monkeypatch, respond)
     job = app.state.controller.sync_catalog
     job()
-    assert hosts[:3] == ["cloudnte.netlify.app", "cnb.cool", "alphaply.github.io"]
-    mock_http(monkeypatch, Mock(side_effect=httpx.ConnectError("offline")))
+    manifests = [site["url"] + "downloads/manifest.json" for site in DEFAULTS]
+    assert requests[:2] == manifests
+    assert all(url.startswith(DEFAULTS[1]["url"]) for url in requests[1:])
+    assert catalog.load_sync_status(settings.data_dir)["source"] == DEFAULTS[1]["url"]
+    cache = settings.data_dir / "remote-catalog"
+    before = {p.name: p.read_bytes() for p in cache.iterdir()}
+    offline = Mock(side_effect=httpx.ConnectError("offline"))
+    mock_http(monkeypatch, offline)
     job()
+    assert [str(call.args[0].url) for call in offline.call_args_list] == manifests
+    assert before == {p.name: p.read_bytes() for p in cache.iterdir()}
+    with app.state.sessions() as db:
+        assert db.scalar(select(RemoteRedeemCode)).code == CODE["code"]
     monkeypatch.setattr(catalog, "sync_now", Mock(side_effect=httpx.ProxyError("private proxy")))
     job()
     assert caplog.text.count("在线资源自动同步失败") == 2
     assert "private proxy" not in caplog.text
     assert catalog.load_cached_profiles_v2(settings.data_dir).version == HEADER["version"]
+
+
+def test_proxy_credentials_are_redacted_in_probe_sync_and_scheduler(client, app, monkeypatch, caplog):
+    proxy = "http://owner:secret-pass@localhost:8123/"
+    assert client.put(SETTINGS, json={"proxy_url": proxy, "proxy_enabled": True}).is_success
+    mock_http(monkeypatch, Mock(side_effect=httpx.ProxyError(f"failed to connect to {proxy}")))
+    probe = client.post(SETTINGS + "/probe")
+    sync = client.post(SETTINGS + "/sync")
+    app.state.controller.sync_catalog()
+    assert len(probe.json()) == 2 and all(not item["ok"] for item in probe.json())
+    assert not sync.json()["ok"] and "ProxyError" in sync.json()["error"]
+    assert "在线资源自动同步失败" in caplog.text
+    assert "secret-pass" not in probe.text + sync.text + caplog.text
 
 
 def test_daily_sync_defaults_on_and_share_cannot_mutate(client, account, app, monkeypatch):

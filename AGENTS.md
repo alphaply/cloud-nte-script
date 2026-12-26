@@ -59,7 +59,7 @@
 - 功能或修复开发完成并通过本次验收后，默认立即发版：递增版本号，推送提交与 `v*` 标签到 GitHub（或手动触发 `.github/workflows/release.yml`），自动构建主 WebUI 与诊断台静态产物，生成预构建 ZIP、`latest.json`、`SHA256SUMS.txt` 发布至 GitHub Release；本地可用 `uv run python scripts/build_release_zip.py` 验包。用户已授权此流程，无需逐次确认；明确要求暂缓发布或仅做本地验证时按当次要求执行。
 - 每次 Git 发版都从同一提交构建 `linux/amd64` / `linux/arm64` Docker 镜像并推送到 GHCR 仓库 `ghcr.io/alphaply/cloud-nte-script`。镜像标签与 Git 发版标签一致并同步更新 `latest`，`BUILD_SHA` 填写完整提交 SHA。[发版与镜像推送](docs/deployment.md#发版与镜像推送)
 - 自动更新按运行形态分流：`docker` 仅提示镜像更新命令；`git` 仅干净 `main` 分支走 `git merge --ff-only`，非 `main` 或脏工作区自动跳过；`zip` 消费预构建包（免 Node.js），强制校验 SHA256，白名单保护 `data/`、`.data/`、`.env`、`.venv`、`.runtime/` 等用户与运行数据，启动自检失败时自动从 `.update_backup/` 回滚。启动支持 `--no-update` 参数与 `CLOUD_NTE_AUTO_UPDATE=0` 环境变量禁用自动更新。
-- 国内加速镜像节点列表托管在 `cloud-nte-docs` 仓库的 `docs/public/downloads/updater/mirrors.json`（<1KB，推 `main` 即同步 CNB / Netlify / GitHub Pages）；**绝不把大体积 release zip 放进 `cloud-nte-docs` 或 Netlify**。
+- 在线目录与更新清单默认先访问 [Netlify 主站](https://cloudnte.netlify.app/)，失败后尝试 [GitHub Pages 备用站](https://alphaply.github.io/cloud-nte-docs/)。国内加速节点列表由 `cloud-nte-docs` 仓库的 `docs/public/downloads/updater/mirrors.json`（<1KB）维护，推送 `main` 后同步到两站。**预构建 ZIP 只发布到 GitHub Release，禁止放入文档仓库或文档站**。
 - 本地从同一提交重新构建 Compose 镜像。Windows 和 macOS 优先源码运行。更新本地容器时保留已有数据卷、端口和登录配置，确认容器健康后核对管理页面的构建提交。
 - 交付时列出 Git 标签及提交、Release/远端镜像标签及摘要、本地重建结果。远端推送与本地运行状态都核对后再报告发版完成。
 - Git 提交说明使用中文，按 Conventional Commits 约定加 `feat`、`fix` 等类型前缀。

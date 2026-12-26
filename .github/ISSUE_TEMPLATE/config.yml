@@ -6,6 +6,9 @@ contact_links:
   - name: 安全漏洞私密上报（SECURITY.md）
     url: https://github.com/alphaply/cloud-nte-script/blob/main/SECURITY.md
     about: 涉及账号凭证、鉴权或远程控制的安全问题请勿公开提交，请走私密渠道
-  - name: 在线使用手册
-    url: https://alphaply.github.io/cloud-nte-docs/
+  - name: 在线使用手册（Netlify 主站）
+    url: https://cloudnte.netlify.app/
     about: 查看部署、每周计划、清体力与周本及配队策略文档
+  - name: 在线使用手册（GitHub Pages 备用站）
+    url: https://alphaply.github.io/cloud-nte-docs/
+    about: 主站无法访问时，可在备用站查阅相同的手册

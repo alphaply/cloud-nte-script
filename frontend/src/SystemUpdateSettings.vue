@@ -138,7 +138,7 @@ async function checkNow() {
       自定义下载加速镜像前缀（留空使用内置多镜像自动切换）
       <NInput
         v-model:value="updateMirrorUrl"
-        placeholder="例如 https://ghfast.top/（留空自动在内置多路国内镜像与直连间切换）"
+        placeholder="例如 https://gh-proxy.org/（留空自动在加速节点与直连间切换）"
         clearable
       />
     </label>
@@ -147,7 +147,7 @@ async function checkNow() {
       自定义远程更新清单地址（可选）
       <NInput
         v-model:value="docsManifestUrl"
-        placeholder="留空自动使用内置文档站 mirrors.json / latest.json，不可达时自动降级"
+        placeholder="默认先访问 Netlify 主站，失败后尝试 GitHub Pages 备用站"
         clearable
       />
     </label>

@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from cloud_nte.updater.environment import inspect_git_workspace
-from cloud_nte.updater.mirrors import apply_mirror_prefix
+from cloud_nte.updater.mirrors import apply_mirror_prefix, github_mirror_candidates
 from cloud_nte.updater.models import DEFAULT_GITHUB_MIRRORS, load_update_state, save_update_state
 from cloud_nte.updater.versioning import detect_current_version
 
@@ -562,12 +562,10 @@ def apply_git_update(
 
     fetch_targets: list[str] = []
     if origin_url.startswith("https://github.com/"):
-        seen: set[str] = set()
-        for prefix in [custom_mirror, *dynamic_mirrors, *DEFAULT_GITHUB_MIRRORS]:
-            p = (prefix or "").strip()
-            if p and p not in seen:
-                seen.add(p)
-                fetch_targets.append(apply_mirror_prefix(p, origin_url))
+        mirrors = github_mirror_candidates(
+            [*dynamic_mirrors, *DEFAULT_GITHUB_MIRRORS], custom_mirror=custom_mirror
+        )
+        fetch_targets.extend(apply_mirror_prefix(prefix, origin_url) for prefix in mirrors)
     fetch_targets.append("origin")
 
     fetched = False

@@ -118,7 +118,7 @@ def install_system_routes(app):
     catalog = "/api/v1/settings/remote-catalog"
 
     def current_settings():
-        with app.state.sessions() as db:
+        with app.state.sessions.begin() as db:
             return read_settings(db)
 
     @app.get(catalog)

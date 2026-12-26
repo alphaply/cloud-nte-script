@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-
 from fastapi import HTTPException
 from sqlalchemy import select
 
@@ -15,7 +13,8 @@ from cloud_nte.updater.models import (
     UpdateApplyResponse,
     UpdateSettingsInput,
     UpdateStatusView,
-    validate_optional_http_url,
+    normalize_docs_override,
+    resolve_update_settings,
 )
 from cloud_nte.updater.service import UpdaterService
 
@@ -23,28 +22,16 @@ from cloud_nte.updater.service import UpdaterService
 def read_updater_settings(db) -> UpdateSettingsInput:
     row = db.get(AppPreference, PREFERENCE_KEY)
     raw = dict(row.value) if row and isinstance(row.value, dict) else {}
-    try:
-        settings = UpdateSettingsInput.model_validate(raw)
-    except ValueError:
-        settings = UpdateSettingsInput()
-
-    env_mirror = (os.environ.get("CLOUD_NTE_UPDATE_MIRROR") or "").strip()
-    if env_mirror and not settings.update_mirror_url:
+    url = raw.get("docs_manifest_url")
+    if isinstance(url, str) and url.strip():
         try:
-            settings = settings.model_copy(
-                update={"update_mirror_url": validate_optional_http_url(env_mirror, allow_template=True)}
-            )
+            if not normalize_docs_override(url):
+                # Persist only the removal, never the effective environment overrides.
+                raw["docs_manifest_url"] = ""
+                row.value = raw
         except ValueError:
             pass
-    env_docs = (os.environ.get("CLOUD_NTE_UPDATE_DOCS_URL") or "").strip()
-    if env_docs and not settings.docs_manifest_url:
-        try:
-            settings = settings.model_copy(
-                update={"docs_manifest_url": validate_optional_http_url(env_docs, allow_template=False)}
-            )
-        except ValueError:
-            pass
-    return settings
+    return resolve_update_settings(raw)
 
 
 def update_busy_reason(app) -> str | None:
@@ -71,7 +58,7 @@ def install_updater_routes(app) -> None:
         return created
 
     def current_settings() -> UpdateSettingsInput:
-        with app.state.sessions() as db:
+        with app.state.sessions.begin() as db:
             return read_updater_settings(db)
 
     @app.get("/api/v1/system/update", response_model=UpdateStatusView)

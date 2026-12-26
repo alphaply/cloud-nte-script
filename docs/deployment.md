@@ -110,6 +110,12 @@ Windows 双击 `Start-CloudNTE.cmd`，macOS 双击 `Start.command`，Linux 双�
 - **跳过或固定版本**：启动时传 `--no-update`，或设置环境变量 `CLOUD_NTE_AUTO_UPDATE=0`；也可在 WebUI「系统设置」调整自动更新开关与自定义镜像前缀。服务运行期间不会自行重启，需等任务结束并关闭旧窗口后再启动。
 - **从旧 ZIP 迁移**：等任务完成，关闭旧服务，备份旧目录中的 `.data/`；解压新版预构建 ZIP 后放回 `.data/` 启动即可，原有外置 `--data-dir` 路径继续沿用。
 
+### 在线目录与更新清单
+
+默认先访问 [Netlify 主站](https://cloudnte.netlify.app/)，失败后尝试 [GitHub Pages 备用站](https://alphaply.github.io/cloud-nte-docs/)。在「系统设置 → 在线资源」可调整目录来源和顺序。升级时只移除已退役的分发地址，保留其他来源、代理和自动同步设置。移除后没有可用条目时恢复双站默认值。两站离线时仍保留上次同步的本地目录。
+
+自动更新分别按主备顺序读取 `downloads/updater/mirrors.json` 和 `downloads/updater/latest.json`。在「系统设置 → 自动更新」填写自定义清单地址可优先使用指定站点根地址或单个 JSON 文件。留空时读取 `CLOUD_NTE_UPDATE_DOCS_URL`，已退役的地址按留空处理。未取得版本清单时，更新器依次尝试可用的 GitHub 加速节点、GitHub Release 直连和 GitHub API。
+
 ## Docker Compose
 
 单文件部署只需一份 [compose.yaml](../compose.yaml)，端口、镜像版本、环境变量与日志轮转均在同一文件维护。需要 Linux 容器及支持 `up --wait` 的 Docker Compose v2。从 `v0.1.4.46` 起，同一发行标签提供 `linux/amd64` 和 `linux/arm64`。新版单文件 Compose 由 Docker 根据宿主机选择架构。Intel 和 AMD 使用固定版本 Chrome，ARM64 NAS 与 Apple Silicon 使用 Debian Chromium。
@@ -269,7 +275,7 @@ docker compose -p nte-arm64 down
 本项目默认在功能或修复通过验收后直接发版。维护者递增版本号，将提交和 `v*` 版本标签推送到 GitHub（或手动触发 `.github/workflows/release.yml`），并在同一次发布中同步 GitHub Release 预构建包与 GHCR 镜像。用户明确指定仅做本地验证或暂缓发布时，按当次要求执行。
 
 - **GitHub Release 预构建包**：推送 `v*` 标签或触发 `.github/workflows/release.yml` 后，CI 自动构建主 WebUI 与诊断台静态产物，生成预构建 ZIP、`latest.json` 与 `SHA256SUMS.txt` 并发布到 GitHub Release。本地发版前可执行 `uv run python scripts/build_release_zip.py` 验包。
-- **国内加速镜像清单**：加速节点列表托管在 `cloud-nte-docs` 仓库的 `docs/public/downloads/updater/mirrors.json`（体积 <1KB，推送 `main` 即同步 CNB / Netlify / GitHub Pages）。**绝不将大体积 release zip 放进 `cloud-nte-docs` 或 Netlify**。
+- **国内加速镜像清单**由 `cloud-nte-docs` 仓库的 `docs/public/downloads/updater/mirrors.json`（体积 <1KB）维护。推送 `main` 后同步到 [Netlify 主站](https://cloudnte.netlify.app/downloads/updater/mirrors.json) 和 [GitHub Pages 备用站](https://alphaply.github.io/cloud-nte-docs/downloads/updater/mirrors.json)。**预构建 ZIP 只发布到 GitHub Release，禁止放入文档仓库或文档站**。
 - **GHCR Docker 镜像**：从同一 Git 标签指向的提交同时构建 `linux/amd64` 和 `linux/arm64` 镜像，将完整提交 SHA 作为 `BUILD_SHA` 写入镜像。以同名版本标签推送至 `ghcr.io/alphaply/cloud-nte-script`，同时将 `latest` 标签更新到同一摘要。发版时核对两个标签的清单摘要、两个架构的版本与提交，以及管理页的构建提交。单文件 [compose.yaml](../compose.yaml) 默认追踪 `latest`。
 
 手动推送前，执行 `docker login ghcr.io -u <GitHub 用户名>`，在密码提示中输入带 `write:packages` 权限的 GitHub Personal Access Token (classic)。[GHCR 认证说明](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry)

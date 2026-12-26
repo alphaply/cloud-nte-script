@@ -24,18 +24,12 @@ from cloud_nte.core.catalog_schema import (
     SynergiesCatalog,
     version_parts,
 )
+from cloud_nte.core.docs_sites import DOCS_SITES, RETIRED_DOCS_BASE
 from cloud_nte.core.models import AppPreference, RemoteRedeemCode
 from cloud_nte.core.schemas import StrictModel
 
 PREFERENCE = "remote_catalog"
-DEFAULT_SOURCES = (
-    {"label": "Netlify 镜像", "url": "https://cloudnte.netlify.app/"},
-    {
-        "label": "CNB 国内直连",
-        "url": "https://cnb.cool/alpha.ply/cloud-nte-docs/-/git/raw/docs-dist/",
-    },
-    {"label": "GitHub Pages", "url": "https://alphaply.github.io/cloud-nte-docs/"},
-)
+DEFAULT_SOURCES = tuple({"label": label, "url": url} for label, url in DOCS_SITES)
 _DOCUMENTS = {
     "profiles_v2": (ProfilesV2Pack, "profiles"),
     "synergies": (SynergiesCatalog, "reactions"),
@@ -70,9 +64,13 @@ class CatalogSource(StrictModel):
         return _http_url(value)
 
 
+def _default_sources():
+    return [CatalogSource(**source) for source in DEFAULT_SOURCES]
+
+
 class RemoteCatalogSettings(StrictModel):
     sources: list[CatalogSource] = Field(
-        default_factory=lambda: [CatalogSource(**s) for s in DEFAULT_SOURCES],
+        default_factory=_default_sources,
         min_length=1,
         max_length=8,
     )
@@ -87,6 +85,11 @@ class RemoteCatalogSettings(StrictModel):
             return [{"url": item} if isinstance(item, str) else item for item in values]
         return values
 
+    @field_validator("sources")
+    @classmethod
+    def active_sources(cls, sources):
+        return [s for s in sources if s.url != RETIRED_DOCS_BASE] or _default_sources()
+
     @model_validator(mode="after")
     def check_proxy(self):
         if self.proxy_url:
@@ -97,8 +100,19 @@ class RemoteCatalogSettings(StrictModel):
 
 
 def read_settings(db) -> RemoteCatalogSettings:
+    """Read in a transaction so the first reader can retire old entries permanently."""
     row = db.get(AppPreference, PREFERENCE)
-    return RemoteCatalogSettings.model_validate(row.value if row else {})
+    raw = row.value if row else {}
+    settings = RemoteCatalogSettings.model_validate(raw)
+    if sources := raw.get("sources"):
+        # Keep the original strings, labels and proxy settings exactly as saved.
+        kept = [
+            item for item in sources
+            if _http_url(item if isinstance(item, str) else item["url"]) != RETIRED_DOCS_BASE
+        ]
+        if len(kept) != len(sources):
+            row.value = {**raw, "sources": kept or list(DEFAULT_SOURCES)}
+    return settings
 
 
 def _client(settings):

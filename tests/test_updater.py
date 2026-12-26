@@ -14,7 +14,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from cloud_nte.core.models import Run
+from cloud_nte.core.models import AppPreference, Run
 from cloud_nte.updater.apply import (
     BACKUP_DIRNAME,
     apply_git_update,
@@ -27,21 +27,33 @@ from cloud_nte.updater.apply import (
 from cloud_nte.updater.environment import detect_install_mode, inspect_git_workspace
 from cloud_nte.updater.mirrors import (
     ChecksumError,
+    _docs_candidate_bases,
     apply_mirror_prefix,
     discover_latest_release,
     download_release_archive,
+    github_mirror_candidates,
 )
 from cloud_nte.updater.models import (
+    DEFAULT_DOCS_BASES,
+    DEFAULT_GITHUB_MIRRORS,
     DOCKER_UPDATE_COMMAND,
+    GITHUB_API_LATEST_URL,
+    GITHUB_LATEST_JSON_URL,
+    PREFERENCE_KEY,
     ReleaseInfo,
     UpdateSettingsInput,
     load_update_state,
+    read_settings_from_sqlite,
     save_update_state,
 )
 from cloud_nte.updater.service import UpdaterService
 from cloud_nte.updater.versioning import compare_versions, detect_current_version, is_newer
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
+DOCS_BASES = ("https://cloudnte.netlify.app/", "https://alphaply.github.io/cloud-nte-docs/")
+MIRRORS_URLS = [base + "downloads/updater/mirrors.json" for base in DOCS_BASES]
+LATEST_URLS = [base + "downloads/updater/latest.json" for base in DOCS_BASES]
+RETIRED = "https://cnb.cool/alpha.ply/cloud-nte-docs/-/git/raw/docs-dist/"
 
 
 def _load_packager():
@@ -230,6 +242,130 @@ def test_install_mode_detection_docker_git_zip(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+def test_docs_candidates_default_order_overrides_and_deduplication():
+    assert DEFAULT_DOCS_BASES == DOCS_BASES
+    assert _docs_candidate_bases("") == (MIRRORS_URLS, LATEST_URLS)
+    custom = "https://custom.example/site"
+    assert _docs_candidate_bases(custom) == (
+        [custom + "/downloads/updater/mirrors.json", *MIRRORS_URLS],
+        [custom + "/downloads/updater/latest.json", *LATEST_URLS],
+    )
+    assert _docs_candidate_bases(custom + "/mirrors.json") == (
+        [custom + "/mirrors.json", *MIRRORS_URLS],
+        LATEST_URLS,
+    )
+    assert _docs_candidate_bases(custom + "/latest.json") == (
+        MIRRORS_URLS,
+        [custom + "/latest.json", *LATEST_URLS],
+    )
+    assert _docs_candidate_bases(DOCS_BASES[0].rstrip("/")) == (MIRRORS_URLS, LATEST_URLS)
+    assert _docs_candidate_bases(" HTTPS://CLOUDNTE.NETLIFY.APP:443 ") == (MIRRORS_URLS, LATEST_URLS)
+    assert _docs_candidate_bases(DOCS_BASES[1]) == (MIRRORS_URLS[::-1], LATEST_URLS[::-1])
+    assert _docs_candidate_bases(MIRRORS_URLS[1]) == (MIRRORS_URLS[::-1], LATEST_URLS)
+    assert _docs_candidate_bases(LATEST_URLS[1]) == (MIRRORS_URLS, LATEST_URLS[::-1])
+
+
+@pytest.mark.parametrize(
+    "suffix", ["", "downloads/updater/mirrors.json", "downloads/updater/latest.json"]
+)
+def test_retired_docs_override_falls_back_at_startup_and_in_webui(
+    client, app, settings, monkeypatch, suffix
+):
+    retired = RETIRED.replace("cnb.cool", "CNB.COOL:443") + suffix
+    raw = {"docs_manifest_url": retired.rstrip("/"), "auto_update_on_start": False}
+    with app.state.sessions.begin() as db:
+        db.add(AppPreference(key=PREFERENCE_KEY, value=raw))
+    monkeypatch.setenv("CLOUD_NTE_RUNTIME", "docker")
+    monkeypatch.setenv("CLOUD_NTE_UPDATE_DOCS_URL", retired)
+    monkeypatch.setenv("CLOUD_NTE_UPDATE_MIRROR", "https://mirror.example")
+    assert _docs_candidate_bases(retired) == (MIRRORS_URLS, LATEST_URLS)
+    startup = read_settings_from_sqlite(settings.data_dir)
+    assert startup.docs_manifest_url == "" and not startup.auto_update_on_start
+    assert startup.update_mirror_url == "https://mirror.example/"
+    with app.state.sessions() as db:
+        assert db.get(AppPreference, PREFERENCE_KEY).value == raw  # Startup is read-only.
+    path = "/api/v1/system/update"
+    status = client.get(path).json()
+    assert {key: status[key] for key in startup.model_dump()} == startup.model_dump()
+    with app.state.sessions() as db:
+        assert db.get(AppPreference, PREFERENCE_KEY).value == {**raw, "docs_manifest_url": ""}
+    assert client.post(path + "/settings", json=raw).json()["docs_manifest_url"] == ""
+
+
+def test_update_docs_custom_settings_take_precedence_over_environment(
+    client, app, settings, monkeypatch
+):
+    monkeypatch.setenv("CLOUD_NTE_RUNTIME", "docker")
+    monkeypatch.setenv("CLOUD_NTE_UPDATE_DOCS_URL", "https://env.example/docs")
+    monkeypatch.setenv("CLOUD_NTE_UPDATE_MIRROR", "ftp://invalid")
+    path = "/api/v1/system/update"
+    for custom in ("", RETIRED.replace("docs-dist/", "docs-dist-custom/")):
+        with app.state.sessions.begin() as db:
+            db.merge(AppPreference(key=PREFERENCE_KEY, value={"docs_manifest_url": custom}))
+        startup = read_settings_from_sqlite(settings.data_dir)
+        assert startup.docs_manifest_url == (custom or "https://env.example/docs/")
+        assert startup.update_mirror_url == ""
+        assert client.get(path).json()["docs_manifest_url"] == startup.docs_manifest_url
+
+
+def test_docs_primary_timeout_falls_back_to_pages_for_both_files():
+    calls = []
+
+    def handler(request):
+        url = str(request.url)
+        calls.append(url)
+        if url.startswith(DOCS_BASES[0]):
+            raise httpx.ConnectTimeout("offline")
+        if url == MIRRORS_URLS[1]:
+            return httpx.Response(200, json={"mirrors": ["https://dynamic.example/"]})
+        if url == LATEST_URLS[1]:
+            return httpx.Response(200, json={"version": "1.2.3"})
+        pytest.fail(f"Unexpected URL {url}")
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        result = discover_latest_release(client=client)
+    assert calls == MIRRORS_URLS + LATEST_URLS
+    assert result.ok and result.source_url == LATEST_URLS[1]
+    assert result.dynamic_mirrors == ["https://dynamic.example/"]
+
+
+@pytest.mark.parametrize("success", ["mirror", "direct", "github-api"])
+def test_both_docs_sites_down_try_github_proxies_then_direct(success):
+    calls = []
+    proxies = [prefix + GITHUB_LATEST_JSON_URL for prefix in DEFAULT_GITHUB_MIRRORS]
+    assert proxies and proxies[0].startswith("https://gh-proxy.org/")
+    candidates = [*proxies, GITHUB_LATEST_JSON_URL, GITHUB_API_LATEST_URL]
+    target = {
+        "mirror": proxies[0],
+        "direct": GITHUB_LATEST_JSON_URL,
+        "github-api": GITHUB_API_LATEST_URL,
+    }[success]
+
+    def handler(request):
+        url = str(request.url)
+        calls.append(url)
+        if url != target:
+            return httpx.Response(503)
+        if url == GITHUB_API_LATEST_URL:
+            return httpx.Response(200, json={"tag_name": "v1.2.3"})
+        return httpx.Response(200, json={"version": "1.2.3"})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        result = discover_latest_release(client=client)
+    assert calls == MIRRORS_URLS + LATEST_URLS + candidates[: candidates.index(target) + 1]
+    assert result.ok and result.source_url == target and result.release.version == "1.2.3"
+    assert result.mirror_used == (DEFAULT_GITHUB_MIRRORS[0] if success == "mirror" else success)
+
+
+def test_old_mirror_lists_skip_tls_failure_but_respect_manual_override():
+    failed = "https://ghfast.top/"
+    good = "https://gh-proxy.org/"
+    cached = [failed, good, good.rstrip("/"), "https://GHFAST.TOP:443/"]
+    assert failed not in DEFAULT_GITHUB_MIRRORS
+    assert github_mirror_candidates(cached) == [good]
+    assert github_mirror_candidates(cached, custom_mirror=failed) == [failed, good]
+
+
 def test_multi_mirror_failover_and_dynamic_docs_mirrors():
     release_doc = {
         "version": "0.1.6.0",
@@ -247,7 +383,9 @@ def test_multi_mirror_failover_and_dynamic_docs_mirrors():
         url = str(request.url)
         calls.append(url)
         if url.endswith("downloads/updater/mirrors.json"):
-            return httpx.Response(200, json={"mirrors": ["https://dyn-mirror.example/"]})
+            return httpx.Response(
+                200, json={"mirrors": ["https://ghfast.top/", "https://dyn-mirror.example/"]}
+            )
         if url.endswith("downloads/updater/latest.json"):
             return httpx.Response(404)
         if url.startswith("https://dyn-mirror.example/"):
@@ -270,8 +408,14 @@ def test_multi_mirror_failover_and_dynamic_docs_mirrors():
     assert result.release.version == "0.1.6.0"
     assert result.mirror_used == "https://mirror-2.example/"
     assert result.dynamic_mirrors == ["https://dyn-mirror.example/"]
-    assert any(u.startswith("https://dyn-mirror.example/") for u in calls)
-    assert any(u.startswith("https://mirror-1.example/") for u in calls)
+    assert calls == [
+        "https://docs.example/downloads/updater/mirrors.json",
+        "https://docs.example/downloads/updater/latest.json",
+        *LATEST_URLS,
+        "https://dyn-mirror.example/" + GITHUB_LATEST_JSON_URL,
+        "https://mirror-1.example/" + GITHUB_LATEST_JSON_URL,
+        "https://mirror-2.example/" + GITHUB_LATEST_JSON_URL,
+    ]
 
 
 def test_all_mirrors_unreachable_degrades_silently(tmp_path, monkeypatch):
@@ -295,8 +439,8 @@ def test_all_mirrors_unreachable_degrades_silently(tmp_path, monkeypatch):
 
 def test_apply_mirror_prefix_formats():
     gh = "https://github.com/alphaply/cloud-nte-script/releases/latest/download/latest.json"
-    assert apply_mirror_prefix("https://ghfast.top/", gh) == f"https://ghfast.top/{gh}"
-    assert apply_mirror_prefix("https://ghfast.top", gh) == f"https://ghfast.top/{gh}"
+    assert apply_mirror_prefix("https://mirror.example/", gh) == f"https://mirror.example/{gh}"
+    assert apply_mirror_prefix("https://mirror.example", gh) == f"https://mirror.example/{gh}"
     assert apply_mirror_prefix("https://p.example/?url={url}", gh) == f"https://p.example/?url={gh}"
 
 
@@ -714,13 +858,13 @@ def test_update_api_settings_check_and_busy_guard(client, app, account, tmp_path
             "/api/v1/system/update/settings",
             json={
                 "auto_update_on_start": False,
-                "update_mirror_url": "https://ghfast.top",
+                "update_mirror_url": "https://mirror.example",
                 "docs_manifest_url": "https://cloudnte.netlify.app/",
             },
         )
         assert saved.status_code == 200
         assert saved.json()["auto_update_on_start"] is False
-        assert saved.json()["update_mirror_url"] == "https://ghfast.top/"
+        assert saved.json()["update_mirror_url"] == "https://mirror.example/"
         assert saved.json()["docs_manifest_url"] == "https://cloudnte.netlify.app/"
 
         # POST check
@@ -778,8 +922,8 @@ def test_start_source_skips_nodejs_for_prebuilt_zip(tmp_path, monkeypatch):
 
 
 def test_update_settings_input_validation():
-    cfg = UpdateSettingsInput(auto_update_on_start=True, update_mirror_url="https://ghfast.top")
-    assert cfg.update_mirror_url == "https://ghfast.top/"
+    cfg = UpdateSettingsInput(auto_update_on_start=True, update_mirror_url="https://mirror.example")
+    assert cfg.update_mirror_url == "https://mirror.example/"
     with pytest.raises(ValueError):
         UpdateSettingsInput(update_mirror_url="https://user:pass@evil.example/")
 

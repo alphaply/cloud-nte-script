@@ -9,8 +9,9 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, HttpUrl, field_validator
 
+from cloud_nte.core.docs_sites import DOCS_SITES, RETIRED_DOCS_BASE
 from cloud_nte.core.schemas import StrictModel
 
 InstallMode = Literal["docker", "git", "zip"]
@@ -29,11 +30,7 @@ DEFAULT_GITHUB_MIRRORS: tuple[str, ...] = (
     "https://gh-proxy.com/",
     "https://ghproxy.net/",
 )
-DEFAULT_DOCS_BASES: tuple[str, ...] = (
-    "https://cnb.cool/alpha.ply/cloud-nte-docs/-/git/raw/docs-dist/",
-    "https://cloudnte.netlify.app/",
-    "https://alphaply.github.io/cloud-nte-docs/",
-)
+DEFAULT_DOCS_BASES: tuple[str, ...] = tuple(url for _, url in DOCS_SITES)
 DOCS_MIRRORS_PATH = "downloads/updater/mirrors.json"
 DOCS_LATEST_PATH = "downloads/updater/latest.json"
 DOCKER_UPDATE_COMMAND = "docker compose pull app && docker compose up -d --wait app"
@@ -62,6 +59,15 @@ def validate_optional_http_url(value: str, *, allow_template: bool = False) -> s
     return cleaned.rstrip("/") + ("/" if not cleaned.endswith(".json") else "")
 
 
+def normalize_docs_override(value: str) -> str:
+    """Canonicalize equivalent site URLs and ignore the retired root and files below it."""
+    url = validate_optional_http_url(value)
+    if not url:
+        return ""
+    normalized = str(HttpUrl(url))
+    return "" if normalized.startswith(RETIRED_DOCS_BASE) else normalized
+
+
 class UpdateSettingsInput(StrictModel):
     auto_update_on_start: bool = True
     update_mirror_url: str = Field(default="", max_length=512)
@@ -75,7 +81,7 @@ class UpdateSettingsInput(StrictModel):
     @field_validator("docs_manifest_url")
     @classmethod
     def _validate_docs_url(cls, value: str) -> str:
-        return validate_optional_http_url(value, allow_template=False)
+        return normalize_docs_override(value)
 
 
 class ReleaseInfo(BaseModel):
@@ -181,25 +187,25 @@ def read_settings_from_sqlite(data_dir: Path | None) -> UpdateSettingsInput:
                     conn.close()
             except (sqlite3.Error, OSError, ValueError, TypeError):
                 raw = {}
+    return resolve_update_settings(raw)
+
+
+def resolve_update_settings(raw: dict) -> UpdateSettingsInput:
+    """Use the same validation and environment fallbacks at startup and in the WebUI."""
     try:
         settings = UpdateSettingsInput.model_validate(raw)
     except ValueError:
         settings = UpdateSettingsInput()
 
-    env_mirror = (os.environ.get("CLOUD_NTE_UPDATE_MIRROR") or "").strip()
-    if env_mirror and not settings.update_mirror_url:
+    for field, key in (
+        ("update_mirror_url", "CLOUD_NTE_UPDATE_MIRROR"),
+        ("docs_manifest_url", "CLOUD_NTE_UPDATE_DOCS_URL"),
+    ):
+        value = os.environ.get(key, "").strip()
+        if not value or getattr(settings, field):
+            continue
         try:
-            settings = settings.model_copy(
-                update={"update_mirror_url": validate_optional_http_url(env_mirror, allow_template=True)}
-            )
-        except ValueError:
-            pass
-    env_docs = (os.environ.get("CLOUD_NTE_UPDATE_DOCS_URL") or "").strip()
-    if env_docs and not settings.docs_manifest_url:
-        try:
-            settings = settings.model_copy(
-                update={"docs_manifest_url": validate_optional_http_url(env_docs, allow_template=False)}
-            )
+            settings = UpdateSettingsInput.model_validate({**settings.model_dump(), field: value})
         except ValueError:
             pass
     return settings

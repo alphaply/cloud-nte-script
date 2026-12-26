@@ -1,6 +1,6 @@
 # Cloud NTE · 云异环助手
 
-[在线使用手册](https://alphaply.github.io/cloud-nte-docs/) · [每周计划](https://alphaply.github.io/cloud-nte-docs/guide/week.html) · [清体力与周本](https://alphaply.github.io/cloud-nte-docs/guide/stamina.html) · [配队与出招策略](https://alphaply.github.io/cloud-nte-docs/strategies/) · [公开路线图](ROADMAP.md)
+[在线使用手册（Netlify 主站）](https://cloudnte.netlify.app/) · [每周计划](https://cloudnte.netlify.app/guide/week.html) · [清体力与周本](https://cloudnte.netlify.app/guide/stamina.html) · [配队与出招策略](https://cloudnte.netlify.app/strategies/) · [GitHub Pages 备用站](https://alphaply.github.io/cloud-nte-docs/) · [公开路线图](ROADMAP.md)
 
 基于浏览器自动化与本地视觉识别的**云异环多账号控制面板**。集中管理多账号登录态、云时长余额、每周定时计划、远程验证码接管、消息通知及录像日志导出。
 

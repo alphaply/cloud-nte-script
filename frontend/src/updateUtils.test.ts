@@ -19,7 +19,7 @@ const baseStatus: UpdateStatus = {
   asset_size: 4_500_000,
   last_checked_at: 1735095600,
   last_check_error: null,
-  last_mirror_used: 'https://ghfast.top/',
+  last_mirror_used: 'https://gh-proxy.org/',
   last_rollback: null,
   skipped_failed_versions: [],
   git_branch: null,

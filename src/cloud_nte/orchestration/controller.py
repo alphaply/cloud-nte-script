@@ -200,7 +200,7 @@ class Controller:
 
         # A synchronous job runs in AsyncIOScheduler's executor, not on the web event loop.
         try:
-            with self.sessions() as db:
+            with self.sessions.begin() as db:
                 settings = read_settings(db)
             if not settings.auto_sync:
                 return

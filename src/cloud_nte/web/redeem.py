@@ -170,7 +170,7 @@ def install_redeem_routes(app):
 
     @app.post(base + "/sync")
     def sync_codes(account_id: str):
-        with app.state.sessions() as db:
+        with app.state.sessions.begin() as db:
             _account(db, account_id)
             settings = read_settings(db)
         with app.state.sessions() as db:
