@@ -43,6 +43,26 @@ it('轨外回执区分计划与实耗，显示零印鉴、出招轴和待核对�
 })
 
 
+it('轨外跳过保留每次印鉴和落败行，不将未核分结果显示成零星', async () => {
+  const details = {
+    team_mode:'game', buff_mode:'skip', record_before:1, record_after:2, record_overwritten:true,
+    protected_stations:{3:3,4:1}, attempts:[
+      {station:1,attempt:1,stars:2,retained:2},
+      {station:1,attempt:2,stars:1,retained:2},
+      {station:2,attempt:1,defeated_lane:'down'},
+    ],
+  }
+  const step = {step:'trackless_realm', name:'轨外之境', status:'skipped', details}
+  const html = (await renderToString(h(RunReport, {runId:'realm',result:{steps:[step]}}))).replace(/<!--.*?-->/g,'')
+  expect(html).toContain('已保存更高印鉴')
+  expect(html).toContain('本次 1/3 · 保留 2/3')
+  expect(html).toContain('下行未通关，已跳过')
+  expect(html).toContain('已满星，已跳过')
+  expect(html).toContain('未授权覆盖，已跳过')
+  expect(html).not.toContain('本次 0/3')
+  expect(html).not.toContain('undefined/3')
+})
+
 const route = '废弃演训场（警车版 v2）'
 function patrol(details: Record<string, unknown>, status='failed') {
   const step = { step:'overworld_v2', name:'警车版', status, message:'未确认角色教学的退出弹窗',

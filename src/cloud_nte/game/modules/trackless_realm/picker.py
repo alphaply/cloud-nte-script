@@ -56,6 +56,41 @@ def same_party(left, right) -> bool:
     )
 
 
+def occupied_slots(pixels, xs, y):
+    """Rarity-colored rims distinguish a partial lineup from an empty row."""
+    yy, xx = np.ogrid[-62:62, -62:62]
+    radius = np.hypot(xx, yy + 2)
+    ring = (radius >= 50) & (radius <= 58)
+    occupied = []
+    for slot, x in enumerate(xs, 1):
+        patch = pixels[y - 62 : y + 62, x - 62 : x + 62, :3]
+        if patch.shape[:2] != ring.shape:
+            continue
+        _, saturation, value = cv2.split(cv2.cvtColor(patch, cv2.COLOR_BGR2HSV))
+        if np.count_nonzero(ring & (saturation > 75) & (value > 150)) >= 600:
+            occupied.append(slot)
+    return occupied
+
+
+def identify_party(faces, presets, portraits):
+    """Match each slot independently. A saved station lineup can mix multiple presets."""
+    if not faces or len(faces) != 4:
+        return None
+    known = [
+        (name, face)
+        for preset in presets
+        if preset.slot in portraits
+        for name, face in zip(preset.members, portraits[preset.slot], strict=True)
+    ]
+    members = []
+    for face in faces:
+        matches = {name for name, reference in known if same_face(reference, face)}
+        if len(matches) != 1:
+            return None
+        members.append(matches.pop())
+    return members if len(set(members)) == 4 else None
+
+
 def picker_open(screen: Scan):
     return screen.one("预设编队", PICKER) and screen.one("角色列表", PICKER)
 

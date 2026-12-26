@@ -4,16 +4,19 @@ import { NAlert, NButton, NCheckbox, NInputNumber, NSelect } from 'naive-ui'
 import { ShieldCheck, TrainFront } from 'lucide-vue-next'
 import { api } from '../../api'
 import RealmLaneEditor from './RealmLaneEditor.vue'
-import { changeRoute, laneNames, lanes, namesAsOptions, newRealmSettings, openLanes, realmIssues, roles,
-  updateRoster, type RealmPreview, type RealmSettings, type Supply } from './settings'
+import { changeRoute, laneNames, lanes, namesAsOptions, newRealmSettings, openLanes, realmIssues, realmModeControls, roles,
+  updateRoster, type RealmPreview, type RealmSettings, type SupplyDefinition } from './settings'
 
 const config = defineModel<RealmSettings>({required:true})
 const props = defineProps<{accountId?:string}>()
+const {teamSource,buffSource} = realmModeControls()
 const count = ref<number>(0)
 const preview = ref<RealmPreview>()
 // Keep only the observation while editing. A pending request must not expose a stale assignment.
 const observation = ref<Pick<RealmPreview,'source'|'snapshot'|'observed_at'>>()
-const supplies = ref<Supply[]>([])
+const supplies = ref<SupplyDefinition[]>([])
+const custom = computed(() => config.value.team_mode==='custom')
+const preferences = computed(() => config.value.buff_mode==='preferences')
 const characters = ref<string[]>([])
 const error = ref('')
 const pending = ref(false)
@@ -50,7 +53,7 @@ watch([config,scope,()=>props.accountId], (_, previous, onCleanup) => {
       })
       if (!current) return
       characters.value = result.characters
-      supplies.value = result.supply_ids
+      supplies.value = result.supply_catalog
       if (!issues.value.length) {
         preview.value = result
         observation.value = {source:result.source, snapshot:result.snapshot, observed_at:result.observed_at}
@@ -79,7 +82,7 @@ function clearPolicy() {
       <div class="fields">
         <label>路线
           <NSelect :value="config.route" aria-label="路线" :options="[
-            {label:'常驻路线',value:'permanent'}, {label:'限时路线',value:'limited'}]"
+            {label:'特别路线（限时）',value:'limited'}, {label:'全日路线（常驻）',value:'permanent'}]"
                    @update:value="route=>changeRoute(config,route)"/>
         </label>
         <label>起点
@@ -96,21 +99,50 @@ function clearPolicy() {
           <NSelect v-model:value="config.stop_after" aria-label="停止点" :options="[
             {label:'仅预演核对',value:'preview'}, {label:'打完一站安全停',value:'station'}, {label:'路线结束或达上限',value:'route'}]"/>
         </label>
-        <label>连打上限（站）
-          <NInputNumber v-model:value="config.max_stations" :disabled="config.stop_after!=='route'"
+        <label v-if="config.stop_after==='route'">连打上限（站）
+          <NInputNumber v-model:value="config.max_stations"
                         :min="1" :max="limit" :precision="0" aria-label="连打上限"/>
+        </label>
+        <label v-if="config.stop_after!=='preview'">每站最多尝试
+          <NSelect v-model:value="config.max_attempts" aria-label="每站最多尝试"
+                   :options="[{label:'1 次',value:1},{label:'2 次',value:2}]"/>
         </label>
         <label>时长上限（分钟）
           <NInputNumber v-model:value="config.max_minutes" :min="1" :max="240" :precision="0" aria-label="时长上限"/>
         </label>
       </div>
+      <p v-if="config.route==='limited'">按倒计时定位特别路线，逐站核对印鉴。全线满星时直接跳过。</p>
       <p class="safety-note" v-if="config.stop_after==='preview'">
         <ShieldCheck :size="17" aria-hidden="true"/>预演在改动前停止。请单独运行，后续模块也会暂停。
       </p>
-      <NAlert v-else type="warning" :show-icon="false">将套用已核对的满员预设并开战。当前仅执行无旧成绩的普通站，终点会暂停核对。</NAlert>
+      <NAlert v-else type="info" :show-icon="false">
+        <div>达到尝试上限仍未满星就记为「跳过」。满星站不重打，终点站仅预演。</div>
+        <div v-if="!config.policy.allow_record_overwrite">未授权覆盖时只挑战未打站，已有印鉴的站会跳过，包括再次挑战。</div>
+        <div v-else>已有印鉴的站可重打，只有新印鉴更多时才保存。</div>
+      </NAlert>
     </section>
 
-    <details class="pool">
+    <section class="modes">
+      <h3>队伍来源</h3>
+      <div class="choices" role="group" aria-label="队伍来源">
+        <button type="button" :aria-pressed="!custom" @click="teamSource(config,'game')">沿用游戏内已配好的队伍</button>
+        <button type="button" :aria-pressed="custom" @click="teamSource(config,'custom')">WebUI 自定义配队</button>
+      </div>
+      <p v-if="custom">按行指定角色、套用预设或自动补位。四人和顺序与原队或已核实预设一致时可自动执行。没有匹配预设会先停在准备页。</p>
+      <p v-else>逐行核对现有四人和槽位顺序，直接沿用，不换人、不套队。未配满时会提示缺少哪一行。</p>
+      <h3>补给策略</h3>
+      <div class="choices" role="group" aria-label="补给策略">
+        <button type="button" :aria-pressed="!preferences" @click="buffSource(config,'skip')">不加 Buff · 跳过补给站</button>
+        <button type="button" :aria-pressed="preferences" @click="buffSource(config,'preferences')">按偏好选 Buff</button>
+      </div>
+      <template v-if="preferences">
+        <NCheckbox v-model:checked="config.prefer_owned">智能推荐和备选优先使用已拥有的补给</NCheckbox>
+        <p>指定项与手动排序优先。补给只在使用它的站点生效，不能移用其他站的补给。换装与兑换需在下方单独授权。</p>
+      </template>
+      <p v-else>不打开补给站，不花幽翎羽。已装备的补给会保留。</p>
+    </section>
+
+    <details class="pool" v-if="custom">
       <summary>候选预设与账号角色池 · {{ config.team_pool.presets.length }} 队 / {{ config.team_pool.roster.length }} 人</summary>
       <div class="fields">
         <label>允许自动选用的预设
@@ -139,7 +171,7 @@ function clearPolicy() {
       <h3><TrainFront :size="17" aria-hidden="true"/>分路配置</h3>
       <NSelect v-model:value="count" aria-label="预览行数" :options="previewChoices"/>
     </div>
-    <p>实际开放行以准备页为准。自动配队可锁定任意槽位，空槽由系统补齐。路线自带的异境共鸣只读。</p>
+    <p>开放行以准备页为准。两队站跳过中行并保留配置。路线自带的异境共鸣只读。</p>
     <p v-if="observation?.source==='observed'" class="station">
       {{ observation.snapshot.season }} · 第 {{ observation.snapshot.station }} 站 · {{ observation.snapshot.stars }}/3 印鉴
       <span v-if="observation.observed_at"> · 读取于 {{ new Date(observation.observed_at*1000).toLocaleString('zh-CN') }}</span>
@@ -148,6 +180,7 @@ function clearPolicy() {
     </p>
     <RealmLaneEditor v-for="lane in lanes" :key="lane" v-model="config.lanes[lane]"
                      :lane="lane" :active="visible.includes(lane)" :snapshot="observation?.snapshot" :supplies="supplies"
+                     :custom="custom" :preferences="preferences"
                      :characters="names" :preset-options="presets"/>
 
     <section class="plan" aria-live="polite" :aria-busy="pending">
@@ -158,17 +191,17 @@ function clearPolicy() {
       </NAlert>
       <template v-if="preview">
         <p v-for="message in preview.warnings" :key="message">{{ message }}</p>
-        <p v-if="preview.snapshot.supply_station">本次试排合计预留 {{ preview.supplies.reserved_feathers }} / {{ config.policy.feather_budget }} 幽翎羽，未实际兑换。</p>
+        <p v-if="preview.snapshot.terminal">终点站有独立分路成绩，仅显示核对结果。</p>
+        <p v-if="preferences && preview.snapshot.supply_station">本次试排合计预留 {{ preview.supplies.reserved_feathers }} / {{ config.policy.feather_budget }} 幽翎羽，未实际兑换。</p>
+        <p v-if="preview.parties.apply_order && preview.parties.apply_order.length>1">套队顺序 · {{ preview.parties.apply_order.map(k=>laneNames[k]).join(' → ') }}</p>
         <div v-for="lane in visible" :key="lane" class="choice">
           <b>{{ laneNames[lane] }}</b>
           <div>
             <template v-if="preview.parties.teams?.[lane]">
               <strong>{{ preview.parties.teams[lane].members.join(' · ') }}</strong>
-              <p>{{ preview.parties.teams[lane].unchanged ? '保留原队' : preview.parties.teams[lane].preset ?
-                '第 '+preview.parties.teams[lane].preset+' 队' : '需先手动编队' }} · 适配分 {{ preview.parties.teams[lane].score }}</p>
-              <p v-if="preview.source==='observed' && !preview.parties.teams[lane].unchanged && preview.parties.teams[lane].preset">
-                {{ preview.snapshot.confirmed_presets?.includes(preview.parties.teams[lane].preset) ?
-                  '已核对四槽头像，运行时将复核。' : '四槽头像尚未核对，实战前会暂停确认。' }}
+              <p>{{ preview.parties.teams[lane].verification_message }} · 适配分 {{ preview.parties.teams[lane].score }}</p>
+              <p v-if="preview.parties.teams[lane].mismatched_slots?.length">
+                与原队不同的槽位 · {{ preview.parties.teams[lane].mismatched_slots?.join('、') }} 号
               </p>
               <details>
                 <summary>出招轴与评分依据</summary>
@@ -176,7 +209,8 @@ function clearPolicy() {
                 <p>{{ Object.entries(preview.parties.teams[lane].breakdown).map(([k,v])=>k+' '+v).join(' · ') }}</p>
               </details>
             </template>
-            <template v-if="preview.supplies.picks?.[lane]">
+            <p v-else-if="!custom">原队等待游戏内核对</p>
+            <template v-if="preferences && preview.supplies.picks?.[lane]">
               <p>补给 · {{ preview.supplies.picks[lane].selected ?? '保留现状' }}</p>
               <p v-if="preview.source==='observed'">{{ preview.supplies.picks[lane].reasons?.join('。') }}</p>
               <p v-else>库存待游戏内核对</p>
@@ -188,15 +222,15 @@ function clearPolicy() {
 
     <details class="danger">
       <summary>消费与成绩授权 · {{ safety ? '存在已开启的授权' : '全部关闭' }}</summary>
-      <p>各项独立保存。当前版本只预览补给和预算，不执行兑换、换装、覆盖或领奖。</p>
+      <p>授权独立保存。预演不提交任何操作。跳过补给站时不会使用换装或兑换授权。自动领奖尚未启用。</p>
       <label>幽翎羽总预算（0–600）
         <NInputNumber v-model:value="config.policy.feather_budget" :min="0" :max="600" :precision="0" aria-label="幽翎羽预算"/>
       </label>
       <div class="switches">
         <NCheckbox v-model:checked="config.policy.exchange">允许消耗幽翎羽兑换</NCheckbox>
-        <NCheckbox v-model:checked="config.policy.allow_replace">允许更换现有补给</NCheckbox>
-        <NCheckbox v-model:checked="config.policy.allow_record_overwrite">允许覆盖旧成绩</NCheckbox>
-        <NCheckbox v-model:checked="config.policy.claim">满星后允许领奖</NCheckbox>
+        <NCheckbox v-model:checked="config.policy.allow_replace">允许装备或更换补给</NCheckbox>
+        <NCheckbox v-model:checked="config.policy.allow_record_overwrite">允许重打未满星站并以更高印鉴覆盖旧成绩</NCheckbox>
+        <NCheckbox v-model:checked="config.policy.claim" disabled>满星后允许领奖（暂未启用）</NCheckbox>
       </div>
       <NButton v-if="safety" size="small" @click="clearPolicy">清零预算并关闭授权</NButton>
     </details>
@@ -211,6 +245,12 @@ function clearPolicy() {
 .realm h3{font-size:14px;display:flex;align-items:center;gap:7px;margin:0;color:var(--text)}
 .fields,.switches{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:12px}
 .controls,.plan,.choice>div{display:grid;gap:10px;min-width:0}
+.modes{display:grid;gap:8px;min-width:0}
+.modes h3:not(:first-child){margin-top:6px}
+.choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.choices button{cursor:pointer;padding:10px 8px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text-secondary);font:inherit;line-height:1.45}
+.choices button[aria-pressed=true]{background:var(--accent-soft);color:var(--accent);border-color:var(--accent);font-weight:600}
+.choices button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .realm .safety-note{display:flex;gap:6px;align-items:center;color:var(--accent)}
 .safety-note svg{flex:none}
 .realm summary{cursor:pointer;font-weight:500}
@@ -231,5 +271,5 @@ function clearPolicy() {
 .switches{margin:12px 0 0;grid-template-columns:repeat(auto-fit,minmax(min(205px,100%),1fr))}
 .danger .n-button{margin-top:12px}
 @container realm (max-width:540px){.roster{grid-template-columns:repeat(2,minmax(0,1fr))}.roster span{grid-column:1 / -1}.fields{grid-template-columns:1fr 1fr}}
-@container realm (max-width:370px){.fields{grid-template-columns:1fr}}
+@container realm (max-width:370px){.fields,.choices{grid-template-columns:1fr}}
 </style>

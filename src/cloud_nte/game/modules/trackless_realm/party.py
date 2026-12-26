@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from itertools import combinations, permutations
+from typing import Literal
 
 from pydantic import Field
 
@@ -64,12 +65,43 @@ class LaneParty(RealmModel):
     breakdown: dict[str, int]
     rotation: TeamPlan
     elements: list[str]
+    verification: Literal["current", "preset", "unverified", "manual"] = "unverified"
+    mismatched_slots: list[int] = Field(default_factory=list)
+    verification_message: str = ""
 
 
 class PartySolution(RealmModel):
     teams: dict[Lane, LaneParty] = Field(default_factory=dict)
     conflicts: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    apply_order: list[Lane] = Field(default_factory=list)
+
+
+def _application_order(lanes, current, chosen, unresolved=()):
+    """Free a member on their original row before assigning them to another row."""
+    pending = [k for k in lanes if not chosen[k].unchanged]
+    order = []
+    while pending:
+        ready = next(
+            (
+                k
+                for k in pending
+                if all(
+                    other == k
+                    or (
+                        other not in unresolved
+                        and set(chosen[k].members).isdisjoint(current[other])
+                    )
+                    for other in pending
+                )
+            ),
+            None,
+        )
+        if ready is None:
+            return None
+        order.append(ready)
+        pending.remove(ready)
+    return order
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,6 +201,25 @@ def _allocate(candidates: dict[Lane, list[_Candidate]]) -> dict[Lane, _Candidate
     return answer
 
 
+def _safe_alternative(candidates, current, unresolved):
+    """Try each release order when the strongest allocation makes a cycle."""
+    best = None
+    quality = (-1, -1, -1)
+    for order in permutations(candidates):
+        # An unrecognized partial lineup can only be replaced first. Otherwise
+        # another row might take one of its unidentified members.
+        if unresolved.difference(order[:1]):
+            continue
+        options = {}
+        for i, lane in enumerate(order):
+            later = set().union(*(current[k] for k in order[i + 1 :]))
+            options[lane] = [team for team in candidates[lane] if later.isdisjoint(team.members)]
+        answer = _allocate(options)
+        if answer and (score := _quality(answer.values())) > quality:
+            best, quality = answer, score
+    return best
+
+
 def solve_parties(
     config: TracklessRealmConfig, view: RealmSnapshot, strategy: Strategy = Strategy()
 ) -> PartySolution:
@@ -185,8 +236,9 @@ def solve_parties(
     roles.update({canonical(p.character): p.role for p in custom if "role" in p.model_fields_set})
     elements = {p.character: p.element for p in remote}
     roster: dict[str, RosterMember] = {}
-    excluded = {canonical(n) for n in config.team_pool.exclude}
-    for item in [*config.team_pool.roster, *view.roster]:
+    user_pool = config.team_pool if config.team_mode == "custom" else None
+    excluded = {canonical(n) for n in user_pool.exclude} if user_pool else set()
+    for item in [*(user_pool.roster if user_pool else []), *view.roster]:
         name = canonical(item.name)
         if not item.owned or not item.available:
             excluded.add(name)
@@ -199,10 +251,13 @@ def solve_parties(
     current = {
         lane: tuple(map(canonical, view.lane_info(lane).current or ())) for lane in view.lanes
     }
+    unresolved = {
+        lane for lane in view.lanes if not current[lane] and view.lane_info(lane).occupied_slots
+    }
     owned = set(roster).union(*presets.values(), *current.values()) - excluded
     pool_names = (
         {canonical(m.name) for m in config.team_pool.roster} & owned
-        if config.team_pool.roster
+        if user_pool and user_pool.roster
         else owned
     )
     ring = strategy.rules.element_ring if strategy.rules else list("光灵咒暗魂相")
@@ -210,7 +265,7 @@ def solve_parties(
     fixed: dict[Lane, tuple[str, ...]] = {}
     locks: dict[Lane, set[str]] = {}
     for lane in view.lanes:
-        team = config.lanes[lane].team
+        team = config.team(lane)
         label = LANE_LABELS[lane]
         locked_slots = [canonical(n) for n in team.members if n]
         if len(set(locked_slots)) != len(locked_slots):
@@ -227,7 +282,7 @@ def solve_parties(
                 result.conflicts.append(
                     f"{label}未读清第 {team.preset} 队的四人"
                     if team.preset
-                    else f"{label}未确认当前四人"
+                    else f"{label}未确认当前四人，请核对原队是否配满且角色可在第 1–6 队预设中识别"
                 )
             elif len(set(members)) != 4:
                 result.conflicts.append(f"{label}队内有重复角色或别名")
@@ -260,11 +315,13 @@ def solve_parties(
             "偏好": 8 * len(preferred[lane].intersection(members)),
         }
 
-    preferred = {lane: set(map(canonical, config.lanes[lane].team.prefer)) for lane in view.lanes}
-    available_presets = {i: row for i, row in presets.items() if i in config.team_pool.presets}
+    preferred = {lane: set(map(canonical, config.team(lane).prefer)) for lane in view.lanes}
+    available_presets = {
+        i: row for i, row in presets.items() if not user_pool or i in user_pool.presets
+    }
     candidates = {}
     for lane in view.lanes:
-        team = config.lanes[lane].team
+        team = config.team(lane)
         label = LANE_LABELS[lane]
         reserved = set().union(*(names for other, names in locks.items() if other != lane))
         slots = tuple(map(canonical, team.members))
@@ -285,7 +342,12 @@ def solve_parties(
             if team.require_sustain and not any(roles.get(n) == "sustain" for n in row):
                 return
             if slot is None:
-                slot = next((i for i, p in available_presets.items() if p == row), None)
+                eligible = presets if team.mode in {"manual", "keep"} else available_presets
+                slot = min(
+                    (i for i, p in eligible.items() if p == row),
+                    key=lambda i: (i not in view.confirmed_presets, i),
+                    default=None,
+                )
             options.append(
                 _Candidate(row, slot, row == current[lane], sum(score(lane, row).values()))
             )
@@ -325,7 +387,7 @@ def solve_parties(
             name for row in candidates[lane] for name in row.members if roles.get(name) == "sustain"
         }
         for lane in view.lanes
-        if config.lanes[lane].team.require_sustain
+        if config.team(lane).require_sustain
     }
     for size in range(2, len(sustain) + 1):
         for group in combinations(sustain, size):
@@ -343,13 +405,29 @@ def solve_parties(
             + "之间角色冲突，无法同时组成互不重复的四人队"
         )
         return result
+    order = _application_order(view.lanes, current, chosen, unresolved)
+    if order is None and any(config.team(k).mode == "auto" for k in view.lanes):
+        if alternative := _safe_alternative(candidates, current, unresolved):
+            chosen = alternative
+            order = _application_order(view.lanes, current, chosen, unresolved)
+            result.warnings.append("最高分方案会抽走其他行角色，已改用可安全套用的组合")
     for lane in view.lanes:
         item = chosen[lane]
-        main = canonical(config.lanes[lane].team.preferred_main_dps)
+        main = canonical(config.team(lane).preferred_main_dps)
         if missing := set(item.members) - owned:
             result.warnings.append(f"{LANE_LABELS[lane]}待核实拥有{'、'.join(sorted(missing))}")
-        if not item.preset and not item.unchanged:
-            result.warnings.append(f"{LANE_LABELS[lane]}没有同序满员预设，请先在游戏内配好")
+        differences = [
+            i for i, (old, new) in enumerate(zip(current[lane], item.members), 1) if old != new
+        ]
+        if item.unchanged:
+            status, message = "current", "原队四槽顺序一致，直接沿用"
+        elif not item.preset:
+            status, message = "manual", "没有同序满员预设，请先在游戏内配好同序四人队"
+            result.warnings.append(LANE_LABELS[lane] + message)
+        elif item.preset not in view.confirmed_presets:
+            status, message = "unverified", f"第 {item.preset} 队未完成头像核对，所有行均未套用"
+        else:
+            status, message = "preset", f"第 {item.preset} 队四槽头像已核实，套用后将复核所有行"
         result.teams[lane] = LaneParty(
             members=list(item.members),
             preset=item.preset,
@@ -359,5 +437,15 @@ def solve_parties(
             breakdown=score(lane, item.members),
             rotation=strategy.plan(item.members, main),
             elements=[elements[n] for n in item.members if n in elements],
+            verification=status,
+            verification_message=message,
+            mismatched_slots=differences,
         )
+    if order is None and unresolved:
+        labels = "、".join(LANE_LABELS[lane] for lane in view.lanes if lane in unresolved)
+        result.conflicts.append(f"{labels}有未核实的原队角色，无法排除跨路抢人，请先在游戏内核对")
+    elif order is None:
+        result.conflicts.append("拟套用的队伍会互相抽走原队角色，请在游戏内先完成换位")
+    else:
+        result.apply_order = order
     return result

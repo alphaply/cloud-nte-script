@@ -3,7 +3,7 @@
 import asyncio
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
@@ -17,11 +17,11 @@ from cloud_nte.runtime.browser import TaskError
 
 from .config import LANE_LABELS, Lane
 from .party import LaneParty, Strategy
-from .vision import INTERACTION, Scan, reference_pixels, scan, station_number
+from .vision import INTERACTION, Scan, record_prompt, reference_pixels, scan, station_number
 
-TITLE = (0.015, 0.225, 0.29, 0.071)
-WAVE = (0.015, 0.29, 0.25, 0.09)
-TIMER = (0.4, 0.085, 0.2, 0.11)
+TITLE = (0.015, 0.225, 0.29, 0.092)
+WAVE = (0.015, 0.315, 0.25, 0.06)
+TIMER = (0.38, 0.005, 0.24, 0.17)
 
 
 @dataclass(frozen=True)
@@ -39,13 +39,14 @@ def read_battle(title, wave, timer, *, solo=False) -> BattleReading | None:
     if solo and not lines and "行" not in title:
         lines = ["up"]
     count = re.search(r"波次[:：]?(\d{1,2})/(\d{1,2})(?!\d)", normalized_text(wave))
-    clock = re.fullmatch(r"(?:剩余时间)?(\d{1,2}):([0-5]\d)", normalized_text(timer))
+    clocks = re.findall(r"(?<!\d)(\d{1,2}):([0-5]\d)(?!\d)", normalized_text(timer))
+    clock = clocks[0] if len(clocks) == 1 else None
     if not station or not count or not clock or len(lines) != 1:
         return None
     done, total = int(count[1]), int(count[2])
     if not 0 <= done <= total or not total:
         return None
-    return BattleReading(station, lines[0], (done, total), int(clock[1]) * 60 + int(clock[2]))
+    return BattleReading(station, lines[0], (done, total), int(clock[0]) * 60 + int(clock[1]))
 
 
 def battle_from_scan(screen: Scan, solo: bool):
@@ -58,7 +59,14 @@ def at_trigger(screen: Scan, station: int, lane: Lane, *, solo=False) -> bool:
     return (
         station_number(title) == station
         and (lines == {lane} or (solo and "行" not in title and lane == "up"))
-        and "挑战区域" in screen.text((0.01, 0.22, 0.32, 0.26))
+        and (
+            "挑战区域" in screen.text((0.01, 0.22, 0.32, 0.26))
+            or (
+                "击败所有敌人" in screen.text((0.01, 0.35, 0.30, 0.20))
+                and re.search(r"怪物波次0/[1-9]", screen.text(WAVE))
+                and not re.search(r"\d:\d", screen.text(TIMER))
+            )
+        )
     )
 
 
@@ -74,9 +82,28 @@ def exit_npc(screen: Scan):
 
 
 def _marker(image) -> int | None:
-    """Only approach a single cyan diamond in the playable area, never the minimap."""
+    """Use the mint bullseye or a unique cyan diamond. Ignore the minimap."""
     roi = image[227:835, 350:1570, :3]
-    cyan = cv2.inRange(cv2.cvtColor(roi, cv2.COLOR_BGR2HSV), (79, 121, 156), (100, 255, 255))
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+    mint = cv2.inRange(hsv, (76, 29, 155), (96, 180, 255))
+    n, _, stats, centroids = cv2.connectedComponentsWithStats(mint)
+    rings = []
+    gy, gx = np.mgrid[-13:14, -13:14]
+    radius = np.hypot(gx, gy)
+    for (_, _, width, height, area), (x, y) in zip(stats[1:n], centroids[1:n]):
+        if not (8 <= width <= 16 and 8 <= height <= 16 and 55 < area < 175):
+            continue
+        x, y = round(x), round(y)
+        patch = hsv[y - 13 : y + 14, x - 13 : x + 14]
+        if patch.shape[:2] != radius.shape:
+            continue
+        dark = patch[:, :, 2][(radius >= 6.7) & (radius < 8.2)]
+        rim = mint[y - 13 : y + 14, x - 13 : x + 14][(radius >= 9.7) & (radius < 11.5)]
+        if np.mean(dark < 118) > 0.6 and np.mean(rim > 0) > 0.43:
+            rings.append(350 + x)
+    if rings:
+        return rings[0] if len(rings) == 1 else None
+    cyan = cv2.inRange(hsv, (79, 121, 156), (100, 255, 255))
     contours, _ = cv2.findContours(cyan, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     markers = []
     for contour in contours:
@@ -93,6 +120,7 @@ def _marker(image) -> int | None:
 
 async def approach(game, station, lane, *, solo):
     moved = 0
+    dismissed = False
     sweeps = iter((90, -110, -70, 90))
     previous = None
     deadline = time.monotonic() + 30
@@ -101,6 +129,18 @@ async def approach(game, station, lane, *, solo):
         if previous is not None and screen.evidence_id() <= previous:
             raise TaskError("trackless_stale", "触发区画面未推进，停止移动")
         previous = screen.evidence_id()
+        # The station's free resonance explanation covers the trigger on entry.
+        # Only dismiss the non-interactive text. Leave 今日不再提示 untouched.
+        if (
+            not dismissed
+            and station_number(screen.text(TITLE)) == station
+            and screen.one("今日不再提示", (0.51, 0.59, 0.17, 0.1))
+            and screen.one("点击空白区域关闭", (0.35, 0.80, 0.30, 0.08))
+            and screen.text((0.31, 0.36, 0.24, 0.06))
+        ):
+            dismissed = True
+            await game.tap(1181 / 1920, 853 / 1080, settle=0.5)
+            continue
         if reading := battle_from_scan(screen, solo):
             if reading.station != station or reading.lane != lane or not reading.seconds:
                 raise TaskError("trackless_battle", "进入交战前站号、倒计时或行线不符")
@@ -126,14 +166,30 @@ async def approach(game, station, lane, *, solo):
     raise TaskError("trackless_trigger", "未确认触发区或交战倒计时，停止移动")
 
 
+def active_digit(tiles, scores):
+    """The active key legend is muted. Compare stroke contrast, not background brightness."""
+    patches = [tiles.tile(f"switch{i}") for i in range(1, 5)]
+    if any(p.shape[:2] != (30, 30) for p in patches):
+        return None
+    gray = cv2.cvtColor(np.vstack(patches), cv2.COLOR_BGR2GRAY).reshape(4, 30, 30).astype(np.int16)
+    # A stroke is normally 2-3 pixels wide. Remove the local background on
+    # both sides so a white wall, pink hair or a flash cannot impersonate a key.
+    contrast = gray[:, 5:19, 9:18] - (gray[:, 5:19, 6:15] + gray[:, 5:19, 12:21]) * 0.5
+    digits = np.percentile(contrast, 85, axis=(1, 2))
+    i, j = map(int, np.argsort(digits)[:2])
+    if digits[i] < 52 and digits[j] > 54 and scores[i] > 0.1:
+        return i + 1
+    return None
+
+
 class TracklessObserver(CombatObserver):
     def __init__(self, game, *, station, lane, solo, following):
         super().__init__(
             game,
             regions={
-                "rail_title": (29, 243, 557, 77),
-                "rail_wave": (29, 313, 480, 97),
-                "rail_timer": (768, 92, 384, 119),
+                "rail_title": (46, 289, 375, 54),
+                "rail_wave": (51, 344, 347, 50),
+                "rail_timer": (730, 5, 460, 184),
             },
         )
         self.station, self.lane = station, lane
@@ -142,16 +198,28 @@ class TracklessObserver(CombatObserver):
         self.anchor = None
         self.last_wave = None
         self.exit_signal = None
+        self.seconds_left = None
 
     def needs_reference(self):
         return False
+
+    def refine_critical_health(self, tiles, reading):
+        # A pink portrait can resemble the active crescent. The selected
+        # character alone has a muted switch digit while the other three glow.
+        if slot := active_digit(tiles, reading.active_scores):
+            reading = replace(reading, active_slot=slot)
+        elif sum(s > 0.1 for s in reading.active_scores) > 1:
+            reading = replace(reading, active_slot=None)
+        return super().refine_critical_health(tiles, reading)
 
     def matches(self, tiles):
         if self.anchor is None or time.monotonic() - self.verified_at > 1.8:
             return False
         mask = white_mask(tiles.tile("rail_title"))
-        overlap = np.count_nonzero(mask & self.anchor)
-        return overlap / max(1, np.count_nonzero(mask | self.anchor)) >= 0.68
+        left = mask[12:46, 65:171]
+        right = self.anchor[12:46, 65:171]
+        overlap = np.count_nonzero(left & right)
+        return overlap / max(1, np.count_nonzero(left | right)) >= 0.64
 
     def input_allowed(self, tiles, visible):
         # The shared observer grants a brief grace period after losing a title. A lane
@@ -166,7 +234,7 @@ class TracklessObserver(CombatObserver):
             and self.hud.active_slot
             and self.hud.health_ratio
             and self.progress
-            and self.progress[0] < self.progress[1]
+            and self.progress[0] <= self.progress[1]
         )
 
     async def progress_reader(self, game):
@@ -181,10 +249,21 @@ class TracklessObserver(CombatObserver):
         return None
 
     def accept(self, reading, *, exit_text="", next_trigger=False, npc=False):
-        if any(item in exit_text for item in ("挑战失败", "全员倒下", "重新挑战", "战败")):
-            raise TaskError("combat_defeat", "轨外之境挑战失败，停止交战")
         if reading and reading.station != self.station:
             raise TaskError("trackless_battle", "站号发生变化")
+        # A retry button alone can also appear on a successful results page.
+        # Stop input immediately, but only settle two fresh defeat readings.
+        if any(word in exit_text for word in ("挑战失败", "全员倒下", "战败")):
+            self.gate = False
+            self.anchor = None
+            if not self.last_wave or npc or next_trigger or (reading and reading.lane != self.lane):
+                raise TaskError("trackless_result", "失败画面与本站交战进度不符，未继续")
+            if self.exit_signal == "defeat":
+                raise TaskError("trackless_defeat", "本行未通关，停在结算页")
+            self.exit_signal = "defeat"
+            return "waiting"
+        if "重新挑战" in exit_text and not any(t in exit_text for t in ("挑战成功", "挑战完成")):
+            raise TaskError("trackless_result", "未核实结算，未点击重新挑战")
         if reading and reading.lane == self.lane:
             done, total = reading.wave
             if not reading.seconds:
@@ -192,7 +271,13 @@ class TracklessObserver(CombatObserver):
             if self.last_wave and (self.last_wave[1] != total or self.last_wave[0] > done):
                 raise TaskError("trackless_wave", "战斗波次回退或总数不一致")
             self.progress = self.last_wave = reading.wave
-            if done < total:
+            self.seconds_left = reading.seconds
+            # The HUD reports the *active* wave. 2/2 still contains live enemies.
+            if done < total or (
+                not npc
+                and not next_trigger
+                and not any(t in exit_text for t in ("挑战成功", "挑战完成"))
+            ):
                 self.exit_signal = None
                 return "fighting"
         self.gate = False
@@ -217,6 +302,27 @@ class TracklessObserver(CombatObserver):
             self.outcome = "cleared"
         self.exit_signal = signal
         return "waiting"
+
+    def wave_occluded(self, tiles, title, wave, timer):
+        """Damage numbers can briefly cover the fraction. Never extend the last proof."""
+        if (
+            not self.last_wave
+            or not self.seconds_left
+            or not self.hud
+            or not self.hud.health_ratio
+            or "怪物波次" not in wave
+            or "/" in wave
+            or not self.matches(tiles)
+            or not 0 <= tiles.captured_at - self.verified_at < 0.85
+        ):
+            return False
+        clock = read_battle(title, "波次%d/%d" % self.last_wave, timer, solo=self.solo)
+        return bool(
+            clock
+            and (clock.station, clock.lane) == (self.station, self.lane)
+            and clock.seconds
+            and 0 <= self.seconds_left - clock.seconds <= 2
+        )
 
     async def _status(self):
         previous_id = None
@@ -245,16 +351,32 @@ class TracklessObserver(CombatObserver):
                         )
                     )
                 reading = read_battle(*parts, solo=self.solo)
+                if not reading and self.wave_occluded(tiles, *parts):
+                    await asyncio.sleep(0.12)
+                    continue
                 text = ""
                 next_trigger = npc = False
-                if not reading or reading.wave[0] == reading.wave[1]:
+                if not reading or (
+                    reading.wave[0] == reading.wave[1]
+                    and (not self.hud or not self.hud.health_ratio)
+                ):
                     self.gate = False
                     self.anchor = None
-                    screen = await scan(self.game)
+                    screen = await scan(self.game, result=not self.following)
                     if previous_result is not None and screen.evidence_id() <= previous_result:
                         raise TaskError("trackless_stale", "交战结果画面未推进")
                     previous_result = screen.evidence_id()
                     text = screen.text()
+                    if prompt := record_prompt(screen):
+                        if (
+                            prompt.station != self.station
+                            or not self.last_wave
+                            or self.last_wave[0] != self.last_wave[1]
+                        ):
+                            raise TaskError(
+                                "trackless_result", "成绩确认与当前站或末波不符，未发送输入"
+                            )
+                        text = "挑战完成"
                     next_trigger = bool(
                         self.following and at_trigger(screen, self.station, self.following)
                     )
@@ -292,18 +414,22 @@ async def fight_lane(
 ):
     await clear_party(game)
     try:
-        await approach(game, station, lane, solo=solo)
+        initial = await approach(game, station, lane, solo=solo)
         game.ctx.combat_party = tuple(team.members)
         game.ctx.combat_party_slot = team.preset
         settings = combat.model_copy(
             update={
                 "preferred_main_dps": team.main,
                 "character_profiles": strategy.overrides(team.main),
+                "max_retries": 0,
+                "revive_by_teleport": False,
             }
         )
         observer = TracklessObserver(
             game, station=station, lane=lane, solo=solo, following=following
         )
+        if isinstance(initial, BattleReading):
+            observer.accept(initial)
         planner = RotationPlanner(
             tuple(team.members),
             settings,
@@ -323,6 +449,18 @@ async def fight_lane(
         )
         if not outcome.get("cleared") or observer.outcome != "cleared":
             raise TaskError("trackless_result", "尚未核对本行清场")
+        game.ctx.emit(
+            {
+                "type": "trackless_lane_result",
+                "message": f"{LANE_LABELS[lane]}已清场",
+                "details": {
+                    "station": station,
+                    "lane": lane,
+                    "waves": observer.last_wave[0],
+                    "seconds_left": observer.seconds_left,
+                },
+            }
+        )
         return observer.last_wave[0]
     finally:
         await clear_party(game)

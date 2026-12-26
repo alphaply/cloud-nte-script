@@ -1,8 +1,4 @@
-"""Offline replay. Only public guide labels and geometry are from the 1080p sample.
-
-Route maps, preparation pages and party members below are synthetic; the live
-session ended before those screens and no account frame is used in this suite.
-"""
+"""Offline browser replays use synthetic 1080p geometry and fictional teams."""
 
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -15,6 +11,7 @@ import pytest
 from cloud_nte.game.common.visual import FULL, GameFrame, TextHit
 from cloud_nte.game.modules.trackless_realm import navigation, picker, task, vision
 from cloud_nte.game.modules.trackless_realm.config import LAYOUTS
+from cloud_nte.planning.plans import ModuleInstance, module_config
 from cloud_nte.planning.routine import RoutineConfig
 from cloud_nte.runtime.browser import TaskError
 
@@ -282,11 +279,11 @@ class Replay:
             ("preparation", 862, 620): "picker",
             ("preparation", 862, 354): "picker",
             ("picker", 440, 153): "catalog",
-            ("catalog", 1839, 59): "preparation",
+            ("catalog", 1171, 64): "preparation",
         }[self.page, px, py]
 
     async def scroll(self, delta, *, x, y):
-        assert self.page == "catalog" and (x, y) == (0.16, 0.5) and delta == 120
+        assert self.page == "catalog" and (x, y) == (602 / 1920, 0.5) and delta == 600
         self.offset += 182
         assert self.offset <= 364
 
@@ -313,7 +310,11 @@ def whitebox(monkeypatch):
 @pytest.mark.parametrize("opened", [1, 2, 3])
 async def test_preflight_replay_reaches_preparation_with_no_team_change(tmp_path, whitebox, opened):
     game = Replay(tmp_path, opened=opened)
-    result = await task.trackless_realm(game, RoutineConfig(), collect_samples=True)
+    result = await task.trackless_realm(
+        game,
+        RoutineConfig(trackless_realm={"route": "permanent", "team_mode": "custom"}),
+        collect_samples=True,
+    )
     assert result.verified and game.page == "preparation"
     assert result.details["ticket_total"] == [27, 30]
     assert result.details["open_lanes"] == list(LAYOUTS[opened - 1])
@@ -398,6 +399,8 @@ async def test_station_replay_applies_real_picker_and_verifies_return_without_re
     monkeypatch.setattr(task, "fight_lane", fight)
     config = RoutineConfig(
         trackless_realm={
+            "route": "permanent",
+            "team_mode": "custom",
             "stop_after": "station",
             "lanes": {
                 # The last preset can only be confirmed after scrolling.
@@ -425,10 +428,113 @@ async def test_station_replay_applies_real_picker_and_verifies_return_without_re
     assert not game.samples
 
 
+class TimedStationReplay(StationReplay):
+    """Only the timed card leads to the requested map. A wrong click fails the test."""
+
+    def __init__(self, path, stars):
+        super().__init__(path, opened=2)
+        self.awarded = stars
+        self.show_result(0)
+
+    def show_result(self, marks):
+        countdown = f"12天{(6 - datetime.now(vision.ZONE).hour) % 24}小时"
+        self.hits["guide"] = [
+            *cards()[:8],
+            label("晴空环线", 301, 411),
+            label("当前站序1/12", 473, 411),
+            label(f"印鉴收集{marks}/36", 1720, 414),
+            label("前往", 1727, 466),
+            label(countdown, 326, 493),
+        ]
+        self.hits["route"] = [
+            label("节理环线", 122, 272),
+            label("特别路线", 88, 353),
+            label(countdown, 118, 398),
+            label("晴空环线", 121, 471),
+            label(f"{marks}/36", 1750, 183),
+            label("01", 1693, 313),
+        ]
+        self.hits["preparation"] = [
+            label("晴空环线", 267, 175),
+            label("始发站", 239, 258),
+            label("开始挑战", 1610, 978),
+        ]
+
+    async def tap(self, x, y, **kwargs):
+        if self.page == "guide" and round(x * 1920) == 1727:
+            assert round(y * 1080) == 466
+            self.events.append(("timed", "tap"))
+            self.page = "portal"
+            return
+        prior = self.page
+        await super().tap(x, y, **kwargs)
+        if prior == "return":
+            self.show_result(self.awarded)
+
+    async def frame(self, *, fresh):
+        page = await super().frame(fresh=fresh)
+        if self.page == "route" and self.full:
+            for x in [1647, 1703, 1759][self.awarded :]:
+                cv2.circle(page.pixels, (x, 394), 11, (70, 70, 70), -1)
+        return page
+
+
+@pytest.mark.parametrize("stars,expected", [(2, "skipped"), (3, "succeeded")])
+async def test_webui_module_to_timed_two_team_challenge_and_fresh_return_ticket(
+    tmp_path, whitebox, monkeypatch, stars, expected
+):
+    game = TimedStationReplay(tmp_path, stars)
+    up = [f"队员6{i}" for i in range(4)]
+    down = [f"队员2{i}" for i in range(4)]
+    step = ModuleInstance(
+        kind="trackless_realm",
+        params={
+            "trackless_realm": {
+                "team_mode": "custom",
+                "buff_mode": "skip",
+                "max_attempts": 2,
+                "stop_after": "station",
+                "lanes": {
+                    "up": {"team": {"mode": "manual", "members": up, "preferred_main_dps": up[2]}},
+                    "middle": {"team": {"mode": "preset", "preset": 3}},
+                    "down": {"team": {"mode": "preset", "preset": 2}},
+                },
+            }
+        },
+    )
+    routine = module_config(
+        RoutineConfig(), ModuleInstance.model_validate_json(step.model_dump_json())
+    )
+    confirmed = []
+
+    async def fight(game, combat, strategy, station, lane, team, *, solo, following):
+        assert station == 1 and not solo and game.page == "combat"
+        confirmed.append((lane, team.members, team.main, following))
+        if not following:
+            game.page = "return"
+        return 2
+
+    monkeypatch.setattr(task, "fight_lane", fight)
+    result = await task.trackless_realm(game, routine)
+    assert result.status == expected and result.verified and result.details["world_verified"]
+    assert result.details["record_before"] == 0 and result.details["record_after"] == stars
+    assert result.details["season"].startswith("晴空环线@")
+    assert game.page == "world" and game.events.count(("timed", "tap")) == 2
+    assert game.assignments == {620: 6, 794: 2} and game.events.count(("start", 2)) == 1
+    assert confirmed == [("up", up, up[2], "down"), ("down", down, None, None)]
+    assert result.details["feathers_spent"] == 0 and not result.details["record_overwritten"]
+
+
 async def test_existing_team_six_is_verified_and_kept_without_a_selection(tmp_path, whitebox):
     game = Replay(tmp_path)
     game.existing = True
-    config = RoutineConfig(trackless_realm={"lanes": {"up": {"team": {"mode": "keep"}}}})
+    config = RoutineConfig(
+        trackless_realm={
+            "route": "permanent",
+            "team_mode": "custom",
+            "lanes": {"up": {"team": {"mode": "keep"}}},
+        }
+    )
     result = await task.trackless_realm(game, config)
     team = result.details["parties"]["teams"]["up"]
     assert result.verified and team["unchanged"] and team["preset"] == 6
@@ -437,15 +543,69 @@ async def test_existing_team_six_is_verified_and_kept_without_a_selection(tmp_pa
 
 async def test_guide_fully_complete_skips_teleport_and_never_opens_rewards(tmp_path, whitebox):
     game = Replay(tmp_path, full=True)
-    result = await task.trackless_realm(game, RoutineConfig())
+    result = await task.trackless_realm(
+        game, RoutineConfig(trackless_realm={"route": "permanent", "team_mode": "custom"})
+    )
     assert result.verified and result.status == "skipped" and game.page == "world"
     assert result.details["ticket_total"] == [30, 30] and result.details["world_verified"]
     assert not game.samples and game.events[-1] == ("guide", "tap")
+    whitebox.inspect_preset.assert_not_awaited()
+
+
+@pytest.mark.parametrize("target", [None, 2])
+async def test_default_timed_route_skips_at_guide_without_touching_presets_or_travel(
+    tmp_path, whitebox, target, monkeypatch
+):
+    # Keep the synthetic countdown on its recorded date in every CI time zone.
+    monkeypatch.setattr(vision, "time", SimpleNamespace(time=lambda: MOMENT))
+    game = Replay(tmp_path)
+    params = {"stop_after": "station"}
+    if target:
+        params["start"] = {"mode": "station", "station": target}
+    result = await task.trackless_realm(game, RoutineConfig(trackless_realm=params))
+    assert result.verified and result.status == "skipped" and game.page == "world"
+    assert result.details["ticket_total"] == [36, 36] and result.details["world_verified"]
+    assert result.details["season"].startswith("缄默环线@") and not result.details["attempts"]
+    assert game.events == [
+        ("phone", "Escape"),
+        ("world", "F1"),
+        ("activity", "tap"),
+        ("domains", "tap"),
+        ("guide", "tap"),
+    ]
+    whitebox.inspect_preset.assert_not_awaited()
+
+
+async def test_custom_mode_reads_all_six_presets_even_on_empty_preparation(tmp_path, whitebox):
+    game = Replay(tmp_path)
+    result = await task.trackless_realm(
+        game,
+        RoutineConfig(
+            trackless_realm={
+                "route": "permanent",
+                "team_mode": "custom",
+                "lanes": {
+                    "up": {"team": {"mode": "manual", "members": [f"队员6{j}" for j in range(4)]}}
+                },
+            }
+        ),
+    )
+    assert result.verified and result.details["verified_presets"] == list(range(1, 7))
+    assert result.details["parties"]["teams"]["up"]["verification"] == "preset"
+    assert game.page == "preparation" and game.events.count(("catalog", "tap")) == 1
+    assert game.events.index(("domains", "tap")) < game.events.index(("world", "l"))
+    whitebox.focus_preset.assert_awaited_once_with(game, 2)
 
 
 async def test_explicit_station_still_previews_full_route_without_overwriting(tmp_path, whitebox):
     game = Replay(tmp_path, full=True)
-    config = RoutineConfig(trackless_realm={"start": {"mode": "station", "station": 1}})
+    config = RoutineConfig(
+        trackless_realm={
+            "route": "permanent",
+            "team_mode": "custom",
+            "start": {"mode": "station", "station": 1},
+        }
+    )
     result = await task.trackless_realm(game, config)
     assert result.verified and result.details["stars"] == 3 and game.page == "preparation"
     assert not result.details["record_overwritten"] and not result.details["claim_submitted"]
@@ -459,7 +619,12 @@ async def test_station_marks_cannot_contradict_header_even_when_explicit(
     game.page = "route"
     game.hits["route"][1] = label(f"{total}/30", 1750, 183)
     config = RoutineConfig(
-        trackless_realm={"start": {"mode": "station", "station": 1}, "stop_after": "station"}
+        trackless_realm={
+            "route": "permanent",
+            "team_mode": "custom",
+            "start": {"mode": "station", "station": 1},
+            "stop_after": "station",
+        }
     )
     with pytest.raises(TaskError, match="与全线票头矛盾"):
         await task.trackless_realm(game, config)
@@ -469,7 +634,9 @@ async def test_station_marks_cannot_contradict_header_even_when_explicit(
 async def test_forced_logout_after_travel_disarms_without_another_input(tmp_path, whitebox):
     game = Replay(tmp_path, interrupted=True)
     with pytest.raises(TaskError) as err:
-        await task.trackless_realm(game, RoutineConfig())
+        await task.trackless_realm(
+            game, RoutineConfig(trackless_realm={"route": "permanent", "team_mode": "custom"})
+        )
     assert err.value.code == "account_in_use" and err.value.status == "waiting_login"
     assert game.events[-1] == ("guide", "tap") and game.page == "interrupted"
     game.browser.input.release.assert_awaited()

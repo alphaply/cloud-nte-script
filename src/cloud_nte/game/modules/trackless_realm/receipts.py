@@ -27,11 +27,14 @@ def team_hash(members) -> str:
 
 
 class Intent(RealmModel):
-    kind: Literal["apply_preset", "challenge"]
+    kind: Literal["apply_preset", "supply", "challenge"]
     station: int
     lane: Lane | None
     team_hash: str | None
     stars: int
+    buff_id: SupplyId | None = None
+    cost: int = Field(0, ge=0)
+    balance: int | None = Field(None, ge=0)
 
 
 class Receipt(RealmModel):
@@ -148,7 +151,7 @@ class RealmJournal:
             if temp:
                 temp.unlink(missing_ok=True)
 
-    def begin(self, kind, *, lane=None, members=None, frame=None):
+    def begin(self, kind, *, lane=None, members=None, frame=None, attempt=0, buff_id=None, cost=0):
         if self.config.stop_after == "preview" or self.period.pending:
             raise TaskError("trackless_pending", "处于只读预演或上次操作待核对，未发送输入")
         view = self.period.snapshot
@@ -158,19 +161,68 @@ class RealmJournal:
             lane=lane,
             team_hash=team_hash(members) if members else None,
             stars=view.stars,
+            buff_id=buff_id,
+            cost=cost,
+            balance=view.feathers,
         )
         self.period.pending = intent
-        self.record(kind, lane=lane, team_hash=intent.team_hash, evidence_frame=frame)
+        self.record(
+            kind,
+            lane=lane,
+            team_hash=intent.team_hash,
+            evidence_frame=frame,
+            attempt=attempt,
+            buff_id=buff_id,
+            planned_cost=cost,
+        )
 
-    def confirm(self, kind, *, lane=None, members=None, stars=None, frame=None, observed=None):
+    def confirm(
+        self,
+        kind,
+        *,
+        lane=None,
+        members=None,
+        stars=None,
+        frame=None,
+        observed=None,
+        discarded_result: int | None = None,
+        attempt=0,
+    ):
         pending = self.period.pending
+        # A known cancelled comparison and a fresh, unchanged route ticket
+        # together settle an unsuccessful repeat. Restart reconciliation has
+        # no such evidence and still requires strictly better marks.
+        discarded = (
+            pending is not None
+            and kind == "challenge"
+            and self.config.policy.allow_record_overwrite
+            and discarded_result is not None
+            and 0 <= discarded_result <= pending.stars
+            and 0 < pending.stars < 3
+            and stars == pending.stars
+        )
         if (
             not pending
             or pending.kind != kind
             or pending.lane != lane
             or pending.station != self.period.snapshot.station
             or (kind == "apply_preset" and (not members or team_hash(members) != pending.team_hash))
-            or (kind == "challenge" and (stars is None or not pending.stars < stars <= 3))
+            or (
+                kind == "supply"
+                and (
+                    not observed
+                    or pending.balance is None
+                    or observed.feathers != pending.balance - pending.cost
+                    or not any(
+                        i.name == pending.buff_id and i.equipped == lane for i in observed.supplies
+                    )
+                )
+            )
+            or (
+                kind == "challenge"
+                and not discarded
+                and (stars is None or not pending.stars < stars <= 3)
+            )
         ):
             raise TaskError("trackless_pending", "操作后的四槽或新印鉴与本次意图不符")
         view = self.period.snapshot
@@ -200,8 +252,25 @@ class RealmJournal:
             team_hash=pending.team_hash,
             record_before=pending.stars,
             record_after=stars,
+            buff_id=pending.buff_id,
+            planned_cost=pending.cost,
+            attempt=attempt,
             evidence_frame=frame,
         )
+
+    def defeat(self, lane: Lane, attempt: int):
+        """Only a live two-frame defeat can end a run without a new ticket."""
+        pending = self.period.pending
+        view = self.period.snapshot
+        if (
+            not pending
+            or pending.kind != "challenge"
+            or pending.station != view.station
+            or lane not in view.lanes
+        ):
+            raise TaskError("trackless_pending", "未通关结果与本次挑战不符")
+        self.period.pending = None
+        self.record("challenge_defeated", lane=lane, attempt=attempt)
 
     def reconcile(self) -> bool:
         """Only a new, matching observation can settle a lost acknowledgement."""
@@ -213,9 +282,24 @@ class RealmJournal:
             if pending.kind == "challenge" and view.stars > pending.stars:
                 self.confirm("challenge", stars=view.stars)
                 return True
+            if (
+                pending.kind == "supply"
+                and pending.lane in view.lanes
+                and pending.balance is not None
+            ):
+                if view.feathers == pending.balance - pending.cost and any(
+                    i.name == pending.buff_id and i.equipped == pending.lane for i in view.supplies
+                ):
+                    self.confirm(
+                        "supply",
+                        lane=pending.lane,
+                        observed=view,
+                        members=view.lane_info(pending.lane).current,
+                    )
+                    return True
             if pending.kind == "apply_preset" and pending.lane in view.lanes:
                 members = view.lane_info(pending.lane).current
                 if members and team_hash(members) == pending.team_hash:
-                    self.confirm("apply_preset", lane=pending.lane, members=members)
+                    self.confirm(pending.kind, lane=pending.lane, members=members)
                     return True
         return False

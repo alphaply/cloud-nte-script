@@ -84,7 +84,12 @@ def test_module_is_opt_in_and_strict():
         {"max_minutes": 0},
         {"start": {"mode": "station"}},
         {"start": {"station": 1}},
-        {"start": {"mode": "station", "station": 11}},
+        {"route": "permanent", "start": {"mode": "station", "station": 11}},
+        {"max_attempts": 0},
+        {"max_attempts": 3},
+        {"max_attempts": True},
+        {"team_mode": "wrong"},
+        {"buff_mode": "wrong"},
         {"max_stations": 13},
         {"policy": {"feather_budget": -1}},
         {"policy": {"feather_budget": True}},
@@ -377,7 +382,7 @@ def test_overwrite_and_claim_are_independent_fail_closed_guards():
 
 
 def test_journal_survives_restart_and_never_replays_an_unsettled_action(tmp_path):
-    config = TracklessRealmConfig(stop_after="station")
+    config = TracklessRealmConfig(route="permanent", stop_after="station")
     path = journal_path(tmp_path, "user-a", "permanent")
     journal = RealmJournal(path, config, snapshot())
     journal.begin("challenge")
@@ -416,7 +421,9 @@ def test_limited_seasons_require_a_live_deadline_even_if_route_names_repeat(tmp_
 
 
 def test_preview_journal_cannot_submit(tmp_path):
-    journal = RealmJournal(tmp_path / "test.json", TracklessRealmConfig(), snapshot())
+    journal = RealmJournal(
+        tmp_path / "test.json", TracklessRealmConfig(route="permanent"), snapshot()
+    )
     with pytest.raises(TaskError):
         journal.begin("apply_preset", lane="up", members=PRESETS[0]["members"])
 
@@ -426,7 +433,11 @@ def test_preview_api_is_read_only_and_shares_catalogue_defaults(client, account,
     entry = next(m for m in catalogue["modules"] if m["kind"] == "trackless_realm")
     assert entry["name"] == "轨外之境" and entry["available"]
     assert catalogue["defaults"]["trackless_realm"]["stop_after"] == "preview"
-    body = {"account_id": account["id"], "snapshot": snapshot().model_dump(mode="json")}
+    body = {
+        "account_id": account["id"],
+        "config": {"route": "permanent", "team_mode": "custom"},
+        "snapshot": snapshot().model_dump(mode="json"),
+    }
     response = client.post(PREVIEW, json=body)
     assert response.status_code == 200, response.text
     plan = response.json()
@@ -447,10 +458,10 @@ def test_preview_api_uses_account_partition_and_no_wrong_station_inventory(
 ):
     path = journal_path(settings.data_dir / "profiles" / account["id"], "10001", "permanent")
     path.parent.mkdir(parents=True, exist_ok=True)
-    RealmJournal(path, TracklessRealmConfig(), snapshot(3))
-    body = {"account_id": account["id"]}
+    RealmJournal(path, TracklessRealmConfig(route="permanent"), snapshot(3))
+    body = {"account_id": account["id"], "config": {"route": "permanent"}}
     assert client.post(PREVIEW, json=body).json()["source"] == "observed"
-    body["config"] = {"start": {"mode": "station", "station": 3}}
+    body["config"] = {"route": "permanent", "start": {"mode": "station", "station": 3}}
     simulation = client.post(PREVIEW, json=body).json()
     assert simulation["source"] == "simulation"
     assert simulation["snapshot"]["station"] == 3 and simulation["snapshot"]["stars"] is None
@@ -463,9 +474,15 @@ def test_preview_preserves_corrupt_account_receipt_and_supports_separate_samples
     profile.mkdir(parents=True, exist_ok=True)
     path = journal_path(profile, account["expected_uid"], "permanent")
     path.write_text("invalid")
-    response = client.post(PREVIEW, json={"account_id": account["id"]})
+    response = client.post(
+        PREVIEW, json={"account_id": account["id"], "config": {"route": "permanent"}}
+    )
     assert response.status_code == 409 and "回执损坏" in response.json()["detail"]
-    sample = {"account_id": account["id"], "snapshot": snapshot().model_dump(mode="json")}
+    sample = {
+        "account_id": account["id"],
+        "config": {"route": "permanent", "team_mode": "custom"},
+        "snapshot": snapshot().model_dump(mode="json"),
+    }
     assert client.post(PREVIEW, json=sample).json()["source"] == "sample"
     assert path.read_text() == "invalid"
 

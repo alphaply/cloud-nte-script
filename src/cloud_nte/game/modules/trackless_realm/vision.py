@@ -39,7 +39,7 @@ def guide_label(frame: GameFrame, hit: TextHit) -> TextHit | None:
     """Confirm the ambiguous first glyph on the guide, without guessing a season from a suffix."""
     if normalized_text(hit.text) not in {"默环线", "绒默环线"}:
         return hit
-    if abs(hit.x * 1920 - 301) > 5 or abs(hit.y * 1080 - 411) > 5:
+    if abs(hit.x * 1920 - 301) > 5 or not 250 <= hit.y * 1080 <= 470:
         return None
     import cv2
 
@@ -48,7 +48,8 @@ def guide_label(frame: GameFrame, hit: TextHit) -> TextHit | None:
     scaled = cv2.resize(crop, (445, 310), interpolation=cv2.INTER_CUBIC)
     # The right half of 缄 has four horizontal strokes separated by dark
     # gaps and a small enclosed 口. Neither an empty margin nor 绒 suffices.
-    glyph = cv2.cvtColor(scaled[165:197, 42:71], cv2.COLOR_BGR2GRAY)
+    top = round(hit.y * 1080) - 246
+    glyph = cv2.cvtColor(scaled[top : top + 32, 42:71], cv2.COLOR_BGR2GRAY)
     stripe = glyph[:, 16:20].mean(axis=1)
     if (
         min(stripe[[8, 12, 16, 22]]) - max(stripe[[10, 14]]) >= 55
@@ -59,11 +60,43 @@ def guide_label(frame: GameFrame, hit: TextHit) -> TextHit | None:
     return None
 
 
+def route_label(frame: GameFrame, hit: TextHit) -> str | None:
+    """Validate the missing 缄 on dark map tiles and light preparation tickets."""
+    import cv2
+
+    raw = normalized_text(hit.text)
+    if raw not in {"默环线", "绒默环线"}:
+        match = ROUTE_RE.fullmatch(raw)
+        return match[0] if match else None
+    if frame is None or hit.score < 0.78:
+        return None
+    x, y = round(hit.x * 1920), round(hit.y * 1080)
+    image = reference_pixels(frame)
+    if abs(x - 121) <= 6 and 185 < y < 604:
+        # Four bright horizontal strokes and two dark interstices on the rail.
+        stripe = cv2.cvtColor(image[y - 16 : y + 16, 89:93], cv2.COLOR_BGR2GRAY).mean(axis=1)
+        for offset in range(-2, 3):
+            bars = [stripe[i + offset] for i in (9, 13, 16, 21)]
+            gaps = [stripe[i + offset] for i in (11, 15, 25)]
+            if min(bars) - max(gaps) > 62:
+                return "缄默环线"
+    elif abs(x - 267) <= 6 and 165 < y < 190:
+        stripe = cv2.cvtColor(image[y - 23 : y + 18, 222:227], cv2.COLOR_BGR2GRAY).mean(axis=1)
+        for offset in range(-2, 3):
+            bars = [stripe[i + offset] for i in (14, 19, 24, 30)]
+            gaps = [stripe[i + offset] for i in (16, 21, 34)]
+            if min(gaps) - max(bars) > 68:
+                return "缄默环线"
+    return None
+
+
 def station_number(text: str) -> int | None:
     text = normalized_text(text)
     match = STATION_RE.search(text)
     if match:
         return int(match[1])
+    if text.startswith(("始发站", "01始发站")):
+        return 1
     for number, glyph in enumerate(
         ("一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二"), 1
     ):
@@ -92,6 +125,8 @@ def route_period(name: str, text: str, now: float | None = None) -> tuple[str, i
         raise TaskError("trackless_identity", "限时路线名称未读清")
     now = datetime.fromtimestamp(now if now is not None else time.time(), ZONE)
     raw = re.sub(r"(?:当前站序|印鉴收集)\d+/\d+", "", normalized_text(text))
+    # The clock icon immediately before a two-digit day count can read as 0.
+    raw = re.sub(r"^0(?=\d{2}天)", "", raw)
     dates = re.findall(
         r"(?:(20\d{2})[年./-])?(\d{1,2})[月./-](\d{1,2})日?(?:(\d{2}):(\d{2}))?", raw
     )
@@ -150,6 +185,12 @@ class Ticket:
 class Row:
     lane: Lane
     y: float
+    supply_slot: str = "unknown"
+    terminal: bool = False
+
+    @property
+    def supply_x(self) -> float:
+        return (1484 if self.terminal else 1616) / 1920
 
 
 def reference_pixels(frame):
@@ -164,13 +205,19 @@ def reference_pixels(frame):
 
 def read_star_row(image, y: int) -> int | None:
     """Three independent marks, with a dead band for clipped or low-quality patches."""
+    # The scrolling ticket rail fades to black at y=886. A fifth, clipped
+    # number at y=885 has no visible marks and must never count as zero.
+    if y < 264 or y > 869:
+        return None
+    return _marks(image, (1647, 1703, 1759), y)
+
+
+def _marks(image, xs, y):
     import cv2
     import numpy as np
 
-    if y < 250 or y > 976:
-        return None
     lights = []
-    for x in (1647, 1703, 1759):
+    for x in xs:
         patch = image[y - 16 : y + 16, x - 16 : x + 16]
         gold = cv2.inRange(cv2.cvtColor(patch, cv2.COLOR_BGR2HSV), (11, 96, 142), (42, 255, 255))
         fill = float(np.mean(gold > 0))
@@ -218,10 +265,9 @@ def choose_station(
     return None
 
 
-def formation_rows(image, hits=()) -> list[Row]:
-    """Count only isolated pluses with both axes, corroborated by any visible lane labels."""
+def _empty_slots(image) -> list[float]:
+    """An isolated plus identifies an empty supply slot, not a party member."""
     import cv2
-    import numpy as np
 
     strip = image[204:955, 1510:1710, :3]
     light = cv2.inRange(strip, (143, 143, 143), (255, 255, 255))
@@ -240,18 +286,63 @@ def formation_rows(image, hits=()) -> list[Row]:
         ):
             centers.append((y + h / 2 + 204) / 1080)
     centers.sort()
+    return centers
+
+
+def formation_rows(image, hits=()) -> list[Row]:
+    """Use labels and weaknesses even when an equipped item hides the plus."""
+    import numpy as np
+
+    centers = _empty_slots(image)
+    labels = sorted(
+        (hit.y, lane)
+        for hit in hits
+        for lane, label in LANE_LABELS.items()
+        if 0.34 < hit.x < 0.55
+        and 0.19 < hit.y < 0.87
+        and hit.score >= 0.82
+        and label in normalized_text(hit.text)
+    )
+    weaknesses = sorted(
+        (hit.y, hit.x)
+        for hit in hits
+        if 0.35 < hit.x < 0.52 and hit.score >= 0.82 and normalized_text(hit.text) == "怪物弱点"
+    )
+    if weaknesses:
+        terminal = all(x > 0.44 for _, x in weaknesses)
+        layout = tuple(lane for _, lane in labels) or ("up",)
+        if (
+            layout not in LAYOUTS
+            or len(weaknesses) != len(layout)
+            or any((x > 0.44) != terminal for _, x in weaknesses)
+            or any(
+                abs((y - top) * 1080 - (0 if terminal else 59)) > 10
+                for (top, _), (y, _) in zip(labels, weaknesses)
+            )
+        ):
+            return []
+        ys = [y + (109 if terminal else 15) / 1080 for y, _ in weaknesses]
+        if (
+            any(not 0.24 < y < 0.86 for y in ys)
+            or any(not 0.113 < b - a < 0.24 for a, b in zip(ys, ys[1:]))
+            or any(min(abs(c - y) for y in ys) > 0.01 for c in centers)
+        ):
+            return []
+        rows = []
+        for lane, y in zip(layout, ys):
+            marker = next((c for c in centers if abs(c - y) < 0.01), None)
+            x, py = 1484 if terminal else 1616, round(y * 1080)
+            slot = image[py - 40 : py + 40, x - 40 : x + 40, :3]
+            occupied = np.std(slot.mean(axis=2)) > 18 and np.quantile(slot, 0.93) > 140
+            state = "empty" if marker else "occupied" if occupied else "unknown"
+            rows.append(Row(lane, marker or y, state, terminal))
+        return rows
     if not 1 <= len(centers) <= 3 or any(
         not 0.113 < b - a < 0.24 for a, b in zip(centers, centers[1:])
     ):
         return []
-    labels = {
-        lane
-        for hit in hits
-        for lane, label in LANE_LABELS.items()
-        if 0.19 < hit.y < 0.87 and hit.score >= 0.82 and label in normalized_text(hit.text)
-    }
     layout = LAYOUTS[len(centers) - 1]
-    if labels and labels != set(layout):
+    if labels and tuple(lane for _, lane in labels) != layout:
         return []
     # A missing lower / upper marker must not silently turn a multi-row team into a solo.
     if len(centers) == 1 and not labels:
@@ -259,31 +350,76 @@ def formation_rows(image, hits=()) -> list[Row]:
             return []
     if len(centers) == 2 and not labels and abs(centers[0] - 0.575) > 0.04:
         return []
-    return [Row(lane, y) for lane, y in zip(layout, centers)]
+    return [Row(lane, y, "empty") for lane, y in zip(layout, centers)]
 
 
-def lane_info(row: Row, hits: list[TextHit]) -> LaneInfo:
+def lane_info(row: Row, hits: list[TextHit], image=None) -> LaneInfo:
+    center = row.y - (109 / 1080 if row.terminal else 0)
     neighborhood = [
         normalized_text(h.text)
         for h in hits
-        if 0.29 < h.x < 0.94 and abs(h.y - row.y) < 0.077 and h.score >= 0.82
+        if 0.29 < h.x < 0.94 and abs(h.y - center) < 0.077 and h.score >= 0.82
     ]
     traits = []
     weaknesses = []
     record = None
+    for hit in hits:
+        if hit.score < 0.85:
+            continue
+        if (
+            row.terminal
+            and abs(hit.x * 1920 - 740) < 45
+            and abs((hit.y - row.y) * 1080 - 43) < 12
+            or not row.terminal
+            and abs(hit.x * 1920 - 344) < 45
+            and abs(hit.y * 1080 - 583) < 12
+        ):
+            if re.fullmatch(r"[\u4e00-\u9fff]{2,12}", name := normalized_text(hit.text)):
+                traits.append(name)
+    if image is not None and "怪物弱点" in neighborhood:
+        weaknesses.extend(weakness_icons(image, row))
     for line in neighborhood:
         if match := re.search(r"(?:异境共鸣|关卡加成)[:：]?(.{1,48})", line):
             traits.append(match[1])
         if "弱点" in line:
             weaknesses.extend(e for e in "光灵咒暗魂相" if e in line)
-        if match := re.fullmatch(r"通关用时(\d{1,2}):([0-5]\d)", line):
+        if match := re.fullmatch(r"通关用时(\d{1,2}):{1,2}([0-5]\d)", line):
             record = int(match[1]) * 60 + int(match[2])
     return LaneInfo(
+        supply_slot=row.supply_slot,
         weaknesses=list(dict.fromkeys(weaknesses)),
         resonance=traits,
         boss=any("首领" in line for line in neighborhood),
         record_seconds=record,
     )
+
+
+def weakness_icons(image, row: Row) -> list[str]:
+    """Classify just the tinted centers of the reference-width weakness icons."""
+    import cv2
+    import numpy as np
+
+    y = round(row.y * 1080) + (-109 if row.terminal else 30)
+    first = 977 if row.terminal else 743
+    result = []
+    for x in range(first, first + (144 if row.terminal else 96), 48):
+        h, s, v = cv2.split(
+            cv2.cvtColor(image[y - 15 : y + 15, x - 15 : x + 15, :3], cv2.COLOR_BGR2HSV)
+        )
+        if np.count_nonzero(v > 150) < 58 or np.ptp(v) < 70:
+            continue
+        colors = {
+            "灵": (h >= 68) & (h < 93) & (s > 65),
+            "咒": ((h > 165) | (h < 5)) & (s > 86),
+            "暗": (h >= 114) & (h < 146) & (s > 39),
+            "魂": (h >= 94) & (h < 111) & (s > 65),
+            "相": (h >= 19) & (h < 35) & (s > 82),
+            "光": (s < 57) & (v > 165),
+        }
+        votes = sorted((int((mask & (v > 110)).sum()), name) for name, mask in colors.items())
+        if votes[-1][0] >= 55 and votes[-1][0] - votes[-2][0] > 24:
+            result.append(votes[-1][1])
+    return result
 
 
 def supply_items(hits: list[TextHit]) -> list[SupplyItem]:
@@ -396,7 +532,57 @@ class Scan:
         )
 
 
-async def scan(game) -> Scan:
+@dataclass(frozen=True)
+class RecordPrompt:
+    route: str
+    station: int
+    original: int
+    result: int
+    cancel: tuple[float, float]
+    confirm: tuple[float, float]
+
+
+def record_prompt(screen: Scan) -> RecordPrompt | None:
+    """Recognize this specific side-by-side comparison. This never presses either button."""
+    if not screen.one("确认记录", (0.42, 0.09, 0.16, 0.07)):
+        return None
+    request = screen.one("是否覆盖", (0.26, 0.19, 0.48, 0.08), contains=True)
+    if not request or request.score < 0.92:
+        return None
+    match = re.fullmatch(
+        r"是否覆盖([\u4e00-\u9fff]{2,6}环线)第0?([1-9]|1[0-2])站的挑战成绩",
+        normalized_text(request.text),
+    )
+    cancel = screen.one("取消", (0.36, 0.764, 0.11, 0.065))
+    confirm = screen.one("确认", (0.53, 0.764, 0.11, 0.065))
+    if (
+        not match
+        or not cancel
+        or not confirm
+        or min(cancel.score, confirm.score) < 0.92
+        or not re.fullmatch(r"原[纪记]录", screen.text((0.269, 0.33, 0.068, 0.055)))
+        or not re.fullmatch(r"新[纪记]录", screen.text((0.769, 0.33, 0.065, 0.055)))
+    ):
+        return None
+    if any(
+        any(
+            s in normalized_text(h.text)
+            for s in ("重置", "购买", "消耗", "支付", "兑换", "领取", "连接", "复活")
+        )
+        for h in screen.hits
+    ):
+        return None
+    image = reference_pixels(screen.frame)
+    old = _marks(image, (676, 730, 783), 387)
+    new = _marks(image, (1639, 1694, 1748), 387)
+    if old is None or new is None:
+        return None
+    return RecordPrompt(
+        match[1], int(match[2]), old, new, (cancel.x, cancel.y), (confirm.x, confirm.y)
+    )
+
+
+async def scan(game, *, result=False) -> Scan:
     if getattr(game.ctx, "cancel_requested", None) and game.ctx.cancel_requested():
         raise TaskError("trackless_cancelled", "收到停止信号")
     frame = await game.frame(fresh=True)
@@ -405,6 +591,8 @@ async def scan(game) -> Scan:
     hits = await game.texts(FULL)
     await stop_if_account_in_use(game, hits)
     screen = Scan(frame, [h for h in hits if h.score >= 0.78])
+    if result and record_prompt(screen):
+        return screen
     screen.guard()
     if (
         screen.one("探索指南", GUIDE)

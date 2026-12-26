@@ -82,6 +82,21 @@ def test_station_reads_marks_from_each_ticket_and_refuses_gaps_or_misaligned_num
     assert not vision.read_star_row(image, 1012)
 
 
+def test_live_rail_footer_is_not_a_zero_stamp_or_a_reason_to_abort_the_route():
+    image = rows_image([619])
+    hits = []
+    for number, y in enumerate((286, 437, 586, 736, 885), 1):
+        hits.append(hit(f"{number:02d}", 1714 / 1920, y / 1080))
+        for x in (1647, 1703, 1759):
+            # The faded fifth ticket is followed by the textured station background.
+            color = (35, 195, 230) if number < 5 else (35, 35, 35)
+            cv2.circle(image, (x, y + 77), 11, color, -1)
+    tickets = vision.visible_tickets(image, hits, "permanent")
+    assert {n: ticket.stars for n, ticket in tickets.items()} == dict.fromkeys(range(1, 5), 3)
+    assert vision.read_star_row(image, 966) is None
+    assert vision.station_number("始发站") == 1
+
+
 @pytest.mark.parametrize(
     "text,expected",
     [
@@ -247,7 +262,9 @@ async def test_supply_inventory_waits_for_two_stable_frames_and_no_second_click(
     tmp_path, monkeypatch
 ):
     game = game_stub(tmp_path)
-    nav = navigation.RealmNavigator(game, TracklessRealmConfig())
+    nav = navigation.RealmNavigator(
+        game, TracklessRealmConfig(route="permanent", buff_mode="preferences")
+    )
     nav.prep = navigation.Preparation(1, [vision.Row("up", 0.57)], (0.91, 0.89), True)
     monkeypatch.setattr(navigation, "prepared", lambda screen: nav.prep)
     monkeypatch.setattr(navigation.asyncio, "sleep", AsyncMock())
@@ -313,7 +330,9 @@ async def test_shared_fight_runs_real_observer_status_and_cleans_party(tmp_path,
     """Only video/OCR are doubled. Exercise the public combat entry and cleanup."""
     game = game_stub(tmp_path)
     game.capture_evidence = AsyncMock()
-    config = RoutineConfig(combat={"auto_dodge": False})
+    config = RoutineConfig(
+        trackless_realm={"route": "permanent", "team_mode": "custom"}, combat={"auto_dodge": False}
+    )
     squad = task.solve_parties(config.trackless_realm, FakeBrowserFlow(1).view).teams["up"]
     labels = [hit("第1站", 0.1, 0.26), hit("怪物波次0/1", 0.12, 0.33), hit("01:30", 0.5, 0.13)]
     game.frame.side_effect = [frame(seq=i) for i in range(4)]
@@ -367,6 +386,7 @@ class FakeBrowserFlow:
             stars=stars,
             lanes=list(LAYOUTS[count - 1]),
             supply_station=terminal,
+            terminal=terminal,
             presets=[
                 Preset(slot=i, members=[f"角色{i}{j}" for j in range(4)]) for i in range(1, 4)
             ],
@@ -420,18 +440,20 @@ async def test_preview_stops_before_any_changes_even_with_explicit_policy(tmp_pa
     game = game_stub(tmp_path)
     config = RoutineConfig(
         trackless_realm={
+            "route": "permanent",
+            "team_mode": "custom",
             "policy": {
                 "claim": True,
                 "allow_record_overwrite": True,
                 "exchange": True,
                 "allow_replace": True,
                 "feather_budget": 600,
-            }
+            },
         }
     )
     result = await task.RealmTask(game, config, flow, Strategy(), time.monotonic() + 1200).run()
     assert result.verified and result.details["open_lanes"] == list(LAYOUTS[count - 1])
-    assert flow.events == ["enter", "select", "prepare", "supplies"]
+    assert flow.events == ["enter", "select", "prepare"]
     assert not result.details["claim_submitted"] and not result.details["feathers_spent"]
     assert not result.details["record_overwritten"]
 
@@ -442,7 +464,9 @@ async def test_station_starts_only_after_all_team_checks_and_resets_between_lane
 ):
     game = game_stub(tmp_path)
     flow = FakeBrowserFlow(count)
-    config = RoutineConfig(trackless_realm={"stop_after": "station"})
+    config = RoutineConfig(
+        trackless_realm={"route": "permanent", "team_mode": "custom", "stop_after": "station"}
+    )
     monkeypatch.setattr(task, "RealmNavigator", lambda *args: flow)
     monkeypatch.setattr(encounter, "approach", AsyncMock())
     observers, planners = [], []
@@ -497,7 +521,9 @@ async def test_return_checks_new_station_marks_against_total_without_opening_sta
 ):
     game = game_stub(tmp_path)
     game.map_ready = AsyncMock(return_value=True)
-    nav = navigation.RealmNavigator(game, TracklessRealmConfig(stop_after="station"))
+    nav = navigation.RealmNavigator(
+        game, TracklessRealmConfig(route="permanent", team_mode="custom", stop_after="station")
+    )
     nav.total = (3, 30)
     nav.ticket = vision.Ticket(2, 0, 0.91, 0.49)
     nav.route_name = nav.season = "节理环线"
@@ -546,12 +572,15 @@ async def test_route_rechecks_station_and_layout_and_stops_at_partial_marks(
     monkeypatch.setattr(task, "fight_lane", fight)
     routine = RoutineConfig(
         trackless_realm={
+            "route": "permanent",
+            "team_mode": "custom",
             "start": {"mode": "station", "station": 1},
             "stop_after": "route",
             "max_stations": 2,
         }
     )
     result = await task.trackless_realm(game, routine)
+    assert result.status == ("succeeded" if stars == 3 else "skipped")
     assert requested == ([1, 2] if stars == 3 else [1])
     assert result.details["stations_cleared"] == len(requested)
     assert result.details["completed_stations"] == [
@@ -569,7 +598,16 @@ async def test_time_limit_during_challenge_keeps_the_original_intent(tmp_path, m
     monkeypatch.setattr(task, "RealmNavigator", lambda *args: flow)
     monkeypatch.setattr(task, "fight_lane", AsyncMock(side_effect=TimeoutError()))
     with pytest.raises(TaskError, match="时长上限") as exc:
-        await task.trackless_realm(game, RoutineConfig(trackless_realm={"stop_after": "station"}))
+        await task.trackless_realm(
+            game,
+            RoutineConfig(
+                trackless_realm={
+                    "route": "permanent",
+                    "team_mode": "custom",
+                    "stop_after": "station",
+                }
+            ),
+        )
     assert exc.value.details["pending_action"]
     journal = load_ledger(journal_path(tmp_path, "known", "permanent"), "permanent").seasons[
         "节理环线"
@@ -585,7 +623,16 @@ async def test_last_line_stealing_prior_character_stops_before_start(tmp_path, m
     flow = FakeBrowserFlow(steal=True)
     monkeypatch.setattr(task, "RealmNavigator", lambda *args: flow)
     with pytest.raises(TaskError, match="抽走"):
-        await task.trackless_realm(game, RoutineConfig(trackless_realm={"stop_after": "station"}))
+        await task.trackless_realm(
+            game,
+            RoutineConfig(
+                trackless_realm={
+                    "route": "permanent",
+                    "team_mode": "custom",
+                    "stop_after": "station",
+                }
+            ),
+        )
     assert "challenge" not in flow.events
     game.ensure_map.assert_not_awaited()
 
@@ -608,7 +655,16 @@ async def test_unreadable_picker_before_submit_does_not_create_false_pending(tmp
     flow.apply_preset = AsyncMock(side_effect=TaskError("trackless_preset", "预设不清"))
     monkeypatch.setattr(task, "RealmNavigator", lambda *args: flow)
     with pytest.raises(TaskError, match="预设不清"):
-        await task.trackless_realm(game, RoutineConfig(trackless_realm={"stop_after": "station"}))
+        await task.trackless_realm(
+            game,
+            RoutineConfig(
+                trackless_realm={
+                    "route": "permanent",
+                    "team_mode": "custom",
+                    "stop_after": "station",
+                }
+            ),
+        )
     period = load_ledger(journal_path(tmp_path, "known", "permanent"), "permanent").seasons[
         "节理环线"
     ]
@@ -619,7 +675,9 @@ async def test_unreadable_picker_before_submit_does_not_create_false_pending(tmp
 async def test_later_unreadable_preset_blocks_all_writes(tmp_path):
     flow = FakeBrowserFlow(3)
     flow.view.confirmed_presets = [1, 2]
-    config = RoutineConfig(trackless_realm={"stop_after": "station"})
+    config = RoutineConfig(
+        trackless_realm={"route": "permanent", "team_mode": "custom", "stop_after": "station"}
+    )
     result = await task.RealmTask(
         game_stub(tmp_path), config, flow, Strategy(), time.monotonic() + 1200
     ).run()
@@ -630,7 +688,9 @@ async def test_later_unreadable_preset_blocks_all_writes(tmp_path):
 @pytest.mark.parametrize("changed", [True, False])
 async def test_launch_validates_every_portrait_in_the_launch_frame(tmp_path, changed):
     game = game_stub(tmp_path)
-    nav = navigation.RealmNavigator(game, TracklessRealmConfig(stop_after="station"))
+    nav = navigation.RealmNavigator(
+        game, TracklessRealmConfig(route="permanent", team_mode="custom", stop_after="station")
+    )
     flow = FakeBrowserFlow(2)
     pixels = rows_image([619, 793])
     rng = np.random.default_rng(33)
@@ -660,11 +720,18 @@ async def test_no_mutations_without_record_time_and_ordinary_station_evidence(
     tmp_path, stars, minutes, terminal
 ):
     flow = FakeBrowserFlow(stars=stars, terminal=terminal)
-    config = RoutineConfig(trackless_realm={"stop_after": "station", "max_minutes": minutes})
+    config = RoutineConfig(
+        trackless_realm={
+            "route": "permanent",
+            "team_mode": "custom",
+            "stop_after": "station",
+            "max_minutes": minutes,
+        }
+    )
     result = await task.RealmTask(
         game_stub(tmp_path), config, flow, Strategy(), time.monotonic() + minutes * 60
     ).run()
-    assert result.status == "partial" and "challenge" not in flow.events
+    assert result.status == ("skipped" if stars else "partial") and "challenge" not in flow.events
     assert not any(isinstance(event, tuple) for event in flow.events)
 
 
@@ -676,7 +743,9 @@ async def test_combat_cancellation_clears_party_and_leaves_intent_pending(tmp_pa
     monkeypatch.setattr(
         encounter.continuous_combat, "fight", AsyncMock(side_effect=asyncio.CancelledError)
     )
-    config = RoutineConfig(trackless_realm={"stop_after": "station"})
+    config = RoutineConfig(
+        trackless_realm={"route": "permanent", "team_mode": "custom", "stop_after": "station"}
+    )
     with pytest.raises(asyncio.CancelledError):
         await task.trackless_realm(game, config)
     assert game.ctx.combat_party is None
@@ -720,7 +789,13 @@ async def test_runner_does_not_press_escape_or_continue_after_preview(tmp_path, 
     game = game_stub(tmp_path)
     flow = FakeBrowserFlow(1)
     monkeypatch.setattr(task, "RealmNavigator", lambda *args: flow)
-    modules = [ModuleInstance(kind="trackless_realm"), ModuleInstance(kind="mail")]
+    modules = [
+        ModuleInstance(
+            kind="trackless_realm",
+            params={"trackless_realm": {"route": "permanent", "team_mode": "custom"}},
+        ),
+        ModuleInstance(kind="mail"),
+    ]
     result = await execute_steps(game, RoutineConfig(), [m.kind for m in modules], modules=modules)
     assert result["status"] == "partial" and result["steps"][1]["code"] == "trackless_review"
     game.ensure_map.assert_not_awaited()

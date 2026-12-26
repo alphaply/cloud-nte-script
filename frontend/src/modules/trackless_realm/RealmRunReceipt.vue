@@ -10,6 +10,11 @@ type Receipt = {
   record_after?: number | null
   ticket_total?: number[]
   completed_stations?: {station: number; stars: number}[]
+  team_mode?: 'game'|'custom'
+  buff_mode?: 'skip'|'preferences'
+  attempts?: {station:number; attempt:number; stars?:number; retained?:number; defeated_lane?:Lane}[]
+  protected_stations?: Record<string,number>
+  feathers_pending?: number
   open_lanes?: Lane[]
   verified_presets?: number[]
   parties?: RealmPreview['parties']
@@ -28,7 +33,9 @@ const flags = computed(() => {
   const d = props.details
   return [
     d.feathers_spent != null && '实耗 '+d.feathers_spent+' 幽翎羽',
+    d.feathers_pending != null && '待核实 '+d.feathers_pending+' 幽翎羽',
     d.record_overwritten === false && '未覆盖成绩',
+    d.record_overwritten === true && '已保存更高印鉴',
     d.claim_submitted === false && '未领奖',
     d.world_verified && '已核实返回大世界',
   ].filter(Boolean).join(' · ')
@@ -50,6 +57,18 @@ const flags = computed(() => {
       <span v-for="result in details.completed_stations" :key="result.station">第 {{ result.station }} 站 · {{ result.stars }}/3</span>
     </div>
     <div v-if="flags">{{ flags }}</div>
+    <div v-if="details.team_mode || details.buff_mode" class="summary">
+      <span>{{ details.team_mode==='custom'?'WebUI 自定义配队':'沿用游戏内原队' }}</span>
+      <span>{{ details.buff_mode==='preferences'?'按偏好选 Buff':'不加 Buff · 跳过补给站' }}</span>
+    </div>
+    <div v-for="a in details.attempts" :key="a.station+'-'+a.attempt">
+      第 {{ a.station }} 站 · 第 {{ a.attempt }} 次 ·
+      <template v-if="a.defeated_lane">{{ laneNames[a.defeated_lane] }}未通关，已跳过</template>
+      <template v-else>本次 {{ a.stars }}/3 · 保留 {{ a.retained }}/3</template>
+    </div>
+    <div v-for="(stars,station) in details.protected_stations" :key="station">
+      第 {{ station }} 站已有 {{ stars }}/3 印鉴，{{ stars===3?'已满星':'未授权覆盖' }}，已跳过。
+    </div>
     <div v-for="message in details.parties?.warnings" :key="message">{{ message }}</div>
     <details v-for="row in rows" :key="row.name">
       <summary>{{ row.name }} · {{ row.team?.members.join('、') || '未配齐' }}</summary>
@@ -58,9 +77,10 @@ const flags = computed(() => {
           <span v-if="row.team.main"> · 主输出 {{ row.team.main }}</span>
           <span v-if="row.team.preset && details.verified_presets?.includes(row.team.preset)"> · 四槽头像已核对</span>
         </div>
+        <div v-if="row.team.mismatched_slots?.length">与入站原队不同的槽位 · {{ row.team.mismatched_slots.join('、') }} 号</div>
         <div v-for="line in row.team.rotation.summary_lines" :key="line">{{ line }}</div>
       </template>
-      <template v-if="row.buff">
+      <template v-if="row.buff && details.buff_mode!=='skip'">
         <div>补给建议 · {{ row.buff.selected || '保留现状' }} · 预计 {{ row.buff.cost }} 幽翎羽</div>
         <div v-for="reason in row.buff.reasons" :key="reason">{{ reason }}</div>
       </template>

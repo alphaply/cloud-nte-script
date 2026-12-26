@@ -201,15 +201,47 @@ class RealmPolicy(RealmModel):
 
 class TracklessRealmConfig(RealmModel):
     version: Literal[1] = 1
-    route: Route = "permanent"
+    route: Route = "limited"
     season: Season | None = None
     start: RealmStart = Field(default_factory=RealmStart)
     max_stations: int = Field(1, ge=1, le=12)
+    max_attempts: int = Field(1, ge=1, le=2)
     max_minutes: int = Field(20, ge=1, le=240)
     stop_after: Literal["preview", "station", "route"] = "preview"
+    team_mode: Literal["game", "custom"] = "game"
+    buff_mode: Literal["skip", "preferences"] = "skip"
+    prefer_owned: bool = True
     team_pool: RealmPool = Field(default_factory=RealmPool)
     lanes: RealmLanes = Field(default_factory=RealmLanes)
     policy: RealmPolicy = Field(default_factory=RealmPolicy)
+
+    @model_validator(mode="before")
+    @classmethod
+    def preserve_lane_settings(cls, value):
+        """Legacy v1 requests put their explicit choices only on each lane."""
+        if not isinstance(value, dict):
+            return value
+        data = dict(value)
+        policy = data.get("policy")
+        # Old plans exposed a per-lane retry counter. Retrying half a station
+        # is unsafe, so only one complete, re-verified repeat is ever allowed.
+        if isinstance(policy, dict) and policy.get("extra_retries_per_lane"):
+            data.setdefault("max_attempts", 2)
+        lanes = data.get("lanes")
+        rows = lanes.values() if isinstance(lanes, dict) else ()
+        if "team_pool" in data or any(isinstance(r, dict) and "team" in r for r in rows):
+            data.setdefault("team_mode", "custom")
+        if any(
+            isinstance(r, dict)
+            and isinstance(r.get("buff"), dict)
+            and r["buff"].get("mode", "keep") != "keep"
+            for r in rows
+        ):
+            data.setdefault("buff_mode", "preferences")
+        return data
+
+    def team(self, lane: Lane) -> RealmTeam:
+        return RealmTeam(mode="keep") if self.team_mode == "game" else self.lanes[lane].team
 
     @field_validator("version", mode="before")
     @classmethod
@@ -225,7 +257,7 @@ class TracklessRealmConfig(RealmModel):
         locks: dict[str, str] = {}
         banned = {n.casefold() for n in self.team_pool.exclude}
         for lane, label in LANE_LABELS.items():
-            for name in sorted(self.lanes[lane].team.locks()):
+            for name in sorted(self.team(lane).locks()):
                 key = name.casefold()
                 if key in banned:
                     raise ValueError(f"{label}锁定的{name}已被排除")

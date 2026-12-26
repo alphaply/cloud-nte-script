@@ -48,8 +48,12 @@ def _refusal(
         return None
     if item.equipped:
         return f"已由{LANE_LABELS[item.equipped]}装备"
+    if item.used_at:
+        return f"已用于{item.used_at}，不能跨站使用"
     if item.locked:
         return "已锁定"
+    if item.name == "孤胆英雄":
+        return "仅单人出战生效，四人队不选择"
     if not item.owned:
         if item.price is None or item.currency != "幽翎羽":
             return "价格或幽翎羽单位未确认"
@@ -83,6 +87,21 @@ def solve_supplies(
     cap = min(remaining, view.feathers or 0)
     items = {item.name: item for item in view.supplies}
     equipment = {i.equipped: i.name for i in view.supplies if i.equipped}
+    if config.buff_mode == "skip":
+        return SupplySolution(
+            picks={
+                lane: SupplyPick(
+                    previous=equipment.get(lane),
+                    selected=equipment.get(lane),
+                    reasons=[
+                        "跳过补给站，沿用已装备补给，不卸下"
+                        if lane in equipment or view.lane_info(lane).supply_slot == "occupied"
+                        else "不加 Buff，跳过补给站"
+                    ],
+                )
+                for lane in view.lanes
+            }
+        )
     choices = {}
     skipped = {}
     for lane in view.lanes:
@@ -95,8 +114,8 @@ def solve_supplies(
         if pref.mode == "keep" or not view.supply_station:
             reason = "保留已有补给" if old else "未确认本行装备，保持原样"
             if not view.supply_station:
-                reason = "普通站仅展示异境共鸣，不操作补给"
-            options.append(_Choice(old, 0, 0, True, reason))
+                reason = "未读取本期补给站，异境共鸣只读"
+            options.append(_Choice(old, 0, 0, pref.mode == "keep", reason))
         elif old and items[old].locked:
             options.append(
                 _Choice(
@@ -112,7 +131,7 @@ def solve_supplies(
         else:
             ranked = [*pref.prefer]
             if info.losses:
-                ranked.append("零点重启")
+                ranked.extend(["核心锚定", "异能协奏-防御力", "异能协奏-生命值", "轨外谐音-生命值"])
             if info.enemy_types > 1:
                 ranked.append("顷刻裁决")
             if info.boss and sum(e in info.weaknesses for e in elements) < 2:
@@ -120,6 +139,7 @@ def solve_supplies(
             ranked.extend(f"轨外谐音-{e}" for e in info.weaknesses if elements.count(e) >= 2)
             if old:
                 ranked.append(old)
+            ranked.extend(["异能协奏-伤害增加", "轨外谐音-攻击力"])
             ranked.extend(SUPPLY_IDS)
             if pref.mode == "specific":
                 requested = [pref.selected]
@@ -131,7 +151,9 @@ def solve_supplies(
             if pref.mode == "smart" or pref.on_miss == "next":
                 alternatives = [k for k in dict.fromkeys(ranked) if k in items and k not in order]
                 # Preserve explicit ranks, but prefer owned smart/fallback choices to a purchase.
-                order.extend(sorted(alternatives, key=lambda name: not items[name].owned))
+                if config.prefer_owned:
+                    alternatives.sort(key=lambda name: not items[name].owned)
+                order.extend(alternatives)
             for index, name in enumerate(order):
                 item = items.get(name)
                 if not item:

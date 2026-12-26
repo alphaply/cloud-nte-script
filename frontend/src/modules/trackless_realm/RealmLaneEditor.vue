@@ -3,11 +3,12 @@ import { computed, ref } from 'vue'
 import { NButton, NCheckbox, NSelect } from 'naive-ui'
 import { ChevronDown, ChevronUp, GripVertical } from 'lucide-vue-next'
 import { buffModes, changeBuffMode, changeTeamMode, laneNames, movePriority, namesAsOptions, teamModes,
-  type Lane, type LaneConfig, type RealmPreview, type Supply } from './settings'
+  type Lane, type LaneConfig, type RealmPreview, type SupplyDefinition } from './settings'
 
 const row = defineModel<LaneConfig>({required:true})
 const props = defineProps<{
-  lane: Lane; active: boolean; characters: string[]; supplies: Supply[]
+  lane: Lane; active: boolean; characters: string[]; supplies: SupplyDefinition[]
+  custom: boolean; preferences: boolean
   snapshot?: RealmPreview['snapshot']; presetOptions: {label:string;value:number}[]
 }>()
 const label = computed(() => laneNames[props.lane])
@@ -22,12 +23,17 @@ const mainOptions = computed(() => {
     : team.members.every(Boolean) ? team.members : null
   return members ? namesAsOptions(members.filter((s):s is string => !!s)) : options.value
 })
-const supplyOptions = computed(() => props.supplies.map(name => {
+const supplyOptions = computed(() => props.supplies.map(({name,kind,reference_price}) => {
   const item = props.snapshot?.supplies?.find(i => i.name===name)
-  const state = !item ? '' : item.locked ? '已锁定' : item.equipped ? laneNames[item.equipped]+'装备中'
+  const state = !item ? '参考 '+reference_price+' 幽翎羽' : item.used_at ? '已用于'+item.used_at
+    : item.locked ? '已锁定' : item.equipped ? laneNames[item.equipped]+'装备中'
     : item.owned ? '已拥有' : item.price ? item.price+' 幽翎羽' : '待核对'
-  return {label:[name, item?.kind, state].filter(Boolean).join(' · '), value:name}
+  return {label:[name, kind, state].join(' · '), value:name}
 }))
+const selected = computed(() => {
+  const b = row.value.buff
+  return [b.selected, ...b.order, ...b.prefer].flatMap(name => props.supplies.filter(s => s.name===name))
+})
 function startDrag(event: DragEvent, index: number) {
   dragged.value = index
   if (event.dataTransfer) {
@@ -47,40 +53,45 @@ function drop(index: number) {
       <strong>{{ label }}</strong>
       <span v-if="!active">本次预览跳过，配置保留</span>
       <span v-else-if="info?.weaknesses?.length">推荐属性 {{ info.weaknesses.join('、') }}</span>
-      <NButton v-if="!active" text size="small" @click="editing=!editing">{{ editing ? '收起' : '编辑备用配置' }}</NButton>
+      <NButton v-if="!active && (custom || preferences)" text size="small" @click="editing=!editing">{{ editing ? '收起' : '编辑备用配置' }}</NButton>
     </header>
     <template v-if="active || editing">
       <p v-if="info?.resonance?.length" class="note">异境共鸣（只读） · {{ info.resonance.join('、') }}</p>
       <p v-if="info?.current" class="note">原队 · {{ info.current.join('、') }}</p>
+      <p v-else-if="info?.occupied_slots?.length" class="note">
+        原队第 {{ info.occupied_slots.join('、') }} 号位有角色，尚未核实完整四人。请核对游戏内预设和槽位顺序。
+      </p>
+      <p v-else-if="!custom" class="note">沿用游戏内原队，运行时核对四个槽位。</p>
+      <p v-if="info?.supply_slot==='occupied' && !preferences" class="note">已装备补给，本次保留。</p>
       <p v-if="info?.boss || info?.enemy_types || info?.record_seconds!=null" class="note">
         <span v-if="info.boss">首领战　</span>
         <span v-if="info.enemy_types">敌人 {{ info.enemy_types }} 种　</span>
         <span v-if="info.record_seconds!=null">已有成绩 {{ info.record_seconds }} 秒</span>
       </p>
-      <div class="fields">
-        <label>队伍方案
+      <div class="fields" v-if="custom || preferences">
+        <label v-if="custom">队伍方案
           <NSelect :aria-label="label+'队伍方案'" :value="row.team.mode" :options="teamModes"
                    @update:value="mode => changeTeamMode(row.team, mode)"/>
         </label>
-        <label v-if="row.team.mode==='auto'">自动配队来源
+        <label v-if="custom && row.team.mode==='auto'">自动配队来源
           <NSelect v-model:value="row.team.pool" :aria-label="label+'配队来源'"
                    :options="[{ label:'从已有预设选',value:'presets' },{label:'从角色池补位',value:'roster'}]"/>
         </label>
-        <label v-if="row.team.mode==='preset'">游戏预设
+        <label v-if="custom && row.team.mode==='preset'">游戏预设
           <NSelect v-model:value="row.team.preset" :aria-label="label+'预设'" :options="presetOptions"/>
         </label>
-        <label>终点补给偏好
+        <label v-if="preferences">补给偏好
           <NSelect :aria-label="label+'补给偏好'" :value="row.buff.mode" :options="buffModes"
                    @update:value="mode => changeBuffMode(row.buff, mode)"/>
         </label>
       </div>
-      <div v-if="['manual','auto'].includes(row.team.mode)" class="slots">
+      <div v-if="custom && ['manual','auto'].includes(row.team.mode)" class="slots">
         <label v-for="(_,index) in row.team.members" :key="index">{{ index+1 }} 号位
           <NSelect v-model:value="row.team.members[index]" :aria-label="label+(index+1)+'号位'"
                    filterable tag clearable :options="options" :placeholder="row.team.mode==='manual'?'选角色':'自动补位'"/>
         </label>
       </div>
-      <div class="fields">
+      <div class="fields" v-if="custom">
         <label>指定主输出
           <NSelect v-model:value="row.team.preferred_main_dps" clearable filterable tag
                    :aria-label="label+'主输出'" :options="mainOptions" placeholder="按出招档案"/>
@@ -91,8 +102,8 @@ function drop(index: number) {
         </label>
         <NCheckbox v-model:checked="row.team.require_sustain">必须有生存角色</NCheckbox>
       </div>
-      <p v-if="row.team.mode==='keep'" class="note">保留游戏内本行编队，四人均核实后才会开始。</p>
-      <template v-if="row.buff.mode!=='keep'">
+      <p v-if="custom && row.team.mode==='keep'" class="note">保留游戏内本行编队，四人均核实后才会开始。</p>
+      <template v-if="preferences && row.buff.mode!=='keep'">
         <div class="fields">
           <label v-if="row.buff.mode==='specific'">指定补给
             <NSelect v-model:value="row.buff.selected" filterable :aria-label="label+'指定补给'"
@@ -124,6 +135,7 @@ function drop(index: number) {
             </NButton>
           </li>
         </ol>
+        <p class="note" v-for="item in selected" :key="item.name">{{ item.name }} · {{ item.effect }}</p>
         <label>禁用补给
           <NSelect v-model:value="row.buff.exclude" filterable multiple :options="supplyOptions"
                    :aria-label="label+'禁用补给'" placeholder="不排除任何项"/>

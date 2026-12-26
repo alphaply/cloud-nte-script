@@ -2646,6 +2646,8 @@ export interface components {
         LaneInfo: {
             /** Current */
             current?: string[] | null;
+            /** Occupied Slots */
+            occupied_slots?: (1 | 2 | 3 | 4)[];
             /** Weaknesses */
             weaknesses?: ("光" | "灵" | "咒" | "暗" | "魂" | "相")[];
             /** Resonance */
@@ -2667,6 +2669,12 @@ export interface components {
             losses: number;
             /** Record Seconds */
             record_seconds?: number | null;
+            /**
+             * Supply Slot
+             * @default unknown
+             * @enum {string}
+             */
+            supply_slot: "empty" | "occupied" | "unknown";
         };
         /** LaneParty */
         LaneParty: {
@@ -2687,6 +2695,19 @@ export interface components {
             rotation: components["schemas"]["TeamPlan"];
             /** Elements */
             elements: string[];
+            /**
+             * Verification
+             * @default unverified
+             * @enum {string}
+             */
+            verification: "current" | "preset" | "unverified" | "manual";
+            /** Mismatched Slots */
+            mismatched_slots?: number[];
+            /**
+             * Verification Message
+             * @default
+             */
+            verification_message: string;
         };
         /** LoginInput */
         LoginInput: {
@@ -3002,6 +3023,8 @@ export interface components {
             conflicts?: string[];
             /** Warnings */
             warnings?: string[];
+            /** Apply Order */
+            apply_order?: ("up" | "middle" | "down")[];
         };
         /** Password */
         Password: {
@@ -3290,6 +3313,8 @@ export interface components {
             characters: string[];
             /** Supply Ids */
             supply_ids: ("核心锚定" | "顷刻裁决" | "零点重启" | "原质盈涌" | "同调重启" | "万向涡流" | "异能协奏-伤害增加" | "异能协奏-暴击率" | "异能协奏-暴击伤害" | "异能协奏-攻击力" | "异能协奏-生命值" | "异能协奏-防御力" | "异能协奏-倾陷强度" | "异能协奏-环合强度" | "乘虚而入" | "孤胆英雄" | "轨外谐音-光" | "轨外谐音-灵" | "轨外谐音-咒" | "轨外谐音-暗" | "轨外谐音-魂" | "轨外谐音-相" | "轨外谐音-暴击率" | "轨外谐音-暴击伤害" | "轨外谐音-攻击力" | "轨外谐音-生命值" | "轨外谐音-防御力" | "轨外谐音-倾陷强度" | "轨外谐音-环合强度")[];
+            /** Supply Catalog */
+            supply_catalog: components["schemas"]["SupplyDefinition"][];
             /** Warnings */
             warnings: string[];
             /** Conflicts */
@@ -3334,6 +3359,11 @@ export interface components {
              * @default false
              */
             supply_station: boolean;
+            /**
+             * Terminal
+             * @default false
+             */
+            terminal: boolean;
             /** Supplies */
             supplies?: components["schemas"]["SupplyItem"][];
             /** Feathers */
@@ -3952,6 +3982,23 @@ export interface components {
             /** Busy Reason */
             busy_reason: string | null;
         };
+        /** SupplyDefinition */
+        SupplyDefinition: {
+            /**
+             * Name
+             * @enum {string}
+             */
+            name: "核心锚定" | "顷刻裁决" | "零点重启" | "原质盈涌" | "同调重启" | "万向涡流" | "异能协奏-伤害增加" | "异能协奏-暴击率" | "异能协奏-暴击伤害" | "异能协奏-攻击力" | "异能协奏-生命值" | "异能协奏-防御力" | "异能协奏-倾陷强度" | "异能协奏-环合强度" | "乘虚而入" | "孤胆英雄" | "轨外谐音-光" | "轨外谐音-灵" | "轨外谐音-咒" | "轨外谐音-暗" | "轨外谐音-魂" | "轨外谐音-相" | "轨外谐音-暴击率" | "轨外谐音-暴击伤害" | "轨外谐音-攻击力" | "轨外谐音-生命值" | "轨外谐音-防御力" | "轨外谐音-倾陷强度" | "轨外谐音-环合强度";
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "特异激活" | "常态增益" | "被动加持";
+            /** Reference Price */
+            reference_price: number;
+            /** Effect */
+            effect: string;
+        };
         /** SupplyItem */
         SupplyItem: {
             /**
@@ -3968,6 +4015,8 @@ export interface components {
              * @default false
              */
             locked: boolean;
+            /** Used At */
+            used_at?: string | null;
             /** Price */
             price?: number | null;
             /** Currency */
@@ -4052,7 +4101,7 @@ export interface components {
             version: 1;
             /**
              * Route
-             * @default permanent
+             * @default limited
              * @enum {string}
              */
             route: "permanent" | "limited";
@@ -4065,6 +4114,11 @@ export interface components {
              */
             max_stations: number;
             /**
+             * Max Attempts
+             * @default 1
+             */
+            max_attempts: number;
+            /**
              * Max Minutes
              * @default 20
              */
@@ -4075,6 +4129,23 @@ export interface components {
              * @enum {string}
              */
             stop_after: "preview" | "station" | "route";
+            /**
+             * Team Mode
+             * @default game
+             * @enum {string}
+             */
+            team_mode: "game" | "custom";
+            /**
+             * Buff Mode
+             * @default skip
+             * @enum {string}
+             */
+            buff_mode: "skip" | "preferences";
+            /**
+             * Prefer Owned
+             * @default true
+             */
+            prefer_owned: boolean;
             team_pool?: components["schemas"]["RealmPool"];
             lanes?: components["schemas"]["RealmLanes"];
             policy?: components["schemas"]["RealmPolicy"];

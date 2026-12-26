@@ -6,7 +6,8 @@ from pydantic import Field, model_validator
 
 from cloud_nte.planning.combat_profiles import builtin_profiles
 
-from .config import LAYOUTS, SUPPLY_IDS, RealmModel, SupplyId, TracklessRealmConfig
+from .catalog import SUPPLY_CATALOG, SupplyDefinition
+from .config import LAYOUTS, RealmModel, SupplyId, TracklessRealmConfig
 from .party import PartySolution, Strategy, solve_parties
 from .receipts import Period
 from .snapshot import RealmSnapshot
@@ -41,6 +42,7 @@ class RealmPreview(RealmModel):
     supplies: SupplySolution
     characters: list[str]
     supply_ids: list[SupplyId]
+    supply_catalog: list[SupplyDefinition]
     warnings: list[str]
     conflicts: list[str]
 
@@ -75,6 +77,11 @@ def preview(
     if period and period.pending:
         warnings.append("上次操作结果待核对，未确认前不会重复提交")
     result = solve_parties(config, view, strategy)
+    if source == "simulation" and config.team_mode == "game":
+        # A simulation has no current lineup to compare. Keep missing players
+        # as conflicts when reading a real preparation snapshot.
+        result = PartySolution()
+        warnings.append("沿用游戏内原队。首次只读预演将逐行读取实际四人，模拟时不替你选预设。")
     supplies = solve_supplies(config, view, result)
     characters = {item.name for item in [*config.team_pool.roster, *view.roster]}
     characters.update(name for p in view.presets for name in p.members)
@@ -90,7 +97,8 @@ def preview(
         parties=result,
         supplies=supplies,
         characters=sorted(characters),
-        supply_ids=list(SUPPLY_IDS),
+        supply_ids=[item.name for item in SUPPLY_CATALOG],
+        supply_catalog=list(SUPPLY_CATALOG),
         warnings=warnings + result.warnings,
         conflicts=result.conflicts + supplies.conflicts,
     )

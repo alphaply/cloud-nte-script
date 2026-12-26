@@ -17,8 +17,9 @@ BUILTINS = {
         ("核对每周额度", [{"name": "weekly_allowance"}]),
     ],
     "轨外之境": [
-        ("常驻路线 · 只读预演", [{"name": "trackless_realm_preview", "label": "trackless_permanent"}]),
-        ("限时路线 · 只读预演", [{"name": "trackless_realm_preview", "label": "trackless_limited",
+        ("常驻路线 · 只读预演", [{"name": "trackless_realm_preview", "label": "trackless_permanent",
+                                 "trackless_realm": {"route": "permanent"}}]),
+        ("特别路线（限时） · 只读预演", [{"name": "trackless_realm_preview", "label": "trackless_limited",
                                  "trackless_realm": {"route": "limited"}}]),
     ],
     "即刻落槌": [

@@ -34,6 +34,8 @@ class Preset(RealmModel):
 
 class LaneInfo(RealmModel):
     current: Members | None = None
+    # Individual occupied slots may be visible even without four known identities.
+    occupied_slots: list[Literal[1, 2, 3, 4]] = Field(default_factory=list, max_length=4)
     weaknesses: list[Element] = Field(default_factory=list, max_length=6)
     resonance: list[Annotated[str, Field(min_length=1, max_length=48)]] = Field(
         default_factory=list, max_length=8
@@ -42,6 +44,15 @@ class LaneInfo(RealmModel):
     enemy_types: int = Field(0, ge=0, le=50)
     losses: int = Field(0, ge=0, le=4)
     record_seconds: int | None = Field(None, ge=0, le=3600)
+    supply_slot: Literal["empty", "occupied", "unknown"] = "unknown"
+
+    @model_validator(mode="after")
+    def validate_slots(self):
+        if self.occupied_slots != sorted(set(self.occupied_slots)):
+            raise ValueError("已占用的槽位必须有序且不能重复")
+        if self.current and self.occupied_slots and len(self.occupied_slots) != 4:
+            raise ValueError("已核实四人的队伍不能包含空槽")
+        return self
 
 
 class SupplyItem(RealmModel):
@@ -49,6 +60,7 @@ class SupplyItem(RealmModel):
     owned: bool
     equipped: Lane | None = None
     locked: bool = False
+    used_at: str | None = Field(None, max_length=12)
     price: int | None = Field(None, gt=0, le=9999)
     currency: Literal["幽翎羽"] | None = None
     kind: Literal["特异激活", "常态增益", "被动加持"] | None = None
@@ -71,6 +83,7 @@ class RealmSnapshot(RealmModel):
     confirmed_presets: list[PresetSlot] = Field(default_factory=list, max_length=6)
     roster: list[RosterMember] = Field(default_factory=list, max_length=40)
     supply_station: bool = False
+    terminal: bool = False
     supplies: list[SupplyItem] = Field(default_factory=list, max_length=len(SUPPLY_IDS))
     feathers: int | None = Field(None, ge=0, le=99999)
     # An absolute deadline, or the conservative lower bound of a verified countdown.
@@ -92,7 +105,7 @@ class RealmSnapshot(RealmModel):
         unique([i.name for i in self.supplies], "补给名称重复")
         unique([i.equipped for i in self.supplies if i.equipped], "同一行有多个已装备补给")
         if self.supplies and not self.supply_station:
-            raise ValueError("普通站的异境共鸣不能当作可装备补给")
+            raise ValueError("未核实异境补给站，不能把异境共鸣当作可装备补给")
         return self
 
     def lane_info(self, lane: Lane) -> LaneInfo:

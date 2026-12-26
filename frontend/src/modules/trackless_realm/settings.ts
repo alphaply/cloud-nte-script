@@ -4,6 +4,7 @@ type Schemas = components['schemas']
 export type Lane = Schemas['RealmSnapshot']['lanes'][number]
 export type RealmPreview = Schemas['RealmPreview']
 export type Supply = RealmPreview['supply_ids'][number]
+export type SupplyDefinition = RealmPreview['supply_catalog'][number]
 export type Team = Required<Schemas['RealmTeam']>
 export type Buff = Required<Schemas['RealmBuff']>
 export type LaneConfig = { team: Team; buff: Buff }
@@ -48,7 +49,11 @@ export function newRealmSettings(input: Initial = {}): RealmSettings {
     buff: { ...newBuff(), ...input.lanes?.[lane]?.buff },
   })
   const initial: RealmSettings = {
-    version:1, route:'permanent', season:null, max_stations:1, max_minutes:20, stop_after:'preview',
+    version:1, route:'limited', season:null, max_stations:1, max_minutes:20, stop_after:'preview',
+    max_attempts: input.policy?.extra_retries_per_lane ? 2 : 1,
+    team_mode: input.team_pool || lanes.some(k => input.lanes?.[k]?.team) ? 'custom' : 'game',
+    buff_mode: lanes.some(k => (input.lanes?.[k]?.buff?.mode ?? 'keep') !== 'keep') ? 'preferences' : 'skip',
+    prefer_owned: true,
     ...input,
     start: { mode:'first_incomplete', station:null, ...input.start },
     team_pool: { presets:[1,2,3,4,5,6], exclude:[], roster:[], ...input.team_pool },
@@ -68,6 +73,50 @@ export function changeTeamMode(team: Team, mode: Team['mode']) {
 export function changeBuffMode(buff: Buff, mode: Buff['mode']) {
   if (mode === buff.mode) return
   Object.assign(buff, { ...newBuff(), mode })
+}
+
+// Valid selections stay in the saved plan. Keep an unfinished field only
+// in this editor so switching to game/skip never hides a validation error.
+export function realmModeControls() {
+  const teams = new WeakMap<LaneConfig,Team>()
+  const buffs = new WeakMap<LaneConfig,Buff>()
+  const pools = new WeakMap<RealmSettings,RealmSettings['team_pool']>()
+  function teamSource(config: RealmSettings, mode: RealmSettings['team_mode']) {
+    if (config.team_mode === mode) return
+    for (const lane of lanes) {
+      const row = config.lanes[lane]
+      if (mode==='custom') {
+        row.team = teams.get(row) ?? row.team
+        teams.delete(row)
+      } else if (realmIssues(newRealmSettings({lanes:{[lane]:{team:row.team}}})).length) {
+        teams.set(row,row.team)
+        row.team = newTeam()
+      }
+    }
+    if (mode==='custom') {
+      config.team_pool = pools.get(config) ?? config.team_pool
+      pools.delete(config)
+    } else if (realmIssues(newRealmSettings({team_pool:config.team_pool})).length) {
+      pools.set(config,config.team_pool)
+      config.team_pool = newRealmSettings().team_pool
+    }
+    config.team_mode=mode
+  }
+  function buffSource(config: RealmSettings, mode: RealmSettings['buff_mode']) {
+    if (config.buff_mode === mode) return
+    for (const lane of lanes) {
+      const row = config.lanes[lane]
+      if (mode==='preferences') {
+        row.buff = buffs.get(row) ?? row.buff
+        buffs.delete(row)
+      } else if (realmIssues(newRealmSettings({lanes:{[lane]:{buff:row.buff}}})).length) {
+        buffs.set(row,row.buff)
+        row.buff = newBuff()
+      }
+    }
+    config.buff_mode=mode
+  }
+  return {teamSource,buffSource}
 }
 export function changeRoute(config: RealmSettings, route: RealmSettings['route']) {
   config.route = route
@@ -102,6 +151,7 @@ export function realmIssues(config: RealmSettings): string[] {
     n!=null && Number.isInteger(n) && n >= low && n <= high
   if (!inRange(config.max_minutes,1,240)) errors.push('时长上限应为 1–240 分钟。')
   if (!inRange(config.max_stations,1,max)) errors.push('连打上限应为 1–'+max+' 站。')
+  if (!inRange(config.max_attempts,1,2)) errors.push('每站只能尝试 1 次或 2 次。')
   if (config.start.mode==='station' && !inRange(config.start.station,1,max))
     errors.push('请填写 1–'+max+' 的起始站号。')
   if (!inRange(config.policy.feather_budget,0,600)) errors.push('幽翎羽预算应为 0–600 的整数。')
@@ -123,11 +173,11 @@ export function realmIssues(config: RealmSettings): string[] {
       errors.push(label+'优先角色最多 12 人，且不能重复。')
     if (new Set(names).size !== names.length) errors.push(label+'队内有重复角色。')
     if (team.mode==='manual' && names.length!==4) errors.push(label+'请选满四人，或切换自动配队补位。')
-    if (team.mode==='preset' && !team.preset) errors.push(label+'请指定预设。')
+    if (team.mode==='preset' && !inRange(team.preset,1,6)) errors.push(label+'请指定第 1–6 队预设。')
     const main = team.preferred_main_dps && characterKey(team.preferred_main_dps)
     if (team.preferred_main_dps!=null) allNames.push(main ?? '')
     if (main && names.length===4 && !names.includes(main)) errors.push(label+'主输出必须属于本队。')
-    for (const name of new Set(main ? [...names,main] : names)) {
+    for (const name of new Set(config.team_mode==='game' ? [] : main ? [...names,main] : names)) {
       const prior = locks.get(name)
       if (prior) errors.push(label+'与'+laneNames[prior]+'角色冲突，'+name+' 已被锁定。')
       if (excluded.has(name)) errors.push(label+'锁定的 '+name+' 已被全局排除。')
@@ -147,7 +197,10 @@ export function describeRealm(raw: Initial = {}) {
   const config = newRealmSettings(raw)
   const stop = config.stop_after==='preview' ? '仅预演核对' : config.stop_after==='station'
     ? '打完一站安全停' : '最多 '+config.max_stations+' 站'
-  return [config.route==='limited' ? '限时路线' : '常驻路线',
+  return [config.route==='limited' ? '特别路线（限时）' : '全日路线（常驻）',
     config.start.mode==='station' ? '第 '+config.start.station+' 站起' : '最低未满星',
-    stop, config.max_minutes+' 分钟'].join(' · ')
+    stop, config.stop_after!=='preview' ? '每站最多 '+config.max_attempts+' 次' : null,
+    config.team_mode==='game'?'沿用原队':'WebUI 自定义配队',
+    config.buff_mode==='skip'?'不加 Buff':'按偏好选 Buff',
+    config.max_minutes+' 分钟'].filter(Boolean).join(' · ')
 }
