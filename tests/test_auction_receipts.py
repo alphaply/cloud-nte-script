@@ -1161,9 +1161,10 @@ def test_refill_requires_same_gold_amount_and_no_extra_button():
 
 
 @pytest.mark.parametrize(
-    "fault", ["", "missing", "weak", "twice", "changed", "network", "movement", "empty"]
+    "fault", ["", "missing", "weak", "twice", "changed", "network", "movement", "empty", "kit"]
 )
-async def test_verified_refill_auto_returns_to_lobby_and_does_not_press_escape(fault):
+async def test_verified_refill_auto_returns_to_lobby_and_does_not_press_escape(fault, monkeypatch):
+    monkeypatch.setattr(task.asyncio, "sleep", AsyncMock())
     used = ("超级品鉴仪器", "超级鉴定仪器")
     assert kit_info(kit(used, 6000000)) == (used, 20000, 6000000)
     pair = samples([hit(KIT, 0.68, 0.731)])
@@ -1185,6 +1186,8 @@ async def test_verified_refill_auto_returns_to_lobby_and_does_not_press_escape(f
         altered[-1] = replace(altered[-1], x=0.617)
     if fault == "empty":
         altered = []
+    if fault == "kit":
+        altered = kit(used, h.assets)
     first = (a, replace(b, hits=altered))
     second = (
         replace(
@@ -1192,6 +1195,7 @@ async def test_verified_refill_auto_returns_to_lobby_and_does_not_press_escape(f
         ),
         replace(b, video_frames=4, captured_at=now - 0.1),
     )
+    after = replace(h, assets=5980000)
     session = SimpleNamespace(
         game=SimpleNamespace(press=AsyncMock()),
         log=Mock(),
@@ -1200,16 +1204,17 @@ async def test_verified_refill_auto_returns_to_lobby_and_does_not_press_escape(f
             side_effect=[
                 (None, samples(kit(used, h.assets))),
                 (None, first),
-                (None, second),
+                *([(None, second)] if fault else []),
+                (after, pair),
             ]
         ),
         settings=AuctionConfig(mode="red", instruments="refill"),
         spent=0,
-        lobby=AsyncMock(return_value=(replace(h, assets=5980000), pair)),
+        lobby=AsyncMock(return_value=(after, pair)),
         book=Mock(),
         report=Mock(),
     )
-    if fault in ("twice", "changed", "network", "movement", "empty"):
+    if fault in ("twice", "changed", "network"):
         with pytest.raises(TaskError):
             await prepare_kit(session, h, pair, 1)
         assert session.read.await_count == (3 if fault == "twice" else 2)
@@ -1218,7 +1223,8 @@ async def test_verified_refill_auto_returns_to_lobby_and_does_not_press_escape(f
         assert len(session.report.call_args.kwargs["refill_scores"]) == 2
         return
     returned, _ = await prepare_kit(session, h, pair, 1)
-    assert session.read.await_count == (3 if fault else 2)
+    assert session.read.await_count == (4 if fault else 3)
+    assert session.lobby.await_args.kwargs["observed"] == (after, pair)
     assert [call.args[2] for call in session.controls.button.await_args_list] == [
         "一键补全",
         "确认",
@@ -1228,6 +1234,154 @@ async def test_verified_refill_auto_returns_to_lobby_and_does_not_press_escape(f
     assert session.spent == session.refill == 20000
     session.game.press.assert_not_awaited()
     session.book.action.assert_called_once_with(1, "refill", 6000000, 20000, items=used)
+
+
+def _refill_session(tmp_path, monkeypatch, *steps):
+    from cloud_nte.game.modules.auction.session import AuctionSession
+
+    # Game 42: only the 10,000 identification tool was marked as used.
+    before = 7_746_571
+    used = ("超级鉴定仪器",)
+    opening = kit(used, before)
+    opening[-1] = hit("一键补全", 736 / 1920, 964 / 1080)
+    prompt = modal("是否消耗10,000金贝铢一键补全？")
+
+    def lobby(assets):
+        hits = hall()
+        hits[4] = hit(f"{assets:,}", 0.73, 0.06)
+        hits[5] = hit("当前：真珠场", 0.71, 0.57)
+        return [*hits, hit(KIT, 0.68, 0.731)]
+
+    screens = {
+        "kit": opening,
+        "popup": prompt,
+        "loading": prompt[:-1],
+        "before": lobby(before),
+        "after": lobby(before - 10_000),
+        "changed": kit(used, before - 10_000),
+        "other": kit(("超级品鉴仪器",), before),
+        "wrong": modal("是否消耗20,000金贝铢一键补全？"),
+        "extra": [*prompt, hit("额外文字", 0.56, 0.53, 0.3)],
+        "paid": [*prompt, hit("使用付费时长", 0.85, 0.05, 0.4)],
+        "debit": [*prompt, hit("7,736,571", 0.20, 0.06)],
+        "restored": [*prompt, hit("使用", 0.38, 0.893)],
+        "wrong_wallet": lobby(before - 20_000),
+    }
+    game = sea_game(tmp_path, monkeypatch, *(screens[k] for k in ("before", "kit", *steps)))
+    session = AuctionSession(game, AuctionConfig(mode="red", assistant="小吱", instruments="refill"))
+    session.book.begin()
+    session.book.action = Mock(wraps=session.book.action)
+    session.log.begin_match(42)
+    return session
+
+
+@pytest.mark.parametrize("changed", [False, True])
+async def test_venue_selector_reopens_only_from_unchanged_lobby(tmp_path, monkeypatch, changed):
+    from cloud_nte.game.modules.auction.session import AuctionSession
+
+    original = classify(hall())
+    other = replace(original, assets=original.assets - 100) if changed else original
+    cards = Screen("venues", "")
+    session = AuctionSession(sea_game(tmp_path, monkeypatch), AuctionConfig(mode="red"))
+    session.controls.button = AsyncMock()
+    session.lobby = AsyncMock(return_value=(replace(original, venue="真珠场"), []))
+    session.read = AsyncMock(side_effect=[(original, []), (other, []), (cards, [])])
+    action = session.select(original, [], "真珠场")
+    if changed:
+        with pytest.raises(TaskError, match="会场卡片"):
+            await action
+    else:
+        assert (await action)[0].venue == "真珠场"
+    assert [c.args[2] for c in session.controls.button.await_args_list] == (
+        ["选择会场"] if changed else ["选择会场", "选择会场", "真珠场"]
+    )
+
+
+@pytest.mark.parametrize(
+    "steps, opens, confirms",
+    [
+        (["kit", "popup", "after"], 1, 1),  # delayed opening
+        (["kit", "kit", "popup", "after"], 2, 1),
+        (["kit", "kit", "popup", "popup", "after"], 2, 2),
+        (["kit"] * 4 + ["popup"] * 3 + ["after"], 3, 3),
+        (["popup", "loading", "after"], 1, 1),
+        (["popup", "before", "after"], 1, 1),  # lobby before wallet refresh
+        (["kit"] * 6 + ["before"], 3, 0),  # no preview, no charge, stock only
+    ],
+)
+async def test_refill_missed_clicks_share_one_intent(tmp_path, monkeypatch, steps, opens, confirms):
+    session = _refill_session(tmp_path, monkeypatch, *steps)
+    page, pair = await session.lobby()
+    result, _ = await prepare_kit(session, page, pair, 42)
+    assert [c.args for c in session.game.tap.await_args_list] == [
+        (0.732, 0.778),
+        *[(736 / 1920, 964 / 1080)] * opens,
+        *[(0.6, 0.66)] * confirms,
+    ]
+    assert session.refill == session.spent == (10_000 if confirms else 0)
+    assert result.assets == page.assets - session.refill
+    if confirms:
+        session.book.action.assert_called_once_with(
+            42, "refill", 7_746_571, 10_000, items=("超级鉴定仪器",)
+        )
+        assert session.available == set(TOOLS)
+        session.game.press.assert_not_awaited()
+    else:
+        session.book.action.assert_not_called()
+        assert "超级鉴定仪器" not in session.available
+        session.game.press.assert_awaited_once_with("Escape", settle=0.55)
+
+
+@pytest.mark.parametrize(
+    "steps, confirms",
+    [
+        (["kit", "changed"], 0), (["kit", "other"], 0),
+        (["wrong"], 0), (["extra"], 0), (["paid"], 0),
+        (["popup", "wrong"], 1), (["popup", "extra"], 1),
+        (["popup", "paid"], 1), (["popup", "restored"], 1),
+        (["popup", "debit"], 1), (["popup", "wrong_wallet"], 1),
+        (["popup", "loading", "popup"], 1), (["popup"] * 4, 3),
+    ],
+)
+async def test_refill_never_replays_an_uncertain_charge(tmp_path, monkeypatch, steps, confirms):
+    session = _refill_session(tmp_path, monkeypatch, *steps)
+    page, pair = await session.lobby()
+    with pytest.raises(TaskError):
+        await prepare_kit(session, page, pair, 42)
+    assert session.game.tap.await_count == 2 + confirms
+    assert session.book.action.call_count == int(bool(confirms))
+    assert session.spent == session.refill == 0
+    session.game.press.assert_not_awaited()
+
+
+@pytest.mark.parametrize("stalled", ["counter", "age", "time"])
+async def test_stale_refill_prompt_only_waits_for_wallet(tmp_path, monkeypatch, stalled):
+    session = _refill_session(tmp_path, monkeypatch, "popup", "popup", "after")
+    read = session.read
+    previews = []
+
+    async def stale_read(**options):
+        view, pair = await read(**options)
+        if refill_prompt(pair, 10_000):
+            previews.append(pair)
+            if len(previews) == 2:
+                a, b = pair
+                if stalled == "counter":
+                    a = replace(a, video_frames=b.video_frames)
+                elif stalled == "age":
+                    b = replace(b, captured_at=b.captured_at - 10)
+                    a = replace(a, captured_at=a.captured_at - 10)
+                else:
+                    a = replace(a, captured_at=previews[0][-1].captured_at)
+                pair = a, b
+        return view, pair
+
+    session.read = stale_read
+    page, pair = await session.lobby()
+    result, _ = await prepare_kit(session, page, pair, 42)
+    assert result.assets == 7_736_571 and len(previews) == 2
+    assert session.game.tap.await_count == 3
+    session.book.action.assert_called_once()
 
 
 @pytest.mark.parametrize("complete", [True, False])
@@ -1448,6 +1602,111 @@ def high_warning(label="3，481，977"):
     return modal(f"检测到当前出价{label}疑似异常过高，是否确认出价？")
 
 
+@pytest.mark.parametrize("width", [960, 1280, 1920])
+@pytest.mark.parametrize("color", [(141, 72, 246), (214, 214, 214)])
+def test_high_bid_button_needs_two_matching_flanks_and_edges(width, color):
+    # The 2,146,302 prompt was white before input; 2,082,004 was pink after it.
+    pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    pixels[685:739, 999:1321] = color
+    pixels[698:728, 1130:1190] = 255 if color[0] == 141 else 35
+    height = width * 9 // 16
+    f = SimpleNamespace(width=width, height=height, pixels=cv2.resize(pixels, (width, height)))
+    assert task.warning_button_visible(f)
+    f.pixels = cv2.resize(np.roll(pixels, -21, axis=0), (width, height))
+    assert not task.warning_button_visible(f)
+    f.pixels = np.full_like(f.pixels, color)
+    assert not task.warning_button_visible(f)
+    pixels[685:739, 1195:] = (214, 214, 214) if color[0] == 141 else (141, 72, 246)
+    f.pixels = cv2.resize(pixels, (width, height))
+    assert not task.warning_button_visible(f)
+    pixels[:, 1195:] = 255
+    f.pixels = cv2.resize(pixels, (width, height))
+    assert not task.warning_button_visible(f)
+
+
+@pytest.mark.parametrize(
+    "case, clicks",
+    [
+        ("cleared", 1), ("lost", 2), ("lost_twice", 3), ("stuck", 3),
+        ("mixed", 1), ("gone", 1), ("changed", 1), ("crop", 1),
+        ("badge", 1), ("revealed", 1), ("dim", 1), ("stale", 1),
+        ("expired", 1), ("budget", 1), ("no_button", 1),
+    ],
+)
+async def test_high_bid_retries_only_a_continuous_fresh_exact_modal(tmp_path, monkeypatch, case, clicks):
+    from cloud_nte.game.modules.auction import controls, session
+
+    now, amount = 100.0, 2_082_004
+    clock = SimpleNamespace(monotonic=lambda: now)
+    monkeypatch.setattr(session, "time", clock)
+    monkeypatch.setattr(controls, "time", clock)
+    monkeypatch.setattr(session.asyncio, "sleep", AsyncMock())
+    ctx = SimpleNamespace(expected_uid="a", artifact_dir=tmp_path, run_id="test", emit=Mock())
+    game = SimpleNamespace(ctx=ctx, checkpoint=AsyncMock(), tap=AsyncMock())
+    live = session.AuctionSession(game, AuctionConfig(mode="red", assistant="小吱"))
+    live.book = Mock()
+    live.log.index = 15
+    turn = live.log.rounds[3] = dict(planned=amount, bid=amount, ceiling=amount)
+    live.pending = amount
+    board = Screen("bidding", "", round_no=3, seat_no=2, assets=13_326_907, field="标准对局")
+    bid = dict(round_no=3, bid=amount, verified=False)
+    sequence = {
+        "cleared": ["ok"],
+        "lost": ["ok", "ok"],
+        "lost_twice": ["ok"] * 3,
+        "stuck": ["ok"] * 6,
+        "stale": ["ok", "stale"],
+        "expired": ["ok", "expired"],
+    }.get(case, ["ok", case, "ok"])
+    views = iter(enumerate([*sequence, "end"], start=1))
+
+    async def read(**kwargs):
+        nonlocal now
+        i, phase = next(views)
+        now += {"expired": 11.0, "stale": 3.0}.get(phase, 1.9)
+        if phase == "end":
+            return Screen("settlement", ""), samples([])
+        if phase == "gone":
+            return Screen("unknown", ""), samples([])
+        if phase == "revealed":
+            return replace(board, phase="revealed", displayed_bid=amount), samples([])
+        if phase == "budget":
+            turn["ceiling"] -= 1
+        number = amount + int(phase == "changed")
+        hits = high_warning(f"{number:,}")
+        hits[-1] = hit("确认", 1159.5 / 1920, 712 / 1080)
+        if phase == "badge":
+            hits += [hit("2,082,004", 0.907, 0.932)]
+        a, b = samples(hits, numbers={"warning": number}, warning_button=True)
+        first = now - (2.1 if phase == "stale" else 0.45)
+        a = replace(a, video_frames=i * 50, captured_at=first)
+        b = replace(b, video_frames=i * 50 + 8, captured_at=first + 0.35)
+        if phase == "mixed":
+            a = replace(a, hits=[])
+        if phase == "no_button":
+            b = replace(b, hits=hits[:-1])
+        if phase == "dim":
+            b = replace(b, warning_button=False)
+        if phase == "crop":
+            b = replace(b, numbers={"warning": amount + 1})
+        live.controls.accept((a, b))
+        game.last_video = (now, b.video_frames + 2)
+        return classify_pair(a, b), (a, b)
+
+    live.read = read
+    action = live.next_board(board, bid, now + 25)
+    if case == "stuck":
+        with pytest.raises(TaskError, match="高价提示未退出"):
+            await action
+    else:
+        assert await action is None
+    assert bid["verified"] == (case == "revealed")
+    live.book.action.assert_called_once_with(15, "high_bid_3", board.assets, amount)
+    live.book.reserve.assert_not_called()
+    assert game.tap.await_count == turn["high_bid_clicks"] == clicks
+    assert all(c.args == (1159.5 / 1920, 712 / 1080) for c in game.tap.await_args_list)
+
+
 @pytest.mark.parametrize(
     "first,score,result,reads",
     [
@@ -1512,14 +1771,14 @@ async def test_high_price_warning_only_for_the_reserved_bid_once(reason, tmp_pat
     now = time.monotonic()
     deadline = now - 1 if reason == "late" else now + 16
     current = Screen("bidding", "", round_no=3, assets=10_000_000)
-    pair = samples(high_warning(), numbers={"warning": value})
+    pair = samples(high_warning(), numbers={"warning": value}, warning_button=True)
     view = classify_pair(*pair)
     if reason == "changed":
         view = replace(view, entered=value + 1)
     waiting = [(Screen("unknown", ""), pair)] * {"delayed": 1, "sixth": 5, "seventh": 6}.get(
         reason, 0
     )
-    # A persistent or repeated overlay can never trigger another click.
+    # A replay of the same frames can never trigger another click.
     session.read = AsyncMock(
         side_effect=[*waiting, (view, pair), (view, pair), (Screen("settlement", ""), pair)]
     )
@@ -1547,7 +1806,7 @@ async def test_round_five_high_warning_with_slow_ocr(monkeypatch, tmp_path, case
     session.pending = value
     bid = {"round_no": 5, "bid": value, "verified": False}
     board = Screen("bidding", "", round_no=5, assets=20_323_693)
-    pair = samples(high_warning("2,077,671"), numbers={"warning": value})
+    pair = samples(high_warning("2,077,671"), numbers={"warning": value}, warning_button=True)
     good = classify_pair(*pair), pair
     bad = (
         pair[0],

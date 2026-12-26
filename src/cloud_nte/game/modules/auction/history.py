@@ -10,13 +10,18 @@ from cloud_nte.game.modules.auction.task import observe, read_pair
 from cloud_nte.runtime.browser import TaskError
 
 
-def history_result(details, venue, started, stopped, balance, *, allow_late=False):
+def history_result(
+    details, venue, started, stopped, balance, *, allow_late=False, lobby_venue=None
+):
     """Only reconcile the newest row of this venue on the CN server clock."""
     from datetime import datetime, timedelta, timezone
     from types import SimpleNamespace
 
     records = details["observation"]["records"]
-    require(records and details["lobby_restored"] and details["venue"] == venue, "未核对会场和历史")
+    require(
+        records and details["lobby_restored"] and details["venue"] == (lobby_venue or venue),
+        "未核对会场和历史",
+    )
 
     def timestamp(row):
         local = datetime.strptime(row["record_time"], "%Y-%m-%d %H:%M:%S")

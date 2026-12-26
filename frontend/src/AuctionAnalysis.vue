@@ -5,6 +5,8 @@ import { api, shareId } from './api'
 import { auctionModes, redPolicyLabel } from './auction'
 
 type Group = {
+  direct_sale_limit?: number | null
+  warehouse_clean_at_end?: boolean | null
   ruleset?: string
   red_policy?: string | null
   red_sell_below?: number | null
@@ -92,6 +94,8 @@ type Turn = {
   rivals?: Record<string, number>
 }
 type Recent = {
+  direct_sale_limit?: number | null
+  warehouse_clean_at_end?: boolean | null
   ruleset?: string
   red_policy?: string | null
   red_sell_below?: number | null
@@ -405,7 +409,7 @@ function stamp(ended: number) {
             </td>
             <td>
               {{ g.assistant || '—' }} · {{ policy[g.tools] }}
-              <small v-if="['profit', 'red'].includes(g.mode)">{{ redPolicyLabel(g.red_policy, g.red_sell_below, g.warehouse_min_free, g.warehouse_on_demand) }}</small>
+              <small v-if="['profit', 'red'].includes(g.mode)">{{ redPolicyLabel(g.red_policy, g.red_sell_below, g.warehouse_min_free, g.warehouse_on_demand, g.direct_sale_limit, g.warehouse_clean_at_end) }}</small>
             </td>
             <td>{{ g.matches }}</td>
             <td>{{ n(g.duration_mean, ' 秒') }}</td>
@@ -470,7 +474,7 @@ function stamp(ended: number) {
         {{ r.lot }} · {{ r.assistant || '未指定帮手' }} · {{ n(r.duration, ' 秒') }} ·
         {{ r.skip_sent ? '已跳过动画' : '未跳过动画' }} · {{ r.instruments?.join('、') || '未用仪器' }} ·
         耗材 {{ n(r.instrument_cost)
-        }}<span v-if="['profit', 'red'].includes(r.mode)"> · {{ strategyLabel(r.ruleset) }} · {{ redPolicyLabel(r.red_policy, r.red_sell_below, r.warehouse_min_free, r.warehouse_on_demand) }}</span>
+        }}<span v-if="['profit', 'red'].includes(r.mode)"> · {{ strategyLabel(r.ruleset) }} · {{ redPolicyLabel(r.red_policy, r.red_sell_below, r.warehouse_min_free, r.warehouse_on_demand, r.direct_sale_limit, r.warehouse_clean_at_end) }}</span>
       </p>
       <p>
         成交 {{ n(r.sale_price) }} · 仓值 {{ n(r.actual_value) }} · 结算可见红品 {{ n(r.visible_red) }} ·

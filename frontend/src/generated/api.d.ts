@@ -1820,6 +1820,8 @@ export interface components {
             warehouse_nonred_first?: boolean | null;
             /** Warehouse Clean Every */
             warehouse_clean_every?: number | null;
+            /** Warehouse Clean At End */
+            warehouse_clean_at_end?: boolean | null;
             /**
              * Warehouse Min Free
              * @default 1

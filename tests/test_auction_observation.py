@@ -273,6 +273,32 @@ async def test_runner_navigates_to_hall_without_claim_or_match(monkeypatch, tmp_
     game.click_text.assert_not_awaited()
 
 
+@pytest.mark.parametrize("case", ["permit", "unknown", "observe", "cancelled", "still_blocked"])
+async def test_reset_overlay_at_hall_never_replays_navigation(monkeypatch, tmp_path, case):
+    from cloud_nte.game.modules.auction import session
+
+    game = simulated_game(tmp_path, lobby())
+    game.map_ready.return_value = True
+    game.dismiss_mining_pass = AsyncMock(return_value=case != "unknown")
+    failure = TaskError("cancelled" if case == "cancelled" else "game_page_not_recognized", "入口")
+    game.wait_text.side_effect = [failure, failure if case == "still_blocked" else None]
+    monkeypatch.setattr(task, "open_leisure", AsyncMock())
+    monkeypatch.setattr(session, "run_session", AsyncMock(return_value="ready"))
+    config = SimpleNamespace(auction=AuctionConfig(mode="observe" if case == "observe" else "red"))
+    work = task.auction(game, config)
+    if case == "permit":
+        assert await work == "ready"
+        session.run_session.assert_awaited_once()
+    else:
+        with pytest.raises(TaskError, match="入口"):
+            await work
+        session.run_session.assert_not_awaited()
+    task.open_leisure.assert_awaited_once()
+    assert game.dismiss_mining_pass.await_count == int(case not in ("observe", "cancelled"))
+    assert game.wait_text.await_count == (2 if case in ("permit", "still_blocked") else 1)
+    game.tap.assert_not_awaited()
+
+
 async def test_unknown_auction_blocks_following_steps_even_when_continue_enabled(
     monkeypatch, tmp_path
 ):

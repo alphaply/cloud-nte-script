@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+import time
 
 from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.auction.config import HALLS
@@ -16,7 +17,6 @@ from cloud_nte.game.modules.auction.vision import (
     same_turn,
     unique_hit,
 )
-from cloud_nte.runtime.browser import TaskError
 
 KIT = "超级品鉴仪器组"
 TOOLS = {
@@ -32,6 +32,7 @@ HELPER_TITLE = (0.085, 0.07, 0.18, 0.095)
 KIT_CARD = (0.62, 0.69, 0.19, 0.08)
 KIT_PRICE = (0.17, 0.858, 0.13, 0.08)
 KIT_ASSETS = (0.14, 0.024, 0.14, 0.072)
+KIT_BUTTON = (0.30, 0.85, 0.17, 0.09)
 
 
 def both(pair, region, name, *, minimum=0.88):
@@ -212,7 +213,7 @@ async def read_kit(session, hall, pair):
                 "复核时仪器库存或定价变化",
             )
         label = "一键补全" if used else "使用"
-        if both(pair, (0.30, 0.85, 0.17, 0.09), label):
+        if both(pair, KIT_BUTTON, label):
             if price == expected:
                 return pair, first
             # The isolated zero on a complete kit is often undetected.
@@ -241,9 +242,33 @@ async def read_kit(session, hall, pair):
 
 REFILL_CONFIRM = (0.55, 0.63, 0.11, 0.06)
 REFILL_CANCEL = (0.34, 0.63, 0.11, 0.06)
+REFILL_CLICKS = 3
 
 
-def _refill_fields(pair, price):
+def _same_kit(hits, quote):
+    return (
+        kit_info(hits) == quote
+        and unique_hit(hits, KIT_BUTTON, "一键补全", minimum=0.88)
+        and not any(
+            re.search(
+                "提示|确认|取消|消耗|购买|支付|付费|时长|充值|兑换|出售|扣款|重连|断开",
+                normalized_text(h.text),
+            )
+            for h in hits
+        )
+    )
+
+
+def _fresh_pair(previous, pair):
+    a, b = pair
+    return (
+        previous[-1].video_frames < a.video_frames < b.video_frames
+        and previous[-1].captured_at < a.captured_at < b.captured_at
+        and 0 <= time.monotonic() - b.captured_at < 3
+    )
+
+
+def _refill_fields(pair, price, *, assets=None, opening=None):
     fields = (
         ("标题", (0.44, 0.3, 0.12, 0.09), "提示", 0.94),
         ("金额", (0.31, 0.42, 0.38, 0.17), rf"是否消耗{price:,}金贝铢一键补全\?", 0.90),
@@ -265,8 +290,21 @@ def _refill_fields(pair, price):
             if not hit or hit.score < threshold:
                 missing.add(key)
         scores.append(frame)
+        # A pair straddling the entrance can still show the exact old kit
+        # in one frame. It is missing the dialog, not evidence of another price.
+        if not matched and opening and _same_kit(hits, opening):
+            continue
         # Even a weak extra line can be a different amount or a connection alert.
-        if not matched or modal_conflict(hits, matched):
+        if modal_conflict(hits, matched) or any(
+            normalized_text(h.text) in {"使用", "已补全", "补全成功"}
+            or (
+                assets is not None
+                and _in(h, KIT_ASSETS)
+                and re.search(r"\d", h.text)
+                and amount(h.text, exact_digits=True) != assets
+            )
+            for h in hits
+        ):
             conflict = True
     return scores, missing, conflict
 
@@ -276,25 +314,82 @@ def refill_prompt(pair, price):
     return not missing and not conflict
 
 
-async def verified_refill_preview(session, price):
+async def verified_refill_preview(session, pair, quote):
+    """Reopen only from the original, still unpaid inventory, never from a dialog."""
+    _, price, assets = quote
+    require(all(_same_kit(s.hits, quote) for s in pair), "仪器组存在其他提示，未打开补全")
+    for click in range(REFILL_CLICKS):
+        if click:
+            session.report(f"原仪器组、缺项、价格和余额未变，补点一键补全第 {click} 次")
+        await session.controls.button(pair, KIT_BUTTON, "一键补全", deliberate=True, settle=1.8)
+        _, pair = await session.read()
+        if not all(_same_kit(s.hits, quote) for s in pair):
+            break
+        # A late modal can arrive between reads. Inspect the second pair before
+        # any new input, including Escape when the optional refill is skipped.
+        await asyncio.sleep(0.35)
+        previous = pair
+        _, pair = await session.read()
+        if not all(_same_kit(s.hits, quote) for s in pair):
+            break
+        require(_fresh_pair(previous, pair), "补全入口画面未更新，未重复点击")
+    else:
+        session.report("补全预览未打开，原库存与资产未变，本局仅用库存")
+        return None
+
     for attempt in range(2):
-        _, pair = await session.read(retries=iter(()))
-        scores, missing, conflict = _refill_fields(pair, price)
+        scores, missing, conflict = _refill_fields(pair, price, assets=assets, opening=quote)
         if conflict:
             reason = "补全金额或控件不符、存在额外文字或弹窗缺失"
         elif missing:
             reason = "补全预览缺读或低置信度：" + "、".join(sorted(missing))
+        elif not _stable_refill_buttons(pair):
+            reason = "补全预览按钮尚未稳定"
         else:
-            try:
-                paired_button(pair, REFILL_CANCEL, "取消", minimum=0.94)
-                paired_button(pair, REFILL_CONFIRM, "确认", minimum=0.94)
-            except TaskError as exc:
-                session.report(exc.message, refill_scores=scores)
-                raise
             return pair
         retry = not conflict and not attempt
         session.report(reason + ("，仅复读一次" if retry else "，未确认扣款"), refill_scores=scores)
         require(retry, reason)
+        await asyncio.sleep(0.35)
+        _, pair = await session.read()
+
+
+def _stable_refill_buttons(pair):
+    return all(
+        paired_button(pair, region, name, minimum=0.94, allow_motion=True)
+        for region, name in ((REFILL_CANCEL, "取消"), (REFILL_CONFIRM, "确认"))
+    )
+
+
+async def _confirm_refill(session, pair, quote):
+    """One recorded intent. Only a continuously visible, unchanged modal can retry."""
+    _, price, assets = quote
+    for click in range(REFILL_CLICKS):
+        if click:
+            session.report(f"原补全提示仍在，金额 {price:,}，补点确认第 {click} 次")
+        await session.controls.button(
+            pair, REFILL_CONFIRM, "确认", minimum=0.94, deliberate=True, settle=1.3
+        )
+        previous = pair
+        view, pair = await session.read()
+        if view.phase == "lobby" and view.assets == assets:
+            # The hall can appear before its balance refresh. Only read again.
+            await asyncio.sleep(0.35)
+            return None
+        # The generic observer blocks all 补全 controls. Only that specific
+        # overlay is eligible here. Hand all transitions back to lobby().
+        if view.phase != "blocked" or view.assets not in (None, assets):
+            break
+        _, missing, conflict = _refill_fields(pair, price, assets=assets)
+        require(not conflict, "补全确认后出现冲突信息，不重复扣款，保留待核账记录")
+        if missing or not _fresh_pair(previous, pair) or not _stable_refill_buttons(pair):
+            # Loss of the original prompt revokes all further clicks. Allow
+            # a partial closing animation to finish before checking the lobby.
+            await asyncio.sleep(0.35)
+            return None
+    else:
+        require(False, "补全确认提示未退出，已达点击上限，保留待核账记录")
+    return view, pair
 
 
 async def prepare_kit(session, hall, pair, index):
@@ -308,6 +403,7 @@ async def prepare_kit(session, hall, pair, index):
     session.available = set(TOOLS) - set(used)
     need = "超级鉴定仪器"
     ticket = HALLS[hall.venue]
+    preview = None
     if (
         settings.instruments == "refill"
         and need in used
@@ -316,13 +412,15 @@ async def prepare_kit(session, hall, pair, index):
         and spendable(settings, assets, session.spent) > price + ticket.entry_fee
         and assets - price >= ticket.minimum_assets
     ):
-        await session.controls.button(pair, (0.30, 0.85, 0.17, 0.09), "一键补全", settle=1.8)
-        pair = await verified_refill_preview(session, price)
+        preview = await verified_refill_preview(session, pair, first)
+    if preview:
         session.book.action(index, "refill", assets, price, items=used)
         session.log.write("refill_intent", cost=price, items=used)
-        await session.controls.button(pair, REFILL_CONFIRM, "确认", minimum=0.94, settle=1.3)
+        observed = await _confirm_refill(session, preview, first)
         # A successful refill returns directly to the lobby. Do not press Escape.
-        hall, pair = await session.lobby(venue=hall.venue, assets=assets - price, attempts=5)
+        hall, pair = await session.lobby(
+            venue=hall.venue, assets=assets - price, attempts=5, observed=observed
+        )
         require(both(pair, KIT_CARD, KIT), "补全后装备的仪器组发生变化")
         session.refill, session.available = price, set(TOOLS)
         session.spent += price
@@ -429,8 +527,6 @@ async def reconcile_consumption(session, hall, pair):
 
 
 async def use_tool(session, index, board, pair, name):
-    import time
-
     require(name in session.available and name in TOOLS, "仪器库存未确认")
     deadline = pair[-1].captured_at + board.seconds
     # Account for the effect animation, another board read and the measured

@@ -41,8 +41,20 @@ describe('即刻落槌模式', () => {
   it('低价普通红品自动整批出售开关会随付费模式保留', () => {
     const red = { ...changeAuctionMode('red'), auto_sell_low_red: true }
     expect(auctionSummary(red)).toContain('低价普通红品自动整批出售')
+    expect(auctionSummary(red)).toContain('红品合计低于 400,000')
+    expect(auctionSummary(red)).not.toContain('保留全部红品')
+    expect(auctionSummary({ ...red, red_sell_below: 900000 })).toContain('红品合计低于 500,000')
+    expect(changeRedPolicy(red, 'protect').auto_sell_low_red).toBeUndefined()
     expect(changeAuctionMode('profit', red).auto_sell_low_red).toBe(true)
     expect(changeAuctionMode('dividend', red).auto_sell_low_red).toBeUndefined()
+  })
+
+  it('收尾清理只保留在已明确授权且关闭按需清理的留红配置中', () => {
+    const opt = { ...changeAuctionMode('red'), clean_full_warehouse: true, warehouse_clean_at_end: true }
+    expect(auctionSummary(opt)).toContain('收尾时清理低价库存')
+    expect(changeAuctionMode('profit', opt).warehouse_clean_at_end).toBe(true)
+    expect(changeAuctionMode('profit', { ...opt, warehouse_on_demand: true }).warehouse_clean_at_end).toBeUndefined()
+    expect(changeRedPolicy(opt, 'protect').warehouse_clean_at_end).toBeUndefined()
   })
 
   it('按需清理保留在付费留红模式，摘要正确区分开局清仓', () => {

@@ -53,19 +53,11 @@ def keepsake_templates():
         path = Path(__file__).with_name(filename)
         tile = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
         width, height = cells if isinstance(cells, tuple) else (cells, cells)
-        shape = (height * 28, width * 28)
-        # Keepsake crops are intentionally tighter than the 28 px tile grid
-        # (the bowl is 20 px and the suitcase is 76×48). Accept any calibrated
-        # crop that fits its declared cell footprint.
-        if (
-            tile is not None
-            and tile.ndim == 2
-            and tile.shape[0] <= shape[0]
-            and tile.shape[1] <= shape[1]
-            and min(tile.shape) >= 12
-            and tile.std() >= 8
-        ):
-            result[name] = tile[4:-4, 4:-4]
+        # These two files already exclude the 4 px border. Cropping twice
+        # displaces the template from the grid origin used by _icons.
+        shape = (height * 28 - 8, width * 28 - 8)
+        if tile is not None and tile.shape == shape and tile.std() >= 18:
+            result[name] = tile
     return result
 
 

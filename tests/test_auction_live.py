@@ -612,13 +612,35 @@ async def test_no_foreign_bid_or_second_submission_after_missing_ack(tmp_path, m
         board(),
         keypad(),
         keypad("8,000"),
-        board(number=2),
+        wallet(board(number=2), 1_199_000),
         final_card(price=18000),
         hall(),
     )
     result = await run_sea(game, "progressive", 8000)
     assert result.details["receipts"][0]["bids"][0]["verified"] is False
     assert [a.args for a in game.tap.await_args_list].count((0.687, 0.885)) == 1
+
+
+async def test_missing_ack_only_advances_to_the_next_round_of_the_same_lot(tmp_path, monkeypatch):
+    game = sea_game(
+        tmp_path,
+        monkeypatch,
+        hall(),
+        FREE,
+        board(),
+        keypad(),
+        keypad("8,000"),
+        board(number=2),
+        keypad(number=2),
+        keypad("8,000", number=2),
+        final_card(price=18000),
+        hall(),
+    )
+    result = await run_sea(game, "progressive", 8000)
+    first, second = result.details["receipts"][0]["bids"]
+    assert first["round_no"] == 1 and first["late_verified"] and first["verified"]
+    assert second["round_no"] == 2 and not second["verified"]
+    assert [a.args for a in game.tap.await_args_list].count((0.687, 0.885)) == 2
 
 
 async def test_replaying_a_finished_run_cannot_rematch(tmp_path, monkeypatch):

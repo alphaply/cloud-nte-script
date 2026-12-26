@@ -33,6 +33,7 @@ ASSISTANTS = (
     "绘莉",
 )
 DEFAULT_RED_SELL_BELOW = 400_000
+RED_THRESHOLD = 500_000  # Cheapest protected keepsake (烟云盏). Never bulk-sell at this value.
 MAX_AMOUNT = 999_999_999  # Local parsing guard, not a claimed in-game limit.
 
 
@@ -102,6 +103,7 @@ class AuctionConfig(StrictModel):
     warehouse_clean_every: int | None = Field(
         default=None, strict=True, ge=1, le=999, exclude_if=_unset
     )
+    warehouse_clean_at_end: bool | None = Field(default=None, strict=True, exclude_if=_unset)
     warehouse_min_free: int = Field(default=1, strict=True, ge=1, le=100)
     red_target: int | None = Field(default=None, strict=True, ge=1, le=9999)
     balance_floor: int | None = Field(default=None, strict=True, ge=0, le=MAX_AMOUNT)
@@ -129,11 +131,18 @@ class AuctionConfig(StrictModel):
     def xiaozhi_red(self) -> bool:
         return self.mode == "red" and self.hall == "真珠场" and self.helper == "小吱"
 
+    @property
+    def direct_sale_limit(self) -> int | None:
+        if not self.auto_sell_low_red or self.red_policy not in ("keep_all", "sell_loss"):
+            return None
+        limit = min(self.red_sell_below, RED_THRESHOLD)
+        return limit if self.protect_red_min is None else min(limit, self.protect_red_min)
+
     def warehouse_cash_goal(self, assets: int) -> int:
-        """Recover working cash below 120% of the venue minimum, up to 150%."""
+        """Keep a buffer above the trigger without selling more stock than needed."""
         minimum = HALLS[self.hall].minimum_assets
         if self.warehouse_on_demand and assets < minimum * 6 // 5:
-            return minimum * 3 // 2
+            return minimum * 13 // 10 if self.hall == "真珠场" else minimum * 3 // 2
         return 0
 
     @model_validator(mode="after")
@@ -148,6 +157,10 @@ class AuctionConfig(StrictModel):
             raise ValueError("按需清理需启用仓库清理，并关闭定期清理")
         if self.warehouse_clean_every is not None and not self.clean_full_warehouse:
             raise ValueError("定期清理需启用仓库清理")
+        if self.warehouse_clean_at_end and (
+            not self.clean_full_warehouse or self.warehouse_on_demand
+        ):
+            raise ValueError("收尾清理需启用仓库清理，并关闭按需清理")
         if self.warehouse_nonred_first and not self.clean_full_warehouse:
             raise ValueError("先清理非红品需启用仓库清理")
         if self.warehouse_min_free > 1 and not self.clean_full_warehouse:

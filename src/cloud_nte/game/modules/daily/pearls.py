@@ -15,6 +15,9 @@ INCOME_TITLE = (0.07, 0.235, 0.13, 0.055)
 PENDING = (0.12, 0.29, 0.105, 0.055)
 CLAIM_TITLE = (0.43, 0.25, 0.14, 0.065)
 REWARD_TITLE = (0.43, 0.41, 0.14, 0.06)
+# The centred single reward sits lower during its entrance animation.
+# At 1080p the 53px pearl template extends below the old y=615 cutoff.
+REWARD_ICONS = (0.30, 0.49, 0.40, 0.11)
 
 
 async def amount(game, region, *, fresh=True):
@@ -65,10 +68,31 @@ async def amount(game, region, *, fresh=True):
 
 async def pearls(game):
     await open_leisure(game, "即刻落槌")
+    return await claim_lobby_income(game)
+
+
+async def _reward_amount(game):
+    """An optional cross-check. An unreadable reward must not strand the dialog."""
+    try:
+        icons = await game.markers("pearl_currency", REWARD_ICONS, fresh=True)
+        if len(icons) != 1:
+            return None
+        icon = icons[0]
+        return await amount(game, (icon.x - 0.036, icon.y + 0.029, 0.072, 0.035), fresh=False)
+    except TaskError as error:
+        if error.code not in {"pearl_amount_unreadable", "resource_missing"}:
+            raise
+        return None
+
+
+async def claim_lobby_income(game, *, expected_assets=None):
+    """Claim once from the current lobby, without navigating or starting another module."""
     await game.wait_text("即刻落槌", TITLE)
     await game.wait_text("我的资产", (0.55, 0.03, 0.075, 0.055))
     await game.wait_text("展览柜收益", INCOME_TITLE)
     before = await amount(game, ASSETS)
+    if expected_assets is not None and before != expected_assets:
+        raise TaskError("pearl_balance_unconfirmed", "领取前资产与竞拍大厅不符，未提交领取")
     pending = await amount(game, PENDING, fresh=False)
     if pending == 0:
         return skip("展览柜暂无可领取珍珠贝", verified=True, pearls_before=before)
@@ -93,24 +117,22 @@ async def pearls(game):
         await game.wait_text("获得物品", REWARD_TITLE, timeout=20)
         reward_seen = True
         await game.capture_evidence("pearl_reward")
-        icons = await game.markers("pearl_currency", (0.3, 0.49, 0.4, 0.08), fresh=True)
-        if len(icons) != 1:
-            raise TaskError("pearl_reward_unconfirmed", "未确认唯一珍珠贝图标，停止重复领取")
-        icon = icons[0]
-        awarded = await amount(game, (icon.x - 0.036, icon.y + 0.029, 0.072, 0.035), fresh=False)
-        if awarded <= 0:
-            raise TaskError("pearl_reward_unconfirmed", "奖励数量未确认，停止重复领取")
+        awarded = await _reward_amount(game)
         await game.dismiss_reward()
         await game.wait_text("即刻落槌", TITLE)
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
             after = await amount(game, ASSETS)
-            if after == before + awarded:
+            credit = after - before
+            # The preview can grow before submission. When the receipt is
+            # ambiguous, check the reset on the same lobby frame as the wallet.
+            if credit > 0 and (credit == awarded or await amount(game, PENDING, fresh=False) == 0):
                 return complete(
                     "已领取展览柜收益并核对珍珠贝到账",
                     pearls_before=before,
                     pearls_after=after,
-                    pearls_claimed=awarded,
+                    pearls_claimed=credit,
+                    verified_by="reward" if credit == awarded else "balance_and_reset",
                 )
             await asyncio.sleep(0.4)
         raise TaskError("pearl_balance_unconfirmed", "已出现奖励，但资产变化未一致，停止重复领取")

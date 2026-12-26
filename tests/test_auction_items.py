@@ -1,12 +1,19 @@
 """Individual details belong to the warehouse, never a won settlement."""
 
 import time
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from cloud_nte.game.modules.auction import items, sale, session, task
 from cloud_nte.game.modules.auction.analytics import analysis, settled
 from cloud_nte.game.modules.auction.session import run_session
+from cloud_nte.game.modules.auction.templates import (
+    keepsake_templates,
+    protected_icons,
+    target_templates,
+)
 from tests.test_auction_live import final_card, hit, sea_game
 from tests.test_auction_modes import coral, coral_steps, paid
 
@@ -25,6 +32,138 @@ def test_target_price_fallback_never_raises_the_user_threshold():
     assert not items.low_price(11_000_000, 12_000_000, (2, 2))
     assert items.low_price(399_999, 400_000, (2, 2))
     assert not items.low_price(400_000, 400_000, (2, 2))
+
+
+@pytest.mark.parametrize("name", ["烟云盏", "古旧手提箱", "永恒之心", "碧波天垂"])
+def test_protected_settlement_template_uses_original_tile_origin(name):
+    grid = board()
+    icon = (target_templates() | keepsake_templates())[name]
+    grid[4 : 4 + len(icon), 4 : 4 + icon.shape[1]] = icon[:, :, None]
+    assert (name, 0, 0) in protected_icons(grid)
+
+
+@pytest.mark.parametrize("case", ["complete", "lost_overlap", "hidden_keepsake", "different_red"])
+async def test_direct_sale_needs_matching_complete_red_grids(monkeypatch, case):
+    np = pytest.importorskip("numpy")
+    full = np.random.default_rng(123).integers(20, 86, size=(431, 282, 3), dtype=np.uint8)
+    for row in (1, 3, 11):
+        y = round(28.2 * row)
+        full[y + 2 : y + 26, 30:54] = (37, 25, 143)
+    other = full.copy()
+    if case == "lost_overlap":
+        other[150:281] = 0
+    if case == "hidden_keepsake":
+        # The icon is aligned only after stitching, and present in just one frame.
+        other[314:334, 32:52] = keepsake_templates()["烟云盏"][:, :, None]
+    if case == "different_red":
+        other[312:336, 30:54] = 50
+    start = (full[:281],) * 2
+    last = (full[150:], other[150:])
+    pending = SimpleNamespace(settlement_grids=start, report=Mock())
+    card = SimpleNamespace(sale_price=175_000, actual_value=300_000)
+    hits = [
+        *final_card(price=card.sale_price, value=card.actual_value),
+        hit("出售价值", 0.721, 0.812),
+        hit("120,000", 0.836, 0.812),
+        hit("一键出售", 0.896, 0.849),
+    ]
+
+    def frames(grids, done):
+        return tuple(
+            SimpleNamespace(
+                hits=hits, filters=sale.NONRED, icons=(), full_grid=done,
+                red_origins=sale.red_corners(grid),
+            )
+            for grid in grids
+        )
+
+    async def next_window(current, end):
+        current.settlement_grids = last
+        return frames(last, True)
+
+    advance = AsyncMock(side_effect=next_window)
+    monkeypatch.setattr(sale, "_next_window", advance)
+    count, _, blocked = await sale.count_red(pending, card, frames(start, False))
+    advance.assert_awaited_once_with(pending, card)
+    if case == "complete":
+        assert count == 3 and not blocked
+    elif case == "hidden_keepsake":
+        assert blocked
+    else:
+        assert count is None
+
+
+@pytest.mark.parametrize(
+    "red,nonred,limit,case,sell",
+    [
+        (399_999, 700_000, 400_000, "ordinary", True),
+        (400_000, 10_000, 400_000, "ordinary", False),
+        (700_000, 10_000, 400_000, "ordinary", False),
+        (500_000, 10_000, 900_000, "ordinary", False),
+        (90_000, 10_000, 90_000, "loss", False),
+        (90_000, 10_000, 400_000, "lower_limit", False),
+        (90_000, 10_000, 400_000, "loss_missing", False),
+        (90_000, 10_000, 400_000, "loss", True),
+        (90_000, 10_000, 400_000, "missing", False),
+        (90_000, 10_000, 400_000, "unreadable", False),
+        (90_000, 10_000, 400_000, "missing_template", False),
+        (90_000, 10_000, 400_000, "one_protected_frame", False),
+        (90_000, 10_000, 400_000, "disabled", False),
+    ],
+)
+async def test_direct_sale_uses_the_verified_red_sum_without_warehouse_permission(
+    tmp_path, monkeypatch, red, nonred, limit, case, sell
+):
+    price, wallet = 175_000, 1_020_000
+    sold = nonred + red if sell else nonred
+
+    def card(assets, quote):
+        return [
+            *final_card(assets=assets, price=price, value=nonred + red),
+            hit("出售价值", 0.721, 0.812),
+            hit(f"{quote:,}", 0.836, 0.812),
+            hit("一键出售", 0.896, 0.849),
+        ]
+
+    game = sea_game(
+        tmp_path, monkeypatch, coral(1_200_000), *coral_steps(price),
+        card(wallet, nonred), *([card(wallet, sold)] if sell else []),
+        [
+            hit("获得物品", 0.5, 0.435),
+            hit(f"{sold:,}", 0.508, 0.581),
+            hit("点击空白区域关闭", 0.5, 0.887),
+        ],
+        card(wallet + sold, 0), coral(wallet + sold),
+    )
+    flags = iter([sale.NONRED] * 2 + [sale.ALL] * (2 * sell) + [(False,) * 6] * 2)
+    game.current = None  # No bidding scrollbar in this settlement-only fixture.
+    grid = board()
+    monkeypatch.setattr(
+        task, "board_grid", lambda f: None if case in ("missing", "loss_missing") else grid
+    )
+    monkeypatch.setattr(task, "filters", lambda f: next(flags))
+    monkeypatch.setattr(task, "empty_bottom", lambda g: True)
+    monkeypatch.setattr(task, "red_corners", lambda g: None if case == "unreadable" else ((1, 1),))
+    if case == "missing_template":
+        monkeypatch.setattr(sale, "keepsake_templates", lambda: {})
+    if case == "one_protected_frame":
+        blocked = iter([(), (("烟云盏", 0, 0),)])
+        monkeypatch.setattr(sale, "protected_icons", lambda g: next(blocked))
+    cfg = paid(
+        red_policy="sell_loss" if case.startswith("loss") else "keep_all",
+        protect_red_min=90_000 if case == "lower_limit" else None,
+        auto_sell_low_red=case != "disabled", red_sell_below=limit,
+    )
+    result = await run_session(game, cfg)
+    row = result.details["receipts"][0]
+    assert row["red_value"] == red and row["sold"] == sold
+    assert row["sale_policy"] == ("sell_all" if sell else "keep_red")
+    assert row["red_acquired"] == (None if case == "unreadable" else int(not sell))
+    assert not row["clean_full_warehouse"]
+    assert analysis([row])["groups"][0]["direct_sale_limit"] == cfg.direct_sale_limit
+    taps = [c.args for c in game.tap.await_args_list]
+    assert taps.count((918 / 960, 404 / 540)) == int(sell)
+    assert taps.count((860 / 960, 440 / 540)) == 1
 
 
 @pytest.mark.parametrize(

@@ -25,6 +25,47 @@ def supervised_session(tmp_path):
     return live.AuctionSession(game, AuctionConfig(mode="red"))
 
 
+@pytest.mark.parametrize("change", [0, 32_063, -1])
+async def test_uncertain_showcase_claim_only_resumes_from_verified_lobby(
+    tmp_path, monkeypatch, change
+):
+    from cloud_nte.game.modules.auction.vision import Screen
+
+    session = supervised_session(tmp_path)
+    before = Screen("lobby", "", venue="真珠场", assets=5_167_476)
+    after = Screen("lobby", "", venue="真珠场", assets=before.assets + change)
+    claim = AsyncMock(side_effect=TaskError(
+        "pearl_balance_unconfirmed", "receipt", details={"claim_submitted": True}
+    ))
+    monkeypatch.setattr(live, "claim_lobby_income", claim)
+    session.lobby = AsyncMock(return_value=(after, []))
+    if change < 0:
+        with pytest.raises(TaskError, match="余额减少"):
+            await session.collect_income(before)
+    else:
+        assert await session.collect_income(before) == (after, [])
+        assert session.income_paused and session.showcase_credit == change
+    session.lobby.assert_awaited_once()
+    claim.assert_awaited_once_with(session.game, expected_assets=before.assets)
+    session.game.tap.assert_not_awaited()
+
+
+@pytest.mark.parametrize("failure", ["unknown", "cancelled"])
+async def test_income_recovery_does_not_bypass_unknown_screen_or_cancellation(
+    tmp_path, monkeypatch, failure
+):
+    session = supervised_session(tmp_path)
+    code = "pearl_reward_unconfirmed" if failure == "unknown" else "cancelled"
+    claim = AsyncMock(side_effect=TaskError(code, "cancelled", details={"claim_submitted": True}))
+    monkeypatch.setattr(live, "claim_lobby_income", claim)
+    session.lobby = AsyncMock(side_effect=TaskError("auction_state_unknown", "unknown"))
+    with pytest.raises(TaskError, match=failure):
+        await session.collect_income(SimpleNamespace(assets=5_167_476))
+    assert session.lobby.await_count == int(failure == "unknown")
+    claim.assert_awaited_once()
+    session.game.tap.assert_not_awaited()
+
+
 @pytest.mark.parametrize("retry", ["stable", "moving", "changed", "extra", "stale", "misplaced"])
 async def test_fee_preview_must_settle_before_reserving(tmp_path, monkeypatch, retry):
     from dataclasses import replace
@@ -772,6 +813,30 @@ async def test_loss_history_recovery_rechecks_lobby_and_never_repeats_exit(
         observed.assert_not_awaited()
         assert session.controls.button.await_count == 1
     session.game.tap.assert_not_awaited()
+
+
+@pytest.mark.parametrize("wrong_record", [False, True])
+async def test_low_wallet_loss_history_keeps_original_venue(tmp_path, monkeypatch, wrong_record):
+    from cloud_nte.game.modules.auction.vision import Screen
+
+    session = supervised_session(tmp_path)
+    session.entered_at = time.time() - 90
+    hall = Screen("lobby", "", venue="珊瑚场", assets=4_990_240)
+    record = history(time.time())
+    record.update(venue=hall.venue, assets=hall.assets)
+    if wrong_record:
+        record["observation"]["records"][0]["venue"] = hall.venue
+    monkeypatch.setattr(live, "read_history", AsyncMock(return_value=record))
+    session.lobby = AsyncMock(return_value=(hall, []))
+    work = session.check_loss_history(SimpleNamespace(assets=4_980_000), hall, [])
+    if wrong_record:
+        with pytest.raises(TaskError, match="竞拍历史"):
+            await work
+        session.lobby.assert_not_awaited()
+    else:
+        result = await work
+        assert result[2].reward == 10_240 and result[-1]["history_verified"]
+        session.lobby.assert_awaited_once_with(venue="珊瑚场", assets=hall.assets)
 
 
 @pytest.mark.parametrize("during_reveal", [True, False])

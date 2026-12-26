@@ -248,7 +248,7 @@ def modal_conflict(hits, fields, *, withdrawal=None):
     """Ignore background noise, never another action or a line inside the dialog."""
     return any(
         (h is not withdrawal and BLOCKED.search(h.text))
-        or re.search("断开|断线|重连|离线|异地登录|下线|连接失败", h.text)
+        or re.search("断开|断线|重连|离线|异地登录|下线|连接失败|付费|时长|充值|支付", normalized_text(h.text))
         or (
             not any(h is field for field in fields)
             and (
@@ -260,14 +260,29 @@ def modal_conflict(hits, fields, *, withdrawal=None):
     )
 
 
-def modal_only(hits, *, withdrawal=None):
-    fields = [
+def _modal_fields(hits):
+    return [
         unique_hit(hits, (0.46, 0.31, 0.08, 0.07), "提示"),
         unique_hit(hits, (0.40, 0.46, 0.20, 0.08), r".+", minimum=MONEY_SCORE),
         unique_hit(hits, (0.34, 0.63, 0.11, 0.06), "取消"),
         unique_hit(hits, (0.55, 0.63, 0.11, 0.06), "确认"),
     ]
+
+
+def modal_only(hits, *, withdrawal=None):
+    fields = _modal_fields(hits)
     return all(fields) and not modal_conflict(hits, fields, withdrawal=withdrawal)
+
+
+def partial_admission(hits, fee):
+    """The expected fee line can appear before the controls. Only wait here."""
+    fields = _modal_fields(hits)
+    body = fields[1]
+    return (
+        body is not None
+        and normalized_text(body.text) == f"匹配成功后将扣除入场费{fee:,},是否继续?"
+        and not modal_conflict(hits, fields)
+    )
 
 
 def high_bid_amount(hits):
@@ -725,6 +740,7 @@ class Sample:
     tool_row: int | None = None
     cropped: bool = False
     icons: tuple[tuple[str, int, int], ...] = ()
+    warning_button: bool = False
 
 
 def animation_panel(hits):

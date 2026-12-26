@@ -10,6 +10,7 @@ import {
   changeAuctionAssistant,
   changeRedPolicy,
   defaultSellBelow,
+  directSaleLimit,
   redPolicies,
   strategyDefaults,
   xiaozhiRed,
@@ -65,6 +66,7 @@ const limits: {
 ]
 function toggleWarehouse(enabled: boolean) {
   config.value.clean_full_warehouse = enabled
+  delete config.value.warehouse_clean_at_end
   if (enabled) {
     config.value.warehouse_on_demand = true
     config.value.warehouse_min_free = 40
@@ -78,7 +80,10 @@ function toggleWarehouse(enabled: boolean) {
 
 function toggleDemand(enabled: boolean) {
   config.value.warehouse_on_demand = enabled || undefined
-  if (enabled) delete config.value.warehouse_clean_every
+  if (enabled) {
+    delete config.value.warehouse_clean_every
+    delete config.value.warehouse_clean_at_end
+  }
 }
 
 function toggleLimit(key: LimitKey, value: number | null) {
@@ -178,18 +183,29 @@ function toggleLimit(key: LimitKey, value: number | null) {
           />
         </label>
         <template v-if="allowsWarehouse(config.red_policy)">
-          <p v-if="config.red_policy === 'sell_loss'">
+          <p v-if="!config.auto_sell_low_red && config.red_policy === 'sell_loss'">
             仅当成交价高于实际货值、红品合计严格低于 50 万且未见保护品时，随非红品一起卖出。
             如开启仓库清理，还须低于仓库单价门槛。其余情况仅卖非红品。回款会增加现金，不改变本局盈亏。
           </p>
-          <p v-else>结算时只卖白至金色藏品，本局红品全部入库。单件出售只在藏品仓库中进行。</p>
+          <p v-else-if="!config.auto_sell_low_red">结算时只卖白至金色藏品，本局红品全部入库。单件出售只在藏品仓库中进行。</p>
           <NCheckbox
             :checked="config.auto_sell_low_red === true"
             @update:checked="on => (config.auto_sell_low_red = on || undefined)"
           >低价普通红品自动整批出售</NCheckbox>
           <p v-if="config.auto_sell_low_red" class="note">
-            本局红品合计低于 1,000,000，且未识别到烟云盏、碧波天垂或永恒之心时，结算直接出售全部本局藏品。识别不完整时保留红品。
+            无论盈亏，仅当本局红品合计严格低于 {{ directSaleLimit(config)?.toLocaleString('zh-CN') }} 金贝铢且完整核实无保护品时，结算整批出售。
+            直卖上限为 50 万。混有高价品、永恒之心、碧波天垂、烟云盏、古旧手提箱或识别不全时，保留本局全部红品。
           </p>
+          <label v-if="config.auto_sell_low_red || config.clean_full_warehouse">
+            {{ config.auto_sell_low_red ? (config.clean_full_warehouse ? '直卖合计与仓库单价门槛' : '直卖红品合计门槛') : '仓库单价门槛' }}
+            <NInputNumber
+              :value="config.red_sell_below ?? defaultSellBelow"
+              :min="1" :max="999999999" :precision="0" :show-button="false"
+              @update:value="(value) => (config.red_sell_below = value ?? defaultSellBelow)"
+            >
+              <template #suffix>金贝铢</template>
+            </NInputNumber>
+          </label>
           <NCheckbox
             :checked="config.clean_full_warehouse === true"
             @update:checked="toggleWarehouse"
@@ -200,8 +216,8 @@ function toggleLimit(key: LimitKey, value: number | null) {
             </NCheckbox>
             <p v-if="config.warehouse_on_demand" class="note">
               收到少于 200 格提示时，腾至 200 格加预留空格。
-              {{ config.venue === '珊瑚场' ? '现金低于 120 万时回补到 150 万。' : '现金低于 600 万时回补到 750 万。' }}
-              仅决定什么时候卖货，不限制出价。若没有可售藏品，留仓内容变化后才再检查。
+              {{ config.venue === '珊瑚场' ? '现金低于 120 万时回补到 150 万。' : '现金低于 600 万时先领展览柜收益，仍不足 600 万再逐件出售至 650 万。补资时也会核价非红品。' }}
+              不限制出价。若没有可售藏品，留仓内容变化后才再检查。
             </p>
             <NCheckbox
               :checked="config.warehouse_nonred_first === true"
@@ -211,6 +227,13 @@ function toggleLimit(key: LimitKey, value: number | null) {
               :checked="config.warehouse_clean_every != null"
               @update:checked="(on) => (config.warehouse_clean_every = on ? 20 : null)"
             >定期卖出全部可售低价红品（含旧库存）</NCheckbox>
+            <NCheckbox v-if="!config.warehouse_on_demand"
+              :checked="config.warehouse_clean_at_end === true"
+              @update:checked="on => config.warehouse_clean_at_end = on || undefined"
+            >正常结束时再清理一次低价藏品（含旧库存）</NCheckbox>
+            <p v-if="config.warehouse_clean_at_end" class="note">
+              末局已定期清理、手动取消、出现额外回款或任务剩余不足 6 分钟时跳过收尾清理。
+            </p>
             <label v-if="config.warehouse_clean_every != null">清理间隔
               <NInputNumber
                 :value="config.warehouse_clean_every"
@@ -232,18 +255,6 @@ function toggleLimit(key: LimitKey, value: number | null) {
                 <template #suffix>格</template>
               </NInputNumber>
             </label>
-            <label>仓库单价门槛
-              <NInputNumber
-                :value="config.red_sell_below ?? defaultSellBelow"
-                :min="1"
-                :max="999999999"
-                :precision="0"
-                :show-button="false"
-                @update:value="(value) => (config.red_sell_below = value ?? defaultSellBelow)"
-              >
-                <template #suffix>金贝铢</template>
-              </NInputNumber>
-            </label>
             <p class="note">
               进仓后先一键整理一次。
               <template v-if="!config.warehouse_on_demand">
@@ -263,6 +274,9 @@ function toggleLimit(key: LimitKey, value: number | null) {
         </p>
         <p v-if="config.red_policy !== 'sell_all'" class="note">
           请预留仓位。退厅时游戏可能自动折现红品。发现额外回款会暂停留红匹配。
+        </p>
+        <p v-if="config.venue !== '珊瑚场'" class="note">
+          真珠场开局前若余额低于 500 万，会先领取可用的展览柜收益。补资后仍不足则停止，不会改打其他会场。
         </p>
       </template>
       <details :open="config.run_by === 'goal' || !!goals || !!config.spend_limit">

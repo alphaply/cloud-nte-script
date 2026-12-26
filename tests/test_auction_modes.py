@@ -613,6 +613,34 @@ def coral_steps(amount):
     ]
 
 
+@pytest.mark.parametrize("fault", ["", "fee", "paid"])
+async def test_late_entry_button_only_waits_on_the_expected_fee(tmp_path, monkeypatch, fault):
+    monkeypatch.setattr(task, "red_corners", lambda grid: ())
+    partial = TICKET[:-1]
+    if fault == "fee":
+        partial = modal("匹配成功后将扣除入场费20,000，是否继续？")[:-1]
+    if fault == "paid":
+        partial.append(hit("付费时长", 0.8, 0.15, 0.4))
+    game = sea_game(
+        tmp_path,
+        monkeypatch,
+        coral(1200000),
+        partial,
+        *coral_steps(5000),
+        final_card(assets=1196000, reward=1000, price=50000, value=40000),
+        coral(1196000),
+    )
+    if fault:
+        with pytest.raises(TaskError, match="未核实入场"):
+            await run_session(game, paid(spend_limit=10000))
+    else:
+        result = await run_session(game, paid(spend_limit=10000))
+        assert result.details["ticket"] == 5000
+    taps = [c.args for c in game.tap.await_args_list]
+    assert taps.count((0.86, 0.92)) == 1
+    assert taps.count((0.6, 0.66)) == int(not fault)
+
+
 @pytest.mark.parametrize("extra_lobbies", [1, 2])
 async def test_delayed_entry_prompt_never_repeats_a_fee(tmp_path, monkeypatch, extra_lobbies):
     monkeypatch.setattr(task, "red_corners", lambda grid: ())
@@ -982,9 +1010,12 @@ async def test_post_exit_credit_closes_only_an_exact_sale_and_halts_collection(
         red_target=4,
     )
     path = tmp_path / "auction.sqlite3"
-    if case in ("partial", "all"):
+    if case in ("partial", "all", "venue"):
         result = await run_session(game, config)
         assert result.details["matches"] == 1
+        if case == "venue":
+            assert result.details["venue"] == "珊瑚场"
+            assert result.details["restored_venue"] == "海贝场"
         assert "疑似藏品仓库已满" in result.details["stop_reason"]
         assert result.details["return_credit"] == credit
         assert result.details["sold"] == sold + credit
@@ -995,7 +1026,7 @@ async def test_post_exit_credit_closes_only_an_exact_sale_and_halts_collection(
         report = account_analysis(path, "account", 0, time.time() + 5)
         assert not report["pending"] and report["storage_warning"]["credit"] == credit
         assert report["recent"][0]["return_credit"] == credit
-        partial = case == "partial"
+        partial = case != "all"
         assert report["recent"][0]["sale_policy"] == ("partial_red" if partial else "converted_all")
         assert report["recent"][0]["red_acquired"] == (None if partial else 0)
         summary = report["summary"]
@@ -1250,6 +1281,44 @@ async def test_storage_batches_three_retaining_wins_and_resets_after_cleanup(
     assert checks == expected
 
 
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("finish", ["check", "finish"]),
+        ("periodic", ["check", "periodic"]),
+        ("cancel", ["check"]),
+        ("disabled", ["check"]),
+    ],
+)
+async def test_final_cleanup_needs_opt_in_and_never_repeats_or_runs_on_cancel(
+    tmp_path, monkeypatch, case, expected
+):
+    from cloud_nte.game.modules.auction import session
+
+    monkeypatch.setattr(task, "red_corners", lambda grid: ())
+    lobby = coral(1_200_000)
+    loss = final_card(assets=1_200_000, reward=5000, price=50000, value=40000)
+    game = sea_game(tmp_path, monkeypatch, lobby, *coral_steps(5000), loss, lobby)
+    calls = []
+
+    async def check_storage(current, index, hall, pair, *, periodic=False, finishing=False):
+        assert index == 1
+        assert len(current.receipts) == int(periodic or finishing)
+        calls.append("finish" if finishing else "periodic" if periodic else "check")
+        return hall, pair
+
+    monkeypatch.setattr(session, "ensure_space", check_storage)
+    if case == "cancel":
+        game.ctx.cancel_requested = lambda: bool(SessionBook(game.ctx).recent())
+    result = await run_session(game, paid(
+        red_policy="keep_all", clean_full_warehouse=True, defense_bid=10000,
+        warehouse_clean_every=1 if case == "periodic" else None,
+        warehouse_clean_at_end=case != "disabled",
+    ))
+    assert result.details["matches"] == 1
+    assert calls == expected
+
+
 @pytest.mark.parametrize("every", [None, 1, 3, 0])
 async def test_storage_toast_after_loss_schedules_one_check_on_next_stable_lobby(
     tmp_path, monkeypatch, every
@@ -1481,6 +1550,119 @@ def test_named_wave_bidding_preserves_explicit_bonus_and_actual_funds():
     assert pearl(**params, balance_floor=30_824_254).amount == confirmed.amount
     assert pearl(**dict(params, targets=[])).ceiling < confirmed.ceiling
     assert pearl(**dict(params, estimate=10_999_999)).ceiling < confirmed.ceiling
+
+
+@pytest.mark.parametrize(
+    "claim,warehouse,limit",
+    [
+        (198_990, 1_521_511, 2),  # Refill the buffer after crossing the entry threshold.
+        (181_406, 0, 2),  # Exactly enough to play, with no more eligible items.
+        (0, 181_405, 2),  # Still one short. Never buy a coral ticket.
+        (1_200_000, None, 2),  # The claim alone removes the cash trigger.
+        (0, None, 1),  # The last match needs a receipt, not another recovery attempt.
+    ],
+)
+async def test_pearl_win_demoted_lobby_settles_before_recovery(
+    tmp_path, monkeypatch, claim, warehouse, limit
+):
+    from cloud_nte.game.common.results import complete, skip
+    from cloud_nte.game.modules.auction import session
+
+    def pearl_hall(assets):
+        return [
+            replace(h, text="当前：真珠场") if h.text.startswith("当前") else h
+            for h in coral(assets)
+        ]
+
+    price, sold, value = 2_302_759, 615_183, 2_145_051
+    assets = 4_818_594
+    after = assets + claim + (warehouse or 0)
+    admitted = limit > 1 and after >= 5_000_000
+    ticket = modal("匹配成功后将扣除入场费20,000，是否继续？")
+    cards = [
+        hit("请选择一个拍卖场", 0.5, 0.85),
+        hit("海贝场", 0.24, 0.74),
+        hit("珊瑚场", 0.50, 0.74),
+        hit("真珠场", 0.76, 0.74),
+    ]
+    steps = [
+        pearl_hall(6_526_170),
+        ticket,
+        wallet(board(), 6_506_170),
+        [
+            *final_card(assets=assets - sold, price=price, value=value),
+            hit("出售价值", 0.721, 0.812),
+            hit(f"{sold:,}", 0.836, 0.812),
+            hit("一键出售", 0.896, 0.849),
+        ],
+        [
+            hit("获得物品", 0.5, 0.435),
+            hit(f"{sold:,}", 0.5, 0.581),
+            hit("点击空白区域关闭", 0.5, 0.887),
+        ],
+        [*final_card(assets=assets, price=price, value=value), hit("出售价值", 0.721, 0.812)],
+        coral(assets),
+    ]
+    if limit > 1:
+        steps.append(coral(assets + claim))
+    if warehouse is not None:
+        steps.append(coral(after))
+    if admitted:
+        steps.extend([
+            cards, pearl_hall(after), ticket, wallet(board(), after - 20_000),
+            final_card(assets=after, reward=20_000), pearl_hall(after),
+        ])
+
+    flags = [(True,) * 5 + (False,)] * 2 + [(False,) * 6] * 2
+    monkeypatch.setattr(task, "filters", lambda frame: flags.pop(0))
+    monkeypatch.setattr(task, "empty_bottom", lambda grid: True)
+    monkeypatch.setattr(task, "red_corners", lambda grid: ((0, 0), (1, 2), (3, 4)))
+    game = sea_game(tmp_path, monkeypatch, *steps)
+    config = paid(
+        mode="red", assistant="小吱", venue="真珠场", max_matches=limit, instruments="off",
+        red_policy="keep_all", clean_full_warehouse=True, warehouse_on_demand=True,
+        auto_sell_low_red=True, protect_red_min=400_000,
+    )
+    current = session.AuctionSession(game, config)
+
+    async def play(index, *_args):
+        if index == 2:
+            return []
+        current.book.reserve(index, 3, price)
+        current.pending = price
+        current.log.rounds[3] = dict(round_no=3, bid=price)
+        return [dict(round_no=3, bid=price)]
+
+    async def income(game, *, expected_assets):
+        assert current.book.recent()[0]["assets"] == expected_assets == assets
+        assert current.receipts[0]["venue"] == "真珠场"
+        if not claim:
+            return skip("暂无收益", verified=True)
+        return complete("已核对收益", pearls_claimed=claim)
+
+    async def cleanup(current, index, hall, pair):
+        assert hall.venue == "珊瑚场" and hall.assets == assets + claim and index == 2
+        current.warehouse_credit += warehouse
+        return await current.lobby(assets=after)
+
+    current.play = play
+    monkeypatch.setattr(session, "claim_lobby_income", AsyncMock(side_effect=income))
+    monkeypatch.setattr(session, "ensure_space", AsyncMock(side_effect=cleanup))
+    result = await current.run()
+    assert result.details["matches"] == 1 + int(admitted)
+    assert result.details["showcase_credit"] == claim and result.details["assets"] == after
+    assert result.details["warehouse_credit"] == (warehouse or 0)
+    assert result.details["net_income"] == value - price - 20_000
+    assert result.details["red_acquired"] == 3 and result.details["sold"] == sold
+    assert session.claim_lobby_income.await_count == int(limit > 1)
+    assert session.ensure_space.await_count == int(warehouse is not None)
+    assert not account_analysis(current.book.path, "account", 0, time.time() + 1)["pending"]
+    taps = [c.args for c in game.tap.await_args_list]
+    assert taps.count((0.86, 0.92)) == 1 + int(admitted)
+    assert taps.count((0.76, 0.74)) == int(admitted)
+    assert taps.count((860 / 960, 440 / 540)) == 1
+    if not admitted and limit > 1:
+        assert "还差 1，停止匹配" in result.details["stop_reason"]
 
 
 @pytest.mark.parametrize("after", [990_000, 1_200_000])

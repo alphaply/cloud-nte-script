@@ -18,19 +18,22 @@ export function allowsWarehouse(policy?: string | null) {
   return policy === 'keep_all' || policy === 'sell_loss'
 }
 
-export function redPolicyLabel(policy?: string | null, threshold?: number | null, reserve?: number | null, onDemand?: boolean | null) {
+export function redPolicyLabel(policy?: string | null, threshold?: number | null, reserve?: number | null, onDemand?: boolean | null, directLimit?: number | null, atEnd?: boolean | null) {
   if (policy === 'by_item')
     return '旧版结算逐件核价（' + (threshold ?? defaultSellBelow).toLocaleString('zh-CN') + '）'
-  const title = policy === 'sell_loss'
+  const title = directLimit != null && allowsWarehouse(policy)
+    ? `低价普通红品自动整批出售（红品合计低于 ${directLimit.toLocaleString('zh-CN')}）`
+    : policy === 'sell_loss'
     ? '买贵时卖普通红品（红品合计低于 ' + Math.min(threshold ?? 500000, 500000).toLocaleString('zh-CN') + '）'
     : '本局保留全部红品'
-  if (policy === 'sell_loss' && !threshold) return title
+  if ((policy === 'sell_loss' || directLimit != null) && !threshold) return title
   if (allowsWarehouse(policy) && threshold) {
     const limit = threshold.toLocaleString('zh-CN')
+    const suffix = atEnd ? ' · 收尾时清理低价库存' : ''
     if (onDemand) return `${title} · 仓位告警或现金不足才卖，单价低于 ${limit}，达标即停`
     if (reserve && reserve > 1)
-      return `${title} · 空位少于 ${reserve} 格时或收到仓位提示后，从大到小售出全部单价低于 ${limit} 的可售红品（含旧库存）`
-    return `${title} · 满仓时或收到仓位提示后，从大到小售出全部单价低于 ${limit} 的可售红品（含旧库存）`
+      return `${title} · 空位少于 ${reserve} 格时或收到仓位提示后，从大到小售出全部单价低于 ${limit} 的可售红品（含旧库存）${suffix}`
+    return `${title} · 满仓时或收到仓位提示后，从大到小售出全部单价低于 ${limit} 的可售红品（含旧库存）${suffix}`
   }
   return redPolicies.find((p) => p.value === policy)?.label ?? '旧版未记录'
 }
@@ -58,9 +61,15 @@ export type AuctionSettings = {
   warehouse_on_demand?: boolean | null
   warehouse_nonred_first?: boolean | null
   warehouse_clean_every?: number | null
+  warehouse_clean_at_end?: boolean | null
   warehouse_min_free?: number
   red_target?: number | null
   spend_limit?: number | null
+}
+
+export function directSaleLimit(settings: AuctionSettings) {
+  if (!settings.auto_sell_low_red || !allowsWarehouse(settings.red_policy)) return null
+  return Math.min(settings.red_sell_below ?? defaultSellBelow, settings.protect_red_min ?? 500000, 500000)
 }
 
 export function strategyDefaults(settings: AuctionSettings) {
@@ -113,11 +122,13 @@ export function changeRedPolicy(previous: AuctionSettings, red_policy: RedPolicy
   if (red_policy !== 'protect') delete next.protect_red_min
   if (allowsWarehouse(red_policy)) next.red_sell_below ??= defaultSellBelow
   else {
+    delete next.auto_sell_low_red
     delete next.clean_full_warehouse
     delete next.warehouse_on_demand
     delete next.warehouse_nonred_first
     delete next.warehouse_min_free
     delete next.warehouse_clean_every
+    delete next.warehouse_clean_at_end
   }
   if (red_policy === 'sell_all') {
     next.red_target = null
@@ -167,11 +178,12 @@ export function changeAuctionMode(mode: string, previous?: AuctionSettings): Auc
           ? 'protect'
           : previous?.red_policy ?? 'protect',
       red_sell_below: (switching && previous?.red_sell_below) || defaultSellBelow,
-      auto_sell_low_red: switching ? previous?.auto_sell_low_red : undefined,
+      auto_sell_low_red: switching && allowsWarehouse(previous?.red_policy) ? previous?.auto_sell_low_red : undefined,
       clean_full_warehouse: warehouse,
       warehouse_on_demand: warehouse ? previous.warehouse_on_demand : undefined,
       warehouse_nonred_first: warehouse ? previous.warehouse_nonred_first : undefined,
       warehouse_clean_every: warehouse ? previous.warehouse_clean_every : undefined,
+      warehouse_clean_at_end: warehouse && !previous.warehouse_on_demand ? previous.warehouse_clean_at_end : undefined,
       warehouse_min_free: warehouse ? previous.warehouse_min_free ?? 1 : 1,
       red_target: switching ? previous?.red_target : null,
     })
@@ -207,8 +219,7 @@ export function auctionSummary(settings?: AuctionSettings) {
     if (settings.defense_bid != null) parts.push('防守参考 ' + settings.defense_bid.toLocaleString('zh-CN'))
     if ((settings.red_policy ?? 'protect') === 'protect' && settings.protect_red_min != null)
       parts.push('留红门槛 ' + settings.protect_red_min.toLocaleString('zh-CN'))
-    parts.push(redPolicyLabel(settings.red_policy ?? 'protect', threshold, settings.warehouse_min_free, settings.warehouse_on_demand))
-    if (settings.auto_sell_low_red) parts.push('低价普通红品自动整批出售')
+    parts.push(redPolicyLabel(settings.red_policy ?? 'protect', threshold, settings.warehouse_min_free, settings.warehouse_on_demand, directSaleLimit(settings), settings.warehouse_clean_at_end))
   }
   if (paid && settings.clean_full_warehouse && settings.warehouse_nonred_first)
     parts.push(settings.warehouse_on_demand ? '按需清理，先非红后低价红品' : '开局即清仓，先非红后低价红品')

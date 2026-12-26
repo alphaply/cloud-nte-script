@@ -328,12 +328,12 @@ async def test_high_bid_warning_rereads_moving_confirm_button_before_booking(tmp
         ]
 
     moving_pair = [
-        Sample(11, now - 1.0, "m1", warn_hits(0.642), numbers={"warning": 2_155_952}),
-        Sample(12, now - 0.65, "m2", warn_hits(0.659), numbers={"warning": 2_155_952}),
+        Sample(11, now - 1.0, "m1", warn_hits(0.642), numbers={"warning": 2_155_952}, warning_button=True),
+        Sample(12, now - 0.65, "m2", warn_hits(0.659), numbers={"warning": 2_155_952}, warning_button=True),
     ]
     settled_pair = [
-        Sample(13, now - 0.35, "s1", warn_hits(0.659), numbers={"warning": 2_155_952}),
-        Sample(14, now - 0.01, "s2", warn_hits(0.659), numbers={"warning": 2_155_952}),
+        Sample(13, now - 0.35, "s1", warn_hits(0.659), numbers={"warning": 2_155_952}, warning_button=True),
+        Sample(14, now - 0.01, "s2", warn_hits(0.659), numbers={"warning": 2_155_952}, warning_button=True),
     ]
     revealed = Screen(
         "revealed",

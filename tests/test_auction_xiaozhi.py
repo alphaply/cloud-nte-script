@@ -123,11 +123,12 @@ def test_reference_uses_only_comparable_closed_panels_and_ignores_one_jackpot():
     for i in range(40):
         market.observe(receipt(450_000))
     assert market.reference(panel, {})["count"] == 24
-    # A post-match replay sees only the reference recorded before submission.
+    # Prior-lot references are analytics only, even for older recorded turns.
     row = receipt(900_000)
     turn = dict(panel, unseen_reference=ref)
     decision = replay_offer(row, turn, [])
-    assert decision.value == 700_000 and decision.ceiling == 642_000
+    assert decision.value == 750_000 and decision.ceiling == 690_000
+    assert replay_offer(row, panel, []) == decision
     assert replay_offer(dict(row, actual_value=2), turn, []) == decision
 
 
@@ -144,7 +145,8 @@ def test_ordinary_xiaozhi_has_no_rival_or_rank_input_and_respects_costs(rd, fiel
     limited = bid(
         rd, 420_000, history=[last], field=field, spend_limit=300_000, balance_floor=29_790_000
     )
-    assert 0 < limited.amount <= limited.ceiling == 210_000
+    # balance_floor is a stop condition between matches, not a second bid cap.
+    assert 0 < limited.amount <= limited.ceiling == 300_000 - 20_000
 
 
 @pytest.mark.parametrize("rd", [1, 2])
@@ -153,7 +155,7 @@ def test_xiaozhi_defends_from_profit_floor_until_a_deep_scan_shows_red(rd):
     factor = 100 if rd == 1 else 102
     for rows, reds in ((None, 1), (15, 2), (20, 1), (21, 0), (25, None)):
         assert bid(rd, 100_000, rows=rows, reds=reds, reference=ref).amount == (
-            550_000 * factor // 100 - 30_000
+            450_000 * factor // 100 - 30_000
         )
     assert bid(rd, 100_000, rows=21, reds=1, reference=ref).amount == (
         700_000 * factor // 100 - 30_000
@@ -165,15 +167,16 @@ def test_xiaozhi_defends_from_profit_floor_until_a_deep_scan_shows_red(rd):
 
 
 def test_defend_then_reprice_and_do_not_turn_a_multiplier_into_cash():
-    assert bid(1, 650_000).amount > 950_000
+    assert bid(1, 650_000).amount == 1_100_000 * 85 // 100 - 30_000
     assert bid(2, 650_000, defense_bid=510_000).amount == 490_200
     assert bid(1, 100_000).amount < bid(1, 650_000).amount
-    assert bid(3, 520_000, reds=4, gold=2, rows=21).amount < 1_000_000
+    assert bid(3, 520_000, reds=4, gold=2, rows=21).amount == 1_170_000 * 96 // 100 - 30_000
     assert bid(3, 680_000, reds=2, gold=2, rows=15).amount < 1_130_000
-    prior = dict(round_no=3, verified=True, estimate=390_000)
-    flat = bid(4, 410_000, history=[prior], field="加倍!!!")
-    assert flat == bid(4, 410_000, history=[prior])
-    assert flat.amount < bid(4, 410_000, history=[dict(prior, estimate=210_000)]).amount
+    # A stalled reveal clips the allowance to 400k. Use a lot above that band.
+    prior = dict(round_no=3, verified=True, estimate=510_000)
+    flat = bid(4, 530_000, history=[prior], field="加倍!!!")
+    assert flat == bid(4, 530_000, history=[prior])
+    assert flat.amount < bid(4, 530_000, history=[dict(prior, estimate=210_000)]).amount
     assert bid(4, 640_000, reds=2, gold=4, rows=21).amount > 1_300_000
     assert bid(5, 12_000_000).amount > 11_000_000
     assert bid(3, 12_000_000, spend_limit=8_000_000).ceiling == 7_980_000
@@ -197,7 +200,7 @@ def test_confirmed_targets_alone_enable_chasing_and_retain_financial_limits(targ
     assert bid(6, shown, **opts).amount == 0
 
 
-async def test_live_quote_freezes_reference_and_recalculates_before_typing(tmp_path, monkeypatch):
+async def test_live_quote_ignores_reference_and_recalculates_before_typing(tmp_path, monkeypatch):
     """The estimate can finish animating after the keypad opens. Never resubmit."""
     import time
     from dataclasses import replace
@@ -228,15 +231,15 @@ async def test_live_quote_freezes_reference_and_recalculates_before_typing(tmp_p
     pair = tuple(Sample(i, time.monotonic(), str(i), []) for i in (1, 2))
 
     async def keypad(controls, read, board, frames, amount, *, compact, reprice):
-        assert amount == 642_400
+        assert amount == 690_400
         new = reprice(replace(board, estimate=400_000))
-        assert new == 651_999
+        assert new == 699_999
         return None, frames, time.monotonic() + 25
 
     monkeypatch.setattr(live, "fill_price", keypad)
     bids = await session.play(1, panel, pair, panel.assets)
-    assert turn["unseen_reference"] == dict(count=15, lower=300_000, median=300_000)
+    assert "unseen_reference" not in turn
     assert turn["estimate"] == 400_000
-    assert bids[0]["bid"] == turn["planned"] == 651_999
-    session.book.reserve.assert_called_once_with(1, 3, 651_999)
+    assert bids[0]["bid"] == turn["planned"] == 699_999
+    session.book.reserve.assert_called_once_with(1, 3, 699_999)
     session.controls.button.assert_awaited_once()

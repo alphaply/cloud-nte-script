@@ -482,6 +482,30 @@ def warning_number(frame, vision, expected):
     return None
 
 
+def warning_button_visible(frame):
+    """The CN button is white at rest and can turn pink under the cursor."""
+    pixels = getattr(frame, "pixels", None)
+    if pixels is None or pixels.ndim != 3 or pixels.shape[2] != 3:
+        return False
+    # Both styles center on (1160, 712) at 1920x1080. Require matching
+    # flanks away from the text and dark space above and below the button.
+    pink = white = True
+    for x in (0.54, 0.63):
+        left, top, w, h = pixel_roi((x, 0.644, 0.039, 0.030), frame.width, frame.height)
+        patch = pixels[top : top + h, left : left + w]
+        if not patch.size:
+            return False
+        b, g, r = patch.transpose(2, 0, 1)
+        pink &= ((r > 185) & (g < 155) & (b > 75) & (b < 215)).mean() >= 0.8
+        white &= ((patch >= 194) & (patch <= 235)).all(axis=2).mean() >= 0.8
+        for y in (0.620, 0.694):
+            left, top, w, h = pixel_roi((x, y, 0.039, 0.006), frame.width, frame.height)
+            edge = pixels[top : top + h, left : left + w]
+            if not edge.size or (edge < 120).all(axis=2).mean() < 0.8:
+                return False
+    return bool(pink or white)
+
+
 async def read_pair(game, *, save_trace=False, keypad=False, scene=None, grids=None):
     """Keep each OCR result with the exact capture used by the observer and replay."""
     samples = []
@@ -583,6 +607,7 @@ async def read_pair(game, *, save_trace=False, keypad=False, scene=None, grids=N
             selected_tool_row(frame) if any("仪器列表" in h.text for h in hits) else None,
             cropped=cropped,
             icons=target_icons(grid),
+            warning_button=bool(warned and warning_button_visible(frame)),
         )
         samples.append(sample)
         if not index:
@@ -719,7 +744,17 @@ async def auction(game, config, *, entry=None, io=None, permission=Permission())
         hasattr(game, "find") and await game.find("环期赏令", (0.7, 0.2, 0.28, 0.5), score=0.9)
     ):
         await open_leisure(game, "即刻落槌")
-        await game.wait_text("即刻落槌", TITLE)
+        try:
+            await game.wait_text("即刻落槌", TITLE)
+        except TaskError as error:
+            # The daily reset can overlay the hall between map entry and
+            # navigation. Only the existing two-anchor permit handler may act.
+            if settings.mode == "observe" or error.code != "game_page_not_recognized":
+                raise
+            await game.frame(fresh=True)
+            if not await game.dismiss_mining_pass():
+                raise
+            await game.wait_text("即刻落槌", TITLE)
     if settings.mode != "observe":
         from cloud_nte.game.modules.auction.session import run_session
 
