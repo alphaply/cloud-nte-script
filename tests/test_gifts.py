@@ -7,6 +7,7 @@ import pytest
 from PIL import Image
 from pydantic import ValidationError
 
+from cloud_nte.game.common.visual import GameFrame, TextHit
 from cloud_nte.game.modules.gifts import gifts
 from cloud_nte.planning.routine import GiftTarget, RoutineConfig
 from cloud_nte.runtime.browser import TaskError
@@ -455,6 +456,110 @@ async def test_gift_unchanged_preserves_screenshot_without_replaying(monkeypatch
     assert exc.value.details["unchanged"] and exc.value.details["debit_screenshot"] == "debit.png"
     game.tap.assert_awaited_once()
     assert game.tap.await_args.kwargs["press_ms"] >= 140
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "retry", "limit", "debit", "late", "daily", "character", "unreadable", "special",
+        "stock", "stock_unknown", "name", "slot", "icon", "covered", "disabled", "stale",
+        "frozen", "missing_likes", "final_changed", "passive",
+    ],
+)
+async def test_single_gift_retry_requires_continuously_unchanged_selection(monkeypatch, case):
+    """九原, slot 2, last daily gift. Any transient ambiguity vetoes the retry."""
+    np = pytest.importorskip("numpy")
+    now = 0
+    captures = -1
+    before = dict(special=False, daily=1, character=3)
+    target = GiftTarget(character="九原")
+    game = SimpleNamespace(ctx=Mock(ocr_profile="balanced"), tap=AsyncMock(),
+                           capture_evidence=AsyncMock(return_value="last.png"))
+
+    def hit(text, x=.654, y=.786):
+        return TextHit(text, .99, x, y, .05, .025)
+
+    def capture():
+        nonlocal captures
+        captures += 1
+        # One bad read followed by a return to the original values must still block.
+        fault = case if captures == 2 else None
+        if captures == 3 and case == "final_changed":
+            fault = "stock"
+        pixels = np.zeros((540, 960, 3), dtype=np.uint8)
+        x, y, _, _ = gifts.gift_region(3 if fault == "slot" else 2)
+        x, y = round(x * 960), round(y * 540)
+        pixels[y + 1:y + 4, x + 6:x + 50] = (145, 90, 245)
+        pixels[y + 12:y + 40, x + 9:x + 32] = 38 if fault == "icon" else 201
+        if fault != "disabled":
+            pixels[421:429, 610:645] = 255
+        game.current = GameFrame(
+            pixels, b"", 960, 540, now, video_frames=captures - int(fault == "frozen"),
+            stale=fault == "stale",
+        )
+        game.fault = fault
+
+    def texts(region, *, fresh=False):
+        if fresh:
+            capture()
+        fault = game.fault
+        debit = (
+            (case == "debit" and captures >= 1)
+            or (case == "late" and captures >= 3)
+            or (case == "retry" and game.tap.await_count == 2)
+        )
+        if region == gifts.SELECTED_INFO:
+            if fault == "unreadable":
+                return []
+            if fault == "special":
+                return [hit("不进入每日赠礼次数限制")]
+            return [hit(f"今日还能赠送{0 if debit or fault == 'daily' else 1}次礼物")]
+        if region == gifts.SEND:
+            return [hit(f"赠送{2 if debit or fault == 'character' else 3}/3", .652 if captures else .654)]
+        if region == gifts.NAME:
+            return [hit("浔" if fault == "name" else "九原")]
+        if region[0] == .36:
+            return [hit("提示")] if fault == "covered" else []
+        assert .68 < region[0] < .70
+        return [] if fault == "stock_unknown" else [hit("0" if fault == "stock" else "1")]
+
+    def find(label, *args, fresh=False, **kwargs):
+        if fresh:
+            capture()
+        if label == "角色喜爱":
+            return None if game.fault == "missing_likes" else hit(label)
+        return None
+
+    async def sleep(delay):
+        nonlocal now
+        # Two post-send observations followed by the final fresh read at timeout.
+        now += 9 if delay == .5 else delay
+
+    game.wait_text = AsyncMock(return_value=hit("赠送3/3"))
+    game.texts, game.find = AsyncMock(side_effect=texts), AsyncMock(side_effect=find)
+    monkeypatch.setattr(gifts, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(gifts, "asyncio", SimpleNamespace(sleep=sleep))
+    if case == "passive":
+        monkeypatch.setattr(gifts, "settle_gift_transition", AsyncMock(return_value=True))
+    capture()
+    action = gifts.give_once(game, target, before, slot=2, quantity=1)
+    if case in {"retry", "debit", "late"}:
+        result = await action
+        assert result["verified"] and result["count"] == 1
+        assert (result["daily_after"], result["character_after"]) == (0, 2)
+        assert result["send_retries"] == int(case == "retry")
+    else:
+        with pytest.raises(TaskError) as failure:
+            await action
+        assert failure.value.code == "gift_debit_unconfirmed"
+        details = failure.value.details
+        assert details["send_retries"] == int(case == "limit")
+        assert details["unreadable_reads"] == int(case in {"unreadable", "stale"})
+        assert details["debit_screenshot"] == "last.png"
+    assert game.tap.await_count == (2 if case in {"retry", "limit"} else 1)
+    if game.tap.await_count == 2:
+        assert now >= 18
+        assert game.tap.await_args.args == (.652, .786)
 
 
 async def test_gift_stale_or_changed_selection_blocks_send(monkeypatch):

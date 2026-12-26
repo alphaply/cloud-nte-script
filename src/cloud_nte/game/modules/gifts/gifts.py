@@ -4,6 +4,7 @@ import asyncio
 import base64
 import re
 import time
+from dataclasses import dataclass
 
 from cloud_nte.game.common.parsing import integer_amount
 from cloud_nte.game.common.results import complete, skip
@@ -11,6 +12,7 @@ from cloud_nte.game.common.visual import (
     REWARD_CLOSE_REGION,
     REWARD_TITLE_REGION,
     REWARD_TITLES,
+    GameFrame,
     focus_details,
     low_cpu,
     normalized_text,
@@ -22,6 +24,7 @@ NAME = (0.51, 0.13, 0.27, 0.105)
 ENTRY = (0.72, 0.73, 0.24, 0.09)
 SELECTED_INFO = (0.526, 0.669, 0.335, 0.04)
 SEND = (0.59, 0.762, 0.13, 0.06)
+LIKES = (0.6, 0.27, 0.25, 0.07)
 
 
 def avatar_centers(frame):
@@ -169,7 +172,7 @@ async def open_gifts(game):
                 if not await game.find("羁遇", ENTRY, fresh=True):
                     raise
     await game.click_text("赠礼", (0.74, 0.06, 0.12, 0.09))
-    await game.wait_text("角色喜爱", (0.6, 0.27, 0.25, 0.07))
+    await game.wait_text("角色喜爱", LIKES)
 
 
 async def select_character(game, wanted):
@@ -252,12 +255,9 @@ async def inventory_quantity(game, slot):
         return None
     x, y, width, height = gift_region(slot)
     hits = await game.texts((x + width * 0.48, y + height * 0.72, width * 0.49, height * 0.28))
-    counts = [
-        value
-        for hit in hits
-        if hit.score >= 0.8 and (value := integer_amount(hit.text)) is not None
-    ]
-    return counts[0] if len(counts) == 1 else None
+    if len(hits) == 1 and hits[0].score >= 0.8:
+        return integer_amount(hits[0].text)
+    return None
 
 
 async def liked_gift(game, slot):
@@ -396,18 +396,80 @@ async def settle_gift_transition(game, *, fresh=True):
                 break
         else:
             raise TaskError("gift_overlay_unknown", "赠礼后弹窗尚未关闭，已停止赠送")
-        await game.wait_text("角色喜爱", (.6, .27, .25, .07), timeout=6)
+        await game.wait_text("角色喜爱", LIKES, timeout=6)
+        return True
 
 
 async def check_rare_prompt(game, before, *, fresh=True):
     if await decline_rare_gift(game, fresh=fresh):
-        await game.wait_text("角色喜爱", (.6, .27, .25, .07), timeout=8)
+        await game.wait_text("角色喜爱", LIKES, timeout=8)
         if await selected_counters(game) != before:
             raise TaskError("gift_count_changed", "取消稀有礼物后次数变化，已暂停赠礼")
         raise TaskError("gift_rare_prompt", "已取消稀有礼物，保留赠礼次数")
 
 
-async def give_once(game, target, before, *, slot=None):
+@dataclass
+class _SingleGift:
+    """Bind a possible retry to the original selection and advancing video."""
+
+    slot: int
+    quantity: int
+    original: GameFrame
+    last_video: int = -1
+
+    async def unchanged_button(self, game, target, before):
+        import cv2
+
+        frame = game.current
+        if frame.stale or frame.video_frames is None or frame.video_frames <= self.last_video:
+            return None
+        self.last_video = frame.video_frames
+        if [i for i in range(10) if selection_visible(frame, i)] != [self.slot]:
+            return None
+        # Same slot and stock can survive a list refresh with different artwork.
+        original = icon_image(self.original, self.slot)[28:70, 10:86]
+        current = icon_image(frame, self.slot)[28:70, 10:86]
+        if cv2.cvtColor(original, cv2.COLOR_BGR2GRAY).std() < 12:
+            return None
+        if cv2.absdiff(original, current).mean() > 10:
+            return None
+        # All reads use the same capture as the two counters. Do not wait for
+        # a missing anchor to return, even if a later frame looks normal again.
+        buttons = await game.texts(SEND)
+        x, y, w, h = SEND
+        label = frame.pixels[
+            round(y * frame.height) : round((y + h) * frame.height),
+            round(x * frame.width) : round((x + w) * frame.width),
+        ]
+        if (
+            len(buttons) != 1
+            or normalized_text(buttons[0].text) != f"赠送{before['character']}/3"
+            or buttons[0].score < 0.85
+            or (label.min(axis=2) > 180).mean() < 0.01
+            or len(await game.texts(SELECTED_INFO)) != 1
+            or await inventory_quantity(game, self.slot) != self.quantity
+            or not await game.find("角色喜爱", LIKES, score=0.85)
+        ):
+            return None
+        names = await game.texts(NAME)
+        if (
+            len(names) != 1
+            or names[0].score < 0.80
+            or normalized_text(names[0].text) != normalized_text(target.character)
+        ):
+            return None
+        # Dialog text can cover the character while the counters remain visible.
+        if await game.texts((0.36, 0.34, 0.15, 0.31)):
+            return None
+        return buttons[0]
+
+
+async def _send_gift(game, button, before):
+    await game.tap(button.x, button.y, hover_settle=.5, press_ms=220, settle=1.0)
+    await check_rare_prompt(game, before)
+
+
+async def give_once(game, target, before, *, slot=None, quantity=None):
     # Selection glow can precede the new item's caption. Recheck the daily
     # label and exact button on the same fresh frame after the animation.
     for attempt in range(3):
@@ -425,23 +487,42 @@ async def give_once(game, target, before, *, slot=None):
             break
     else:
         raise TaskError("gift_selection_unconfirmed", "赠送前未确认原槽位选中，已停止赠送")
-    await game.tap(button.x, button.y, hover_settle=.5, press_ms=220, settle=1.0)
-    await check_rare_prompt(game, before)
-    return await confirm_gift_debit(game, target, before, 1)
+    retry = None
+    if (
+        attempt == 0
+        and slot in range(5)
+        and quantity is not None
+        and quantity > target.inventory_reserve
+        and getattr(game.current, "video_frames", None) is not None
+    ):
+        candidate = _SingleGift(slot, quantity, game.current)
+        if await candidate.unchanged_button(game, target, before):
+            retry = candidate
+    await _send_gift(game, button, before)
+    return await confirm_gift_debit(game, target, before, 1, retry=retry)
 
 
-async def confirm_gift_debit(game, target, before, count):
-    deadline = time.monotonic() + (25 if low_cpu(game) else 18)
+async def confirm_gift_debit(game, target, before, count, *, retry=None):
+    timeout = 25 if low_cpu(game) else 18
+    deadline = time.monotonic() + timeout
     after = None
-    reads = unreadable = 0
-    while time.monotonic() < deadline:
+    reads = unreadable = retries = 0
+    changed = False
+    while True:
+        expired = time.monotonic() >= deadline
+        # One final *fresh* read after the full debit window. A late receipt
+        # must win over a retry, and a batch can never be sent a second time.
+        if expired and (not retry or count != 1 or reads < 2):
+            break
         reads += 1
         try:
-            after = await selected_counters(game)
+            # The initial rare-prompt check has already captured a new frame.
+            after = await selected_counters(game, fresh=not (retry and reads == 1))
         except TaskError as exc:
             if exc.code != "gift_count_unreadable":
                 raise
             unreadable += 1
+            retry = None
         else:
             if (
                 not after["special"]
@@ -457,14 +538,32 @@ async def confirm_gift_debit(game, target, before, count):
                     "character_before": before["character"],
                     "character_after": after["character"],
                     "verified": True,
+                    "send_retries": retries,
                 }
+            if after != before:
+                changed = True
+                retry = None
+            if retry:
+                button = await retry.unchanged_button(game, target, before)
+                if not button:
+                    retry = None
         # A prompt may arrive several frames after the click. Inspect this
         # capture again at bounded intervals, without sending another gift.
         frame = getattr(game, "current", None)
-        if reads % 2 and not getattr(frame, "stale", False):
+        if (reads % 2 or retry) and not getattr(frame, "stale", False):
             if reads > 1 and count == 1 and hasattr(game, "find"):
                 await check_rare_prompt(game, before, fresh=False)
-            await settle_gift_transition(game, fresh=False)
+            if await settle_gift_transition(game, fresh=False):
+                retry = None
+        if expired:
+            if not retry:
+                break
+            retry = None
+            retries = 1
+            game.ctx.log(f"{target.character}：赠礼次数、选中礼物及库存持续未变，补点一次赠送")
+            await _send_gift(game, button, before)
+            deadline = time.monotonic() + timeout
+            continue
         await asyncio.sleep(0.5)
     capture = getattr(game, "capture_evidence", None)
     shot = await capture("gift_debit_unconfirmed", fresh=False, required=True) if capture else None
@@ -477,9 +576,10 @@ async def confirm_gift_debit(game, target, before, count):
             "before": before,
             "expected_count": count,
             "last_read": after,
-            "unchanged": after == before,
+            "unchanged": after == before and not changed,
             "counter_reads": reads,
             "unreadable_reads": unreadable,
+            "send_retries": retries,
             "focus": await focus_details(game),
             "debit_screenshot": shot,
         },
@@ -625,7 +725,7 @@ async def gifts(game, config):
                                 skipped.append({"character": target.character, "reason": "批量关闭后赠礼状态已变化"})
                                 break
                     if receipt is None:
-                        receipt = await give_once(game, target, before, slot=slot)
+                        receipt = await give_once(game, target, before, slot=slot, quantity=quantity)
                 except TaskError as error:
                     if error.code != "gift_rare_prompt":
                         raise
