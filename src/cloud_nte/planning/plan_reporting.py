@@ -124,6 +124,7 @@ def module_activity(db, account, summary, config):
         "courier": ("dispatched", "settled_visible"),
         "volleyball": ("matches",), "activity_rewards": ("reward_batches",),
         "anomaly_chess": ("matches", "wins", "rounds", "stage_reached"),
+        "trackless_realm": ("stations_cleared",),
     }
     fields = list(dict.fromkeys(name for names in metrics.values() for name in names))
     rows = db.execute(select(

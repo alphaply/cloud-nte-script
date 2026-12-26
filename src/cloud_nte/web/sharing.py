@@ -129,7 +129,7 @@ def allowed_path(path, method):
         return method in {"GET", "POST", "WEBSOCKET"}
     if re.fullmatch(r"/schedules(?:/[a-f0-9]{32})?", route):
         return method in {"GET", "POST", "PUT", "DELETE"}
-    return route == "/routine/combat-profiles/validate" and method == "POST"
+    return route in {"/routine/combat-profiles/validate", "/routine/trackless-realm/preview"} and method == "POST"
 
 
 class AccountScopeMiddleware:

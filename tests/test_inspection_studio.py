@@ -92,6 +92,7 @@ def test_revision_syntax_and_preset_roundtrip(tmp_path):
     assert list(groups) == [
         "常用诊断",
         "日常与体力",
+        "轨外之境",
         "即刻落槌",
         "异象竞逐",
         "锄大地警车",
@@ -99,6 +100,7 @@ def test_revision_syntax_and_preset_roundtrip(tmp_path):
         "自定义",
     ]
     assert len(groups["锄大地警车"]) == 20
+    assert {steps[0]["name"] for steps in groups["轨外之境"].values()} == {"trackless_realm_preview"}
     steps = [{"name": "session_status"}]
     save_preset(tmp_path, "新玩法", steps)
     assert load_presets(tmp_path)["自定义"]["新玩法"] == steps

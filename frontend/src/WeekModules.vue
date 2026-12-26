@@ -9,6 +9,7 @@ import { cloneData, newModuleParams, type ModuleCatalog, type ModuleDefinition, 
 import type { WeekPlan } from './weekPlan'
 import ModuleParameters from './ModuleParameters.vue'
 import ModuleIcon from './ModuleIcon.vue'
+import { newRealmSettings, realmIssues } from './modules/trackless_realm/settings'
 
 const props = defineProps<{
   mode: 'add' | 'edit' | 'account'
@@ -80,7 +81,7 @@ function choose(def: ModuleDefinition) {
   selected.value = def
   const initialParams =
     props.module?.params ?? props.week.module_defaults[def.kind] ?? {}
-  form.value = props.mode === 'add' && !props.module
+  form.value = (props.mode === 'add' && !props.module) || def.kind === 'trackless_realm'
     ? newModuleParams(def.kind, initialParams)
     : cloneData(initialParams)
   if (def.kind === 'gifts') {
@@ -99,6 +100,7 @@ const initial = props.catalog.modules.find(
 if (initial) choose(initial)
 
 function validateForm(def: ModuleDefinition, value: Record<string, any>): string {
+  if (def.kind === 'trackless_realm') return realmIssues(newRealmSettings(value.trackless_realm))[0] ?? ''
   if (def.kind === 'volleyball' && [value.volleyball?.players, value.volleyball?.override_players].some(pair => pair?.length === 1)) return '请选择两名不同的球员，或清空阵容。'
   if (def.kind === 'gifts') {
     const gifts = Array.isArray(value.gifts) ? value.gifts : []

@@ -1,4 +1,5 @@
 import { describeChess } from './modules/anomaly_chess/settings'
+import { describeRealm } from './modules/trackless_realm/settings'
 import { auctionSummary } from './auction'
 import type { Routine } from './api'
 import { cloneData, instanceId, type ModuleInstance, type ModuleDefinition } from './plans'
@@ -149,6 +150,7 @@ export function moduleSummary(module: ModuleInstance, definition?: ModuleDefinit
       return v?.limit === 'minutes' ? `自动闯关 · ${v.minutes} 分钟` : `自动闯关 · ${v?.matches ?? 3} 局`
     }
     case 'anomaly_chess': return describeChess(p.anomaly_chess ?? {})
+    case 'trackless_realm': return describeRealm(p.trackless_realm)
     case 'witch': return p.witch.choice
     case 'gifts': {
       const names = (p.gifts || []).map((g:{character:string;count:number})=>`${g.character} × ${g.count}`).join('、')

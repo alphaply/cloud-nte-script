@@ -15,6 +15,7 @@ from cloud_nte.game.modules.stamina.config import CATEGORY_LABELS as CATEGORY_LA
 from cloud_nte.game.modules.stamina.config import FarmCategory as FarmCategory
 from cloud_nte.game.modules.stamina.config import FarmTarget, StaminaConfig
 from cloud_nte.game.modules.stamina.config import WeeklyConfig as WeeklyConfig
+from cloud_nte.game.modules.trackless_realm.config import TracklessRealmConfig
 from cloud_nte.planning.combat_profiles import ProfilePack
 
 StepId = Literal[
@@ -214,6 +215,7 @@ class RoutineConfig(StaminaConfig):
     combat: CombatConfig = Field(default_factory=CombatConfig)
     auction: AuctionConfig = Field(default_factory=AuctionConfig)
     anomaly_chess: AnomalyChessConfig = Field(default_factory=AnomalyChessConfig)
+    trackless_realm: TracklessRealmConfig = Field(default_factory=TracklessRealmConfig)
     volleyball: VolleyballConfig = Field(default_factory=VolleyballConfig)
     city: CityConfig = Field(default_factory=CityConfig)
     bagel: BagelConfig = Field(default_factory=BagelConfig)

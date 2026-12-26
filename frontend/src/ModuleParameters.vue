@@ -8,6 +8,7 @@ import VolleyballRoster from './VolleyballRoster.vue'
 import HeistConfigEditor from './modules/heist/HeistConfigEditor.vue'
 
 const StaminaConfigEditor = defineAsyncComponent(() => import('./modules/stamina/StaminaConfigEditor.vue'))
+const TracklessRealmEditor = defineAsyncComponent(() => import('./modules/trackless_realm/TracklessRealmEditor.vue'))
 const model = defineModel<Record<string, any>>({ required: true })
 const props = defineProps<{ kind: string; catalog: any; accountDefaults?: boolean; previewDay?: number; weeklyFocus?: boolean; help?: { summary: string; description: string } }>()
 const policeTeams = ref<Record<number, string[]>>({})
@@ -110,6 +111,7 @@ function addGift() {
       </details>
     </template>
     <AnomalyChessConfigEditor v-else-if="kind==='anomaly_chess'" v-model="model.anomaly_chess"/>
+    <TracklessRealmEditor v-else-if="kind==='trackless_realm'" v-model="model.trackless_realm" :account-id="catalog?.accountId"/>
     <template v-else-if="kind==='witch'">
       <label>占卜选择<NSelect v-model:value="model.witch.choice" :options="['战斗祝福','失传轶闻','寻宝线索'].map(v=>({label:v,value:v}))"/></label>
       <p class="helper">每个游戏日每项占卜执行一次，早晚清单共享领取记录。战斗祝福建议放在清体力之前。</p>

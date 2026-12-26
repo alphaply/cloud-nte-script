@@ -202,6 +202,28 @@ async def auction_lobby(game, command):
     return asdict(await reload_auction().auction(game, RoutineConfig()))
 
 
+async def trackless_realm_preview(game, command):
+    """This console action never accepts challenge or spending authorization."""
+    from dataclasses import asdict
+    from importlib import import_module, reload
+
+    from cloud_nte.game.modules.trackless_realm.config import LANE_LABELS
+    from cloud_nte.planning.routine import RoutineConfig
+
+    preflight_reload()
+    prefix = "cloud_nte.game.modules.trackless_realm."
+    for name in ("vision", "party", "supplies", "receipts", "picker", "encounter", "navigation", "task"):
+        reload(import_module(prefix + name))
+    settings = {**command.get("trackless_realm", {}), "stop_after": "preview", "policy": {}}
+    routine = RoutineConfig(trackless_realm=settings)
+    for lane in LANE_LABELS:
+        routine.trackless_realm.lanes[lane].buff.activate = False
+    task = import_module(prefix + "task")
+    return asdict(await task.trackless_realm(
+        game, routine, collect_samples=command.get("collect_samples") is True,
+    ))
+
+
 def reload_anomaly_chess():
     """Reload 「异象竞逐」 calibration, blueprints, strategy, controls, and FSM."""
     from importlib import import_module, reload
@@ -1553,6 +1575,7 @@ async def mammon_probe(game, command):
 
 
 HANDLERS = {
+    "trackless_realm_preview": trackless_realm_preview,
     "mammon_probe": mammon_probe,
     "furniture_panel": furniture_panel,
     "volleyball_weekly_one": volleyball_weekly_one,

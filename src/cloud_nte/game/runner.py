@@ -317,6 +317,10 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
                 from cloud_nte.game.modules.anomaly_chess.task import anomaly_chess
 
                 result = asdict(await anomaly_chess(game, config))
+            elif step == "trackless_realm":
+                from cloud_nte.game.modules.trackless_realm.task import trackless_realm
+
+                result = asdict(await trackless_realm(game, config))
             elif step not in handlers:
                 raise TaskError("module_unavailable", f"{name}的浏览器执行模块尚未就绪")
             else:
@@ -344,7 +348,7 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
                 "pending_owner_reward"
             )
             # Never blindly recover through a bid, sale or redemption dialog.
-            if step in {"auction", "redeem"} or exc.status == "waiting_login" or exc.code in FATAL_CODES or getattr(game.ctx, "pending_reward", None) or pending_owner:
+            if step in {"auction", "redeem", "trackless_realm"} or exc.status == "waiting_login" or exc.code in FATAL_CODES or getattr(game.ctx, "pending_reward", None) or pending_owner:
                 failed = {**position, "status": exc.status, "code": exc.code, "message": str(exc),
                           "details": details, "verified": False,
                           "elapsed_seconds": round(time.monotonic() - started, 2)}
@@ -373,6 +377,16 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
                 "level": "error" if result["status"] == "failed" else "info",
             }
         )
+        if step == "trackless_realm" and (
+            config.trackless_realm.stop_after == "preview" or not result["details"].get("world_verified")
+        ):
+            # A terminal preview or a guarded pause may leave the party screen open.
+            # Never let generic map recovery or the next module click through it.
+            if index + 1 < len(steps):
+                skip_remaining(index, "轨外之境已停止供核对，后续模块未开始", "trackless_review")
+                return {"status": "partial", "steps": outcomes,
+                        "message": "轨外之境等待核对，已停止后续模块"}
+            break
         if step == "volleyball" and result["status"] == "succeeded" and index + 1 < len(steps):
             from cloud_nte.game.modules.volleyball.task import return_from_match
 
@@ -464,16 +478,19 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
     }
 
 
-async def run_game(ctx, params, operation, *, recover_detention=False, sample_stamina=False):
+async def run_game(ctx, params, operation, *, recover_detention=False, sample_stamina=False,
+                   read_only_entry=False):
     from cloud_nte.orchestration.tasks import available_budget, enter_world
 
     config = RoutineConfig.model_validate(ctx.routine_config or {})
+    if read_only_entry and (ctx.account_state or {}).get("party_recovery"):
+        raise TaskError("readonly_recovery", "存在待恢复的编队，轨外之境未进入游戏")
     site = CloudSite(ctx.browser)
     game = None
     await site.open()
     await site.require_identity(ctx.expected_uid)
     budget = available_budget(
-        await site.ready_balance(), params.timeout_seconds, params.allow_paid_time
+        await site.ready_balance(), params.timeout_seconds, params.allow_paid_time and not read_only_entry
     )
     stage = "enter_stream"
     phase = None
@@ -482,7 +499,9 @@ async def run_game(ctx, params, operation, *, recover_detention=False, sample_st
         async with asyncio.timeout(budget) as running:
             await site.enter_game(min(params.queue_timeout_seconds, budget), ctx.log, ctx.emit)
             stage = "enter_world"
-            if recover_detention:
+            if read_only_entry:
+                entry_scene = await enter_world(ctx, read_only_entry=True)
+            elif recover_detention:
                 entry_scene = await enter_world(ctx, allow_detention=True)
             else:
                 entry_scene = await enter_world(ctx)
@@ -682,9 +701,12 @@ async def daily_task(ctx, params):
                                    modules=game_modules, step_offset=len(cloud_results))
 
     enabled_kinds = {module.kind for module in game_modules if module.id in enabled_ids}
+    first = next(m for m in game_modules if m.id in enabled_ids and m.id not in local_skips)
+    realm_first = first.kind == "trackless_realm"
     result = await run_game(
         ctx, params, operation, recover_detention="overworld_v2" in enabled_kinds,
-        sample_stamina=bool({"stamina", "weekly"} & enabled_kinds),
+        sample_stamina=not realm_first and bool({"stamina", "weekly"} & enabled_kinds),
+        **({"read_only_entry": True} if realm_first else {}),
     )
     result["steps"] = cloud_results + result.get("steps", [])
     result["plan_name"] = plan.name

@@ -1,5 +1,6 @@
 import type { Routine } from './api'
 import { newAuctionSettings } from './auction'
+import { newRealmSettings } from './modules/trackless_realm/settings'
 
 export type ModuleInstance = { id:string; kind:string; enabled:boolean; weekdays?:number[]; params:Record<string,any> }
 export type PlanTiming = { id:string; cron:string; timezone:string; enabled:boolean }
@@ -10,6 +11,7 @@ export const cloneData = <T>(value:T):T => JSON.parse(JSON.stringify(value))
 export function newModuleParams(kind: string, defaults: ModuleInstance['params'] = {}) {
   const params = cloneData(defaults)
   if (kind === 'auction') params.auction = newAuctionSettings(params.auction)
+  if (kind === 'trackless_realm') params.trackless_realm = newRealmSettings(params.trackless_realm)
   return params
 }
 export const instanceId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte=>byte.toString(16).padStart(2,'0')).join('')
@@ -18,10 +20,12 @@ export function hydratePlan(plan:Plan,catalog:ModuleCatalog):Plan {
   next.timeout_seconds??=3900
   next.modules=next.modules.map(module=>{
     const fields=catalog.modules.find(item=>item.kind===module.kind)?.fields||[]
-    return {...module,params:Object.fromEntries(fields.map(key=>{
+    const params = Object.fromEntries(fields.map(key=>{
       const value=key in module.params ? module.params[key] : (next.defaults as any)[key]??(catalog.defaults as any)[key]
       return [key,cloneData(value)]
-    }))}
+    }))
+    if (module.kind === 'trackless_realm') params.trackless_realm = newRealmSettings(params.trackless_realm)
+    return {...module,params}
   })
   return next
 }

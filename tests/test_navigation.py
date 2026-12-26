@@ -139,6 +139,18 @@ async def test_title_click_retries_when_first_click_did_not_enter(navigation):
     assert any("进入游戏完成" in call.args[0] for call in ctx.log.call_args_list)
 
 
+async def test_read_only_entry_stops_at_login_reward_without_collecting(navigation, monkeypatch):
+    from cloud_nte.game.common.visual import TextHit, VisualGame
+
+    state, ctx = navigation
+    reward = TextHit("点击领取今日奖励", .99, .5, .9, .18, .04)
+    monkeypatch.setattr(VisualGame, "texts", AsyncMock(return_value=[reward]))
+    with pytest.raises(TaskError, match="只读进场") as error:
+        await tasks.enter_world(ctx, read_only_entry=True)
+    assert error.value.code == "readonly_reward" and not state.clicks
+    VisualGame.dismiss_reward.assert_not_awaited()
+
+
 async def test_title_skips_health_and_login_overlays_before_click(navigation):
     state, ctx = navigation
     state.ready_after = 1

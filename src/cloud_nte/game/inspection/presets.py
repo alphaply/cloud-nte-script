@@ -16,6 +16,11 @@ BUILTINS = {
         ("查看养成资源", [{"name": "cultivation"}]),
         ("核对每周额度", [{"name": "weekly_allowance"}]),
     ],
+    "轨外之境": [
+        ("常驻路线 · 只读预演", [{"name": "trackless_realm_preview", "label": "trackless_permanent"}]),
+        ("限时路线 · 只读预演", [{"name": "trackless_realm_preview", "label": "trackless_limited",
+                                 "trackless_realm": {"route": "limited"}}]),
+    ],
     "即刻落槌": [
         ("即刻落槌：从大世界核对大厅", [{"name": "auction_lobby", "snapshot": False}]),
         ("即刻落槌：从大厅核对竞拍历史并返回", [{"name": "auction_history", "snapshot": False}]),

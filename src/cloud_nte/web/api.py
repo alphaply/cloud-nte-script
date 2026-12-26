@@ -39,6 +39,15 @@ from cloud_nte.core.schemas import (
     ScheduleView,
     StrictModel,
 )
+from cloud_nte.game.modules.trackless_realm.party import Strategy
+from cloud_nte.game.modules.trackless_realm.preview import (
+    RealmPreview,
+    RealmPreviewRequest,
+)
+from cloud_nte.game.modules.trackless_realm.preview import (
+    preview as preview_trackless_realm,
+)
+from cloud_nte.game.modules.trackless_realm.receipts import latest_snapshot
 from cloud_nte.orchestration.controller import ACTIVE, BusyError, Controller, next_occurrence
 from cloud_nte.orchestration.preferences import read_preferences, result_expiration
 from cloud_nte.orchestration.tasks import TASKS, task_catalog, validate_task
@@ -323,6 +332,34 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             custom_overrides=body.custom_overrides or advanced.combat.character_profiles,
             preferred_main_dps=(body.preferred_main_dps if "preferred_main_dps" in body.model_fields_set
                                 else advanced.combat.preferred_main_dps),
+        )
+
+    @app.post("/api/v1/routine/trackless-realm/preview", response_model=RealmPreview)
+    def trackless_preview(body: RealmPreviewRequest):
+        from cloud_nte.planning.advanced import effective_settings, global_defaults
+        from cloud_nte.runtime.browser import TaskError
+
+        scoped = account_scope.get()
+        if scoped and scoped != body.account_id:
+            raise HTTPException(403, "仅能预览当前分享账号")
+        period, nickname = None, None
+        with app.state.sessions() as db:
+            advanced = global_defaults(db)
+            if body.account_id:
+                account = db.get(Account, body.account_id)
+                if not account:
+                    raise HTTPException(404, "账号不存在")
+                advanced = effective_settings(account, advanced)
+                nickname = account.protagonist_name
+                if body.snapshot is None:
+                    try:
+                        period = latest_snapshot(settings.data_dir / "profiles" / account.id,
+                                                 account.expected_uid, body.config)
+                    except TaskError as error:
+                        raise HTTPException(409, error.message) from error
+        pack, rules = load_cached_catalog(settings.data_dir)
+        return preview_trackless_realm(
+            body, Strategy(pack, rules, advanced.combat.character_profiles, nickname), period,
         )
 
     @app.post("/api/v1/routine/combat-profiles/validate", response_model=ProfilePack)

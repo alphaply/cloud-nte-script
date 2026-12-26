@@ -1285,6 +1285,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/routine/trackless-realm/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Trackless Preview */
+        post: operations["trackless_preview_api_v1_routine_trackless_realm_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/routine/combat-profiles/validate": {
         parameters: {
             query?: never;
@@ -2625,6 +2642,52 @@ export interface components {
             /** Max Minutes */
             max_minutes?: number | null;
         };
+        /** LaneInfo */
+        LaneInfo: {
+            /** Current */
+            current?: string[] | null;
+            /** Weaknesses */
+            weaknesses?: ("光" | "灵" | "咒" | "暗" | "魂" | "相")[];
+            /** Resonance */
+            resonance?: string[];
+            /**
+             * Boss
+             * @default false
+             */
+            boss: boolean;
+            /**
+             * Enemy Types
+             * @default 0
+             */
+            enemy_types: number;
+            /**
+             * Losses
+             * @default 0
+             */
+            losses: number;
+            /** Record Seconds */
+            record_seconds?: number | null;
+        };
+        /** LaneParty */
+        LaneParty: {
+            /** Members */
+            members: string[];
+            /** Preset */
+            preset: number | null;
+            /** Unchanged */
+            unchanged: boolean;
+            /** Main */
+            main: string | null;
+            /** Score */
+            score: number;
+            /** Breakdown */
+            breakdown: {
+                [key: string]: number;
+            };
+            rotation: components["schemas"]["TeamPlan"];
+            /** Elements */
+            elements: string[];
+        };
         /** LoginInput */
         LoginInput: {
             /** Token */
@@ -2676,7 +2739,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "cloud_check" | "mail" | "redeem" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "auction" | "fountain" | "gifts" | "activity_rewards" | "city_vitality" | "witch" | "heist" | "overworld" | "overworld_v2" | "bagel" | "volleyball" | "anomaly_chess";
+            kind: "cloud_check" | "mail" | "redeem" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "auction" | "fountain" | "gifts" | "activity_rewards" | "city_vitality" | "witch" | "heist" | "overworld" | "overworld_v2" | "bagel" | "volleyball" | "anomaly_chess" | "trackless_realm";
             /** Name */
             name: string;
             /** Fields */
@@ -2702,7 +2765,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "cloud_check" | "mail" | "redeem" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "auction" | "fountain" | "gifts" | "activity_rewards" | "city_vitality" | "witch" | "heist" | "overworld" | "overworld_v2" | "bagel" | "volleyball" | "anomaly_chess";
+            kind: "cloud_check" | "mail" | "redeem" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "auction" | "fountain" | "gifts" | "activity_rewards" | "city_vitality" | "witch" | "heist" | "overworld" | "overworld_v2" | "bagel" | "volleyball" | "anomaly_chess" | "trackless_realm";
             /**
              * Enabled
              * @default true
@@ -2929,6 +2992,17 @@ export interface components {
              */
             target_camp_hour: number;
         };
+        /** PartySolution */
+        PartySolution: {
+            /** Teams */
+            teams?: {
+                [key: string]: components["schemas"]["LaneParty"];
+            };
+            /** Conflicts */
+            conflicts?: string[];
+            /** Warnings */
+            warnings?: string[];
+        };
         /** Password */
         Password: {
             /** Phone */
@@ -3071,13 +3145,20 @@ export interface components {
             /** Guide Path */
             guide_path?: string | null;
         };
+        /** Preset */
+        Preset: {
+            /** Slot */
+            slot: number;
+            /** Members */
+            members: string[];
+        };
         /** PresetModule */
         PresetModule: {
             /**
              * Kind
              * @enum {string}
              */
-            kind: "cloud_check" | "mail" | "redeem" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "auction" | "fountain" | "gifts" | "activity_rewards" | "city_vitality" | "witch" | "heist" | "overworld" | "overworld_v2" | "bagel" | "volleyball" | "anomaly_chess";
+            kind: "cloud_check" | "mail" | "redeem" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "auction" | "fountain" | "gifts" | "activity_rewards" | "city_vitality" | "witch" | "heist" | "overworld" | "overworld_v2" | "bagel" | "volleyball" | "anomaly_chess" | "trackless_realm";
             /** Params */
             params?: {
                 [key: string]: number | boolean;
@@ -3111,6 +3192,193 @@ export interface components {
             version: string;
             /** Profiles */
             profiles?: components["schemas"]["CharacterProfile"][];
+        };
+        /** RealmBuff */
+        RealmBuff: {
+            /**
+             * Mode
+             * @default keep
+             * @enum {string}
+             */
+            mode: "keep" | "specific" | "priority" | "smart";
+            /** Selected */
+            selected?: ("核心锚定" | "顷刻裁决" | "零点重启" | "原质盈涌" | "同调重启" | "万向涡流" | "异能协奏-伤害增加" | "异能协奏-暴击率" | "异能协奏-暴击伤害" | "异能协奏-攻击力" | "异能协奏-生命值" | "异能协奏-防御力" | "异能协奏-倾陷强度" | "异能协奏-环合强度" | "乘虚而入" | "孤胆英雄" | "轨外谐音-光" | "轨外谐音-灵" | "轨外谐音-咒" | "轨外谐音-暗" | "轨外谐音-魂" | "轨外谐音-相" | "轨外谐音-暴击率" | "轨外谐音-暴击伤害" | "轨外谐音-攻击力" | "轨外谐音-生命值" | "轨外谐音-防御力" | "轨外谐音-倾陷强度" | "轨外谐音-环合强度") | null;
+            /** Order */
+            order?: ("核心锚定" | "顷刻裁决" | "零点重启" | "原质盈涌" | "同调重启" | "万向涡流" | "异能协奏-伤害增加" | "异能协奏-暴击率" | "异能协奏-暴击伤害" | "异能协奏-攻击力" | "异能协奏-生命值" | "异能协奏-防御力" | "异能协奏-倾陷强度" | "异能协奏-环合强度" | "乘虚而入" | "孤胆英雄" | "轨外谐音-光" | "轨外谐音-灵" | "轨外谐音-咒" | "轨外谐音-暗" | "轨外谐音-魂" | "轨外谐音-相" | "轨外谐音-暴击率" | "轨外谐音-暴击伤害" | "轨外谐音-攻击力" | "轨外谐音-生命值" | "轨外谐音-防御力" | "轨外谐音-倾陷强度" | "轨外谐音-环合强度")[];
+            /** Prefer */
+            prefer?: ("核心锚定" | "顷刻裁决" | "零点重启" | "原质盈涌" | "同调重启" | "万向涡流" | "异能协奏-伤害增加" | "异能协奏-暴击率" | "异能协奏-暴击伤害" | "异能协奏-攻击力" | "异能协奏-生命值" | "异能协奏-防御力" | "异能协奏-倾陷强度" | "异能协奏-环合强度" | "乘虚而入" | "孤胆英雄" | "轨外谐音-光" | "轨外谐音-灵" | "轨外谐音-咒" | "轨外谐音-暗" | "轨外谐音-魂" | "轨外谐音-相" | "轨外谐音-暴击率" | "轨外谐音-暴击伤害" | "轨外谐音-攻击力" | "轨外谐音-生命值" | "轨外谐音-防御力" | "轨外谐音-倾陷强度" | "轨外谐音-环合强度")[];
+            /** Exclude */
+            exclude?: ("核心锚定" | "顷刻裁决" | "零点重启" | "原质盈涌" | "同调重启" | "万向涡流" | "异能协奏-伤害增加" | "异能协奏-暴击率" | "异能协奏-暴击伤害" | "异能协奏-攻击力" | "异能协奏-生命值" | "异能协奏-防御力" | "异能协奏-倾陷强度" | "异能协奏-环合强度" | "乘虚而入" | "孤胆英雄" | "轨外谐音-光" | "轨外谐音-灵" | "轨外谐音-咒" | "轨外谐音-暗" | "轨外谐音-魂" | "轨外谐音-相" | "轨外谐音-暴击率" | "轨外谐音-暴击伤害" | "轨外谐音-攻击力" | "轨外谐音-生命值" | "轨外谐音-防御力" | "轨外谐音-倾陷强度" | "轨外谐音-环合强度")[];
+            /**
+             * On Miss
+             * @default keep
+             * @enum {string}
+             */
+            on_miss: "keep" | "next" | "pause";
+            /**
+             * Activate
+             * @default false
+             */
+            activate: boolean;
+        };
+        /** RealmLane */
+        RealmLane: {
+            team?: components["schemas"]["RealmTeam"];
+            buff?: components["schemas"]["RealmBuff"];
+        };
+        /** RealmLanes */
+        RealmLanes: {
+            up?: components["schemas"]["RealmLane"];
+            middle?: components["schemas"]["RealmLane"];
+            down?: components["schemas"]["RealmLane"];
+        };
+        /** RealmPolicy */
+        RealmPolicy: {
+            /**
+             * Feather Budget
+             * @default 0
+             */
+            feather_budget: number;
+            /**
+             * Exchange
+             * @default false
+             */
+            exchange: boolean;
+            /**
+             * Allow Replace
+             * @default false
+             */
+            allow_replace: boolean;
+            /**
+             * Allow Record Overwrite
+             * @default false
+             */
+            allow_record_overwrite: boolean;
+            /**
+             * Claim
+             * @default false
+             */
+            claim: boolean;
+            /**
+             * Extra Retries Per Lane
+             * @default 0
+             */
+            extra_retries_per_lane: number;
+        };
+        /** RealmPool */
+        RealmPool: {
+            /** Presets */
+            presets?: number[];
+            /** Exclude */
+            exclude?: string[];
+            /** Roster */
+            roster?: components["schemas"]["RosterMember"][];
+        };
+        /** RealmPreview */
+        RealmPreview: {
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "sample" | "observed" | "simulation";
+            /** Observed At */
+            observed_at?: number | null;
+            snapshot: components["schemas"]["RealmSnapshot"];
+            parties: components["schemas"]["PartySolution"];
+            supplies: components["schemas"]["SupplySolution"];
+            /** Characters */
+            characters: string[];
+            /** Supply Ids */
+            supply_ids: ("核心锚定" | "顷刻裁决" | "零点重启" | "原质盈涌" | "同调重启" | "万向涡流" | "异能协奏-伤害增加" | "异能协奏-暴击率" | "异能协奏-暴击伤害" | "异能协奏-攻击力" | "异能协奏-生命值" | "异能协奏-防御力" | "异能协奏-倾陷强度" | "异能协奏-环合强度" | "乘虚而入" | "孤胆英雄" | "轨外谐音-光" | "轨外谐音-灵" | "轨外谐音-咒" | "轨外谐音-暗" | "轨外谐音-魂" | "轨外谐音-相" | "轨外谐音-暴击率" | "轨外谐音-暴击伤害" | "轨外谐音-攻击力" | "轨外谐音-生命值" | "轨外谐音-防御力" | "轨外谐音-倾陷强度" | "轨外谐音-环合强度")[];
+            /** Warnings */
+            warnings: string[];
+            /** Conflicts */
+            conflicts: string[];
+        };
+        /** RealmPreviewRequest */
+        RealmPreviewRequest: {
+            /** Account Id */
+            account_id?: string | null;
+            config?: components["schemas"]["TracklessRealmConfig"];
+            snapshot?: components["schemas"]["RealmSnapshot"] | null;
+            /** Lane Count */
+            lane_count?: number | null;
+        };
+        /** RealmSnapshot */
+        RealmSnapshot: {
+            /**
+             * Route
+             * @enum {string}
+             */
+            route: "permanent" | "limited";
+            /** Season */
+            season?: string | null;
+            /** Station */
+            station?: number | null;
+            /** Stars */
+            stars?: number | null;
+            /** Lanes */
+            lanes: ("up" | "middle" | "down")[];
+            /** Info */
+            info?: {
+                [key: string]: components["schemas"]["LaneInfo"];
+            };
+            /** Presets */
+            presets?: components["schemas"]["Preset"][];
+            /** Confirmed Presets */
+            confirmed_presets?: number[];
+            /** Roster */
+            roster?: components["schemas"]["RosterMember"][];
+            /**
+             * Supply Station
+             * @default false
+             */
+            supply_station: boolean;
+            /** Supplies */
+            supplies?: components["schemas"]["SupplyItem"][];
+            /** Feathers */
+            feathers?: number | null;
+            /** Expires At */
+            expires_at?: number | null;
+        };
+        /** RealmStart */
+        RealmStart: {
+            /**
+             * Mode
+             * @default first_incomplete
+             * @enum {string}
+             */
+            mode: "first_incomplete" | "station";
+            /** Station */
+            station?: number | null;
+        };
+        /** RealmTeam */
+        RealmTeam: {
+            /**
+             * Mode
+             * @default auto
+             * @enum {string}
+             */
+            mode: "auto" | "preset" | "manual" | "keep";
+            /**
+             * Pool
+             * @default presets
+             * @enum {string}
+             */
+            pool: "presets" | "roster";
+            /** Preset */
+            preset?: number | null;
+            /** Members */
+            members?: (string | null)[];
+            /** Preferred Main Dps */
+            preferred_main_dps?: string | null;
+            /** Prefer */
+            prefer?: string[];
+            /**
+             * Require Sustain
+             * @default false
+             */
+            require_sustain: boolean;
         };
         /** RemoteCatalogSettings */
         RemoteCatalogSettings: {
@@ -3165,6 +3433,27 @@ export interface components {
             reason: string;
             /** At */
             at: number;
+        };
+        /** RosterMember */
+        RosterMember: {
+            /** Name */
+            name: string;
+            /**
+             * Owned
+             * @default true
+             */
+            owned: boolean;
+            /**
+             * Available
+             * @default true
+             */
+            available: boolean;
+            /** Level */
+            level?: number | null;
+            /** Element */
+            element?: ("光" | "灵" | "咒" | "暗" | "魂" | "相") | null;
+            /** Role */
+            role?: ("sustain" | "buffer" | "support" | "sub_dps" | "main_dps" | "balanced") | null;
         };
         /** RoutineConfig */
         RoutineConfig: {
@@ -3275,6 +3564,7 @@ export interface components {
             combat?: components["schemas"]["CombatConfig"];
             auction?: components["schemas"]["AuctionConfig"];
             anomaly_chess?: components["schemas"]["AnomalyChessConfig"];
+            trackless_realm?: components["schemas"]["TracklessRealmConfig"];
             volleyball?: components["schemas"]["VolleyballConfig"];
             city?: components["schemas"]["CityConfig"];
             bagel?: components["schemas"]["BagelConfig"];
@@ -3662,6 +3952,62 @@ export interface components {
             /** Busy Reason */
             busy_reason: string | null;
         };
+        /** SupplyItem */
+        SupplyItem: {
+            /**
+             * Name
+             * @enum {string}
+             */
+            name: "核心锚定" | "顷刻裁决" | "零点重启" | "原质盈涌" | "同调重启" | "万向涡流" | "异能协奏-伤害增加" | "异能协奏-暴击率" | "异能协奏-暴击伤害" | "异能协奏-攻击力" | "异能协奏-生命值" | "异能协奏-防御力" | "异能协奏-倾陷强度" | "异能协奏-环合强度" | "乘虚而入" | "孤胆英雄" | "轨外谐音-光" | "轨外谐音-灵" | "轨外谐音-咒" | "轨外谐音-暗" | "轨外谐音-魂" | "轨外谐音-相" | "轨外谐音-暴击率" | "轨外谐音-暴击伤害" | "轨外谐音-攻击力" | "轨外谐音-生命值" | "轨外谐音-防御力" | "轨外谐音-倾陷强度" | "轨外谐音-环合强度";
+            /** Owned */
+            owned: boolean;
+            /** Equipped */
+            equipped?: ("up" | "middle" | "down") | null;
+            /**
+             * Locked
+             * @default false
+             */
+            locked: boolean;
+            /** Price */
+            price?: number | null;
+            /** Currency */
+            currency?: "幽翎羽" | null;
+            /** Kind */
+            kind?: ("特异激活" | "常态增益" | "被动加持") | null;
+        };
+        /** SupplyPick */
+        SupplyPick: {
+            /** Previous */
+            previous: ("核心锚定" | "顷刻裁决" | "零点重启" | "原质盈涌" | "同调重启" | "万向涡流" | "异能协奏-伤害增加" | "异能协奏-暴击率" | "异能协奏-暴击伤害" | "异能协奏-攻击力" | "异能协奏-生命值" | "异能协奏-防御力" | "异能协奏-倾陷强度" | "异能协奏-环合强度" | "乘虚而入" | "孤胆英雄" | "轨外谐音-光" | "轨外谐音-灵" | "轨外谐音-咒" | "轨外谐音-暗" | "轨外谐音-魂" | "轨外谐音-相" | "轨外谐音-暴击率" | "轨外谐音-暴击伤害" | "轨外谐音-攻击力" | "轨外谐音-生命值" | "轨外谐音-防御力" | "轨外谐音-倾陷强度" | "轨外谐音-环合强度") | null;
+            /** Selected */
+            selected: ("核心锚定" | "顷刻裁决" | "零点重启" | "原质盈涌" | "同调重启" | "万向涡流" | "异能协奏-伤害增加" | "异能协奏-暴击率" | "异能协奏-暴击伤害" | "异能协奏-攻击力" | "异能协奏-生命值" | "异能协奏-防御力" | "异能协奏-倾陷强度" | "异能协奏-环合强度" | "乘虚而入" | "孤胆英雄" | "轨外谐音-光" | "轨外谐音-灵" | "轨外谐音-咒" | "轨外谐音-暗" | "轨外谐音-魂" | "轨外谐音-相" | "轨外谐音-暴击率" | "轨外谐音-暴击伤害" | "轨外谐音-攻击力" | "轨外谐音-生命值" | "轨外谐音-防御力" | "轨外谐音-倾陷强度" | "轨外谐音-环合强度") | null;
+            /**
+             * Cost
+             * @default 0
+             */
+            cost: number;
+            /** Reasons */
+            reasons?: string[];
+            /**
+             * Pause
+             * @default false
+             */
+            pause: boolean;
+        };
+        /** SupplySolution */
+        SupplySolution: {
+            /** Picks */
+            picks?: {
+                [key: string]: components["schemas"]["SupplyPick"];
+            };
+            /** Conflicts */
+            conflicts?: string[];
+            /**
+             * Reserved Feathers
+             * @default 0
+             */
+            reserved_feathers: number;
+        };
         /** Tasks */
         Tasks: {
             /**
@@ -3695,6 +4041,43 @@ export interface components {
             active_reactions: string[];
             /** Summary Lines */
             summary_lines: string[];
+        };
+        /** TracklessRealmConfig */
+        TracklessRealmConfig: {
+            /**
+             * Version
+             * @default 1
+             * @constant
+             */
+            version: 1;
+            /**
+             * Route
+             * @default permanent
+             * @enum {string}
+             */
+            route: "permanent" | "limited";
+            /** Season */
+            season?: string | null;
+            start?: components["schemas"]["RealmStart"];
+            /**
+             * Max Stations
+             * @default 1
+             */
+            max_stations: number;
+            /**
+             * Max Minutes
+             * @default 20
+             */
+            max_minutes: number;
+            /**
+             * Stop After
+             * @default preview
+             * @enum {string}
+             */
+            stop_after: "preview" | "station" | "route";
+            team_pool?: components["schemas"]["RealmPool"];
+            lanes?: components["schemas"]["RealmLanes"];
+            policy?: components["schemas"]["RealmPolicy"];
         };
         /** UpdateApplyResponse */
         UpdateApplyResponse: {
@@ -6848,6 +7231,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TeamPlan"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    trackless_preview_api_v1_routine_trackless_realm_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RealmPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RealmPreview"];
                 };
             };
             /** @description Validation Error */

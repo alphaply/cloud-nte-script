@@ -4,6 +4,7 @@ import { NTag } from 'naive-ui'
 import { apiPath, statusLabels, timeLabel, type RunEvent } from './api'
 import { collectCombatReports, durationLabel, giftReceipts } from './runPresentation'
 import ReportDetails from './ReportDetails.vue'
+import RealmRunReceipt from './modules/trackless_realm/RealmRunReceipt.vue'
 const props=withDefaults(defineProps<{runId:string;result:Record<string,any>;events?:RunEvent[]}>(),{events:()=>[]})
 const stamina=computed(()=>props.result.steps?.find((item:any)=>item.step==='stamina')?.details||(props.result.details?.plan?props.result.details:props.result))
 const claimReports=computed(()=>{
@@ -79,7 +80,7 @@ const stages:Record<string,string>={before:'输入前',menu:'菜单展开',resto
   police_final_hold:'终点停留',police_zero_star:'消星返回',police_drive_failure:'驾驶中断',police_failure:'失败现场',
   mammon_record:'玛门本期夺金记录',mammon_payment:'玛门方斯奖励',mammon_spawn:'贪世宝库入口',
   mammon_arena:'玛门战斗',mammon_cleared:'玛门挑战结果',gifts_result:'赠礼剩余次数',gift_rare_prompt:'稀有礼物确认框'}
-const stepNames:Record<string,string>={mail:'邮件',coffee:'咖啡与收菜',furniture:'家具收益',courier:'物流派遣',pearls:'珍珠贝',auction:'即刻落槌竞价',fountain:'许愿池',gifts:'好感赠礼',activity_rewards:'活跃度奖励',bagel:'呗果日常',stamina:'清体力',weekly:'异象巡礼',witch:'魔女之家',heist:'粉爪大劫案',overworld:'废弃演训场',overworld_v2:'锄大地 v2（警车版）',city_vitality:'店长特供'}
+const stepNames:Record<string,string>={mail:'邮件',coffee:'咖啡与收菜',furniture:'家具收益',courier:'物流派遣',pearls:'珍珠贝',auction:'即刻落槌竞价',fountain:'许愿池',gifts:'好感赠礼',activity_rewards:'活跃度奖励',bagel:'呗果日常',stamina:'清体力',weekly:'异象巡礼',witch:'魔女之家',heist:'粉爪大劫案',overworld:'废弃演训场',overworld_v2:'锄大地 v2（警车版）',city_vitality:'店长特供',trackless_realm:'轨外之境'}
 function evidenceLabel(stage:string|number){
   const key=String(stage)
   if(stages[key])return stages[key]
@@ -116,6 +117,7 @@ const rewardStages: Record<string,string> = {start:'开始寻找', search:'转�
     <div v-for="step in result.steps" :key="step.module_id||step.step" class="step-outcome">
       <div><b>{{step.name}}</b><NTag size="small" :type="step.status==='failed'?'error':step.status==='partial'?'warning':step.verified?'success':'default'">{{statusLabels[step.status]||step.status}}</NTag></div>
       <p>{{outcomeMessage(step)}}</p>
+      <RealmRunReceipt v-if="step.step==='trackless_realm' && step.details" :details="step.details"/>
       <ul v-if="step.details?.gifts_sent?.length" class="gift-receipts" aria-label="已确认赠礼">
         <li v-for="gift in giftReceipts(step.details.gifts_sent)" :key="gift.character">
           {{gift.character}} · {{gift.count}} 份

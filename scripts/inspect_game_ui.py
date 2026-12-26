@@ -119,6 +119,8 @@ async def inspect(args, *, hosted=None):
             pending = db.execute(
                 "SELECT recovery FROM account_automation WHERE account_id=?", (account_id,)
             ).fetchone()
+            if getattr(args, "read_only_entry", False) and pending and json.loads(pending[0] or "{}"):
+                raise TaskError("readonly_recovery", "存在待恢复的编队，只读进场已停止")
             stored = db.execute("SELECT value FROM app_preferences WHERE key='diagnostics'").fetchone()
             prefs = DiagnosticPreferences.model_validate_json(stored[0]) if stored else DiagnosticPreferences()
         cache = InspectionCache(output, prefs.retention_days)
@@ -301,6 +303,7 @@ async def inspect(args, *, hosted=None):
                         ctx,
                         allow_cleared_weekly=args.interactive and args.skip_basics,
                         allow_detention=args.interactive and args.skip_basics,
+                        read_only_entry=getattr(args, "read_only_entry", False),
                     )
                     if ctx.account_state.get("party_recovery"):
                         from cloud_nte.game.common.visual import VisualGame
@@ -338,7 +341,10 @@ async def inspect(args, *, hosted=None):
                         await browser.page.keyboard.press("Escape", delay=80)
                         await asyncio.sleep(1)
                     if args.pause_on_ready and entry_scene not in {"cleared_weekly", "detention"}:
-                        result = await parking.interactive_start() if viewer.control else await parking.standby()
+                        if getattr(args, "read_only_entry", False):
+                            result = await parking.pause()
+                        else:
+                            result = await parking.interactive_start() if viewer.control else await parking.standby()
                         if result.get("scene") == "unconfirmed":
                             viewer.control.message = "未确认手机菜单，已释放键鼠。游戏仍在运行，请核对画面"
                             viewer.log(viewer.control.message, "warning")
@@ -1176,6 +1182,8 @@ def parse_args(argv=None):
     parser.add_argument("--open", action=argparse.BooleanOptionalAction, default=True,
                         help="自动打开诊断窗口；无桌面或 Compose 请加 --no-open")
     parser.add_argument("--pause-on-ready", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--read-only-entry", action="store_true",
+                        help="进场不处理登录奖励或编队恢复，不自动传送脱战；不限制之后手动提交的命令")
     parser.add_argument("--skip-basics", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--interactive", action="store_true", default=True, help="兼容参数，已默认启用")
     parser.add_argument("--headed", action="store_true", help="同时显示原始游戏浏览器")

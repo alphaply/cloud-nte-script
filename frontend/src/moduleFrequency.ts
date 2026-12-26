@@ -15,6 +15,7 @@ const groups: Record<string, ModuleFrequency[]> = {
   overworld: ['optional'],
   overworld_v2: ['optional'],
   anomaly_chess: ['optional'],
+  trackless_realm: ['optional'],
 }
 
 export function frequencyHint(kind: string, group: ModuleFrequency) {
@@ -23,6 +24,7 @@ export function frequencyHint(kind: string, group: ModuleFrequency) {
   if (kind === 'pearls') return '建议周三、周六收取'
   if (kind === 'auction') return '无本分红、盈利优先或红品优先'
   if (kind === 'anomaly_chess') return '分解者最强之盾或棉绒绒最强之矛蓝图'
+  if (kind === 'trackless_realm') return '按开放行分配队伍 · 默认只读预演'
   return ''
 }
 

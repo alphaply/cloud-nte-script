@@ -20,6 +20,29 @@ it('显示清体力结算和回满时间',async()=>{
   expect(html).toContain('预计回满时间')
 })
 
+it('轨外回执区分计划与实耗，显示零印鉴、出招轴和待核对操作', async () => {
+  const details = {
+    season:'节理环线', station:2, record_before:0, record_after:3, ticket_total:[3,30],
+    open_lanes:['up','down'], pending_action:true, verified_presets:[2],
+    parties:{teams:{up:{preset:2,members:['甲','乙','丙','丁'],rotation:{summary_lines:['先由丁提供增益']}}}},
+    supplies:{picks:{up:{selected:'核心锚定',cost:150,reasons:['已为下行预留其他补给']}}},
+    feathers_spent:0, claim_submitted:false, record_overwritten:false,
+  }
+  const step = {step:'trackless_realm', name:'轨外之境', status:'partial', details}
+  const html = await renderToString(h(RunReport, {runId:'realm', result:{steps:[step]}}))
+  expect(html).toContain('上次操作待核对')
+  expect(html.replace(/<!--.*?-->/g,'')).toContain('印鉴 0 → 3 / 3')
+  expect(html).toContain('实耗 0 幽翎羽')
+  expect(html).toContain('预计 150 幽翎羽')
+  expect(html).toContain('四槽头像已核对')
+  expect(html).toContain('上行 · 甲、乙、丙、丁')
+  expect(html).toContain('先由丁提供增益')
+  expect(html).toContain('下行 · 未配齐')
+  expect(html).not.toContain('中行 ·')
+  expect(html).not.toContain('已核实返回大世界')
+})
+
+
 const route = '废弃演训场（警车版 v2）'
 function patrol(details: Record<string, unknown>, status='failed') {
   const step = { step:'overworld_v2', name:'警车版', status, message:'未确认角色教学的退出弹窗',

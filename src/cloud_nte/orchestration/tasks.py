@@ -231,7 +231,8 @@ async def _recover_widescreen_viewport(ctx: TaskContext, site: CloudSite, aspect
     return False
 
 
-async def enter_world(ctx: TaskContext, *, allow_cleared_weekly=False, allow_detention=False):
+async def enter_world(ctx: TaskContext, *, allow_cleared_weekly=False, allow_detention=False,
+                      read_only_entry=False):
     """Handle the title screen and confirm the game scene before running tasks."""
     vision = ctx.vision()
     site = CloudSite(ctx.browser)
@@ -373,6 +374,11 @@ async def enter_world(ctx: TaskContext, *, allow_cleared_weekly=False, allow_det
                     loading_percent = None
                     title_visible_after_click = False
                     ctx.log(f"已发送“进入游戏”点击（第 {attempts} 次），等待新画面确认地图")
+        elif read_only_entry:
+            # The normal login handler also collects the mining pass. A preflight
+            # must not claim that reward or dismiss an unknown confirmation.
+            if any(h.score >= .85 and "点击领取" in normalized_text(h.text) for h in hits):
+                raise TaskError("readonly_reward", "只读进场遇到待领取奖励，未确认或领取")
         elif await game.dismiss_reward(fresh=False):
             # A verified login permit can cover the first map HUD.
             deadline = min(overlay_limit, deadline + 15)

@@ -1,7 +1,7 @@
 import type { Component } from 'vue'
 import {
   Armchair, Camera, CarFront, CloudDownload, Coffee, Droplets, Gavel, Gift, HandCoins, Layers,
-  LayoutGrid, ListChecks, Mail, MapPinned, PawPrint, Store, Ticket, Truck, Volleyball, WandSparkles, Zap,
+  LayoutGrid, ListChecks, Mail, MapPinned, PawPrint, Store, Ticket, TrainFront, Truck, Volleyball, WandSparkles, Zap,
 } from 'lucide-vue-next'
 import type { components } from './generated/api'
 
@@ -30,6 +30,7 @@ const catalog = {
   bagel:            { glyph: Camera,        tone: 'rose' },
   volleyball:       { glyph: Volleyball,    tone: 'violet' },
   anomaly_chess:    { glyph: LayoutGrid,    tone: 'violet' },
+  trackless_realm:  { glyph: TrainFront,    tone: 'teal' },
 } satisfies Record<ModuleKind, ModuleIcon>
 
 const icons = new Map<string, ModuleIcon>(Object.entries(catalog))
