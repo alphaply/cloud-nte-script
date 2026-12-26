@@ -74,7 +74,7 @@ def extract_browser(archive, destination):
             path.symlink_to(target)
 
 
-def browser(runtime: Path, manifest: dict):
+def browser(runtime: Path, manifest: dict, *, download=None):
     target = platform_target()
     executable = chrome_binary(runtime, target)
     if target == "linux-arm64":
@@ -92,8 +92,11 @@ def browser(runtime: Path, manifest: dict):
     with tempfile.TemporaryDirectory(prefix=".chrome-download-", dir=runtime) as folder:
         stage = Path(folder)
         archive = stage / "chrome.zip"
-        with urllib.request.urlopen(url, timeout=120) as response, archive.open("wb") as output:
-            shutil.copyfileobj(response, output, 1024 * 1024)
+        if download is not None:
+            download(url, archive)
+        else:
+            with urllib.request.urlopen(url, timeout=120) as response, archive.open("wb") as output:
+                shutil.copyfileobj(response, output, 1024 * 1024)
         digest = file_sha(archive)
         unpacked = stage / "unpacked"
         unpacked.mkdir()
@@ -137,7 +140,7 @@ def models(runtime: Path):
     config_path.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
 
 
-def main():
+def main(*, browser_download=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, default=Path(".runtime"))
     parser.add_argument("--browser-only", action="store_true")
@@ -163,7 +166,10 @@ def main():
                 if key in previous:
                     manifest[key] = previous[key]
     if not args.models_only:
-        browser(runtime, manifest)
+        if browser_download is None:
+            browser(runtime, manifest)
+        else:
+            browser(runtime, manifest, download=browser_download)
     if not args.browser_only:
         checksums = manifest.get("model_sha256", {})
         valid = (

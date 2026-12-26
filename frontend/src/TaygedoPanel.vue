@@ -119,7 +119,7 @@ function remove(row: TaygedoAccount) {
 </script>
 
 <template>
-  <section class="taygedo">
+  <section class="taygedo panel">
     <div class="section-title">
       <h2>塔吉多自动签到 <span class="count">{{ rows.length }}</span></h2>
       <div class="buttons">
@@ -127,7 +127,8 @@ function remove(row: TaygedoAccount) {
         <NButton type="primary" :disabled="busy" @click="edit()">＋ 添加塔吉多账号</NButton>
       </div>
     </div>
-    <NEmpty v-if="!rows.length" description="独立管理塔吉多账号，仅签到《异环》，不占用云游戏时长" style="padding:32px 0"/>
+    <p class="hint">塔吉多账号与游戏账号分开管理。仅签到《异环》，不占用云游戏时长。</p>
+    <NEmpty v-if="!rows.length" description="添加塔吉多账号后，可设置每日自动签到时间" style="padding:32px 0"/>
     <div v-else class="account-grid">
       <article v-for="row in rows" :key="row.id" class="account-card">
         <div class="account-top">
@@ -228,7 +229,8 @@ function remove(row: TaygedoAccount) {
 </template>
 
 <style scoped>
-.taygedo { margin-top: 30px; border-top: 1px solid var(--border); padding-top: 24px; }
+.taygedo .section-title { flex-wrap: wrap; gap: 12px; }
+.hint { margin: 0 0 16px; color: var(--text-secondary); line-height: 1.6; }
 .buttons, .badges { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .badges { gap: 6px; }
 .record { padding: 14px 0; border-bottom: 1px solid var(--border); line-height: 2; }

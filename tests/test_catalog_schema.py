@@ -10,6 +10,8 @@ from cloud_nte.core.catalog_schema import (
     CatalogFileEntry,
     CharacterProfileV2,
     CodesCatalog,
+    NoticesCatalog,
+    PresetsCatalog,
     ProfilesV2Pack,
     RemoteManifest,
     RemoteRedeemCodeItem,
@@ -91,12 +93,14 @@ def synergies():
 def test_contract_examples_form_a_consistent_snapshot():
     contract = Path(__file__).parents[1] / "docs/contracts/remote-catalog-v2.md"
     samples = re.findall(r"```json\n(.*?)```", contract.read_text(encoding="utf-8"), re.DOTALL)
-    header, profiles, reactions, codes, legacy = samples
+    header, profiles, reactions, codes, legacy, presets, notices = samples
     snapshot = RemoteManifest.model_validate_json(header)
     for key, raw, model, field in [
         ("profiles_v2", profiles, ProfilesV2Pack, "profiles"),
         ("synergies", reactions, SynergiesCatalog, "reactions"),
         ("codes", codes, CodesCatalog, "codes"),
+        ("presets", presets, PresetsCatalog, "presets"),
+        ("notices", notices, NoticesCatalog, "notices"),
     ]:
         entry = snapshot.files[key]
         entry.verify_bytes(raw.encode())

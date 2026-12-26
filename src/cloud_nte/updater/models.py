@@ -137,7 +137,7 @@ class UpdateStatusView(StrictModel):
 
 class UpdateApplyResponse(StrictModel):
     ok: bool
-    action: Literal["updated", "up_to_date", "docker_manual", "skipped", "rolled_back", "failed"]
+    action: Literal["updated", "queued", "up_to_date", "docker_manual", "skipped", "rolled_back", "failed"]
     mode: InstallMode
     previous_version: str
     target_version: str | None = None

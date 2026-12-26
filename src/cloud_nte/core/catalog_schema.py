@@ -18,6 +18,8 @@ from pydantic import (
 
 from cloud_nte.core.schemas import StrictModel
 from cloud_nte.planning.combat_profiles import CharacterProfile, RoleTuning, SkillMechanic
+from cloud_nte.planning.plans import ModuleInstance, ModuleKind
+from cloud_nte.planning.routine import RoutineConfig
 
 # Paths are relative to the handbook root, never arbitrary URLs supplied by a manifest.
 _FILE_PATHS = {
@@ -25,14 +27,21 @@ _FILE_PATHS = {
     "synergies": "downloads/synergies.json",
     "codes": "downloads/codes.json",
     "strategies_legacy": "downloads/strategies.json",
+    "presets": "downloads/presets.json",
+    "notices": "downloads/notices.json",
 }
+_OPTIONAL_FILES = {"presets", "notices"}
 _MAX_PROFILES = 100  # Keep the whole pack importable by the existing ProfilePack.
 _MAX_CODES = 512
+_MAX_PRESETS = 24
+_MAX_NOTICES = 32
 _FILE_LIMITS = {
     "profiles_v2": (512 * 1024, 1, _MAX_PROFILES),
     "synergies": (64 * 1024, 8, 8),
     "codes": (128 * 1024, 0, _MAX_CODES),
     "strategies_legacy": (32 * 1024, 1, 24),
+    "presets": (64 * 1024, 1, _MAX_PRESETS),
+    "notices": (32 * 1024, 0, _MAX_NOTICES),
 }
 
 
@@ -48,6 +57,10 @@ def _timestamp(value: str) -> str:
 
 
 Timestamp = Annotated[str, AfterValidator(_timestamp)]
+AppVersion = Annotated[str, Field(max_length=40, pattern=r"^[0-9]+(?:\.[0-9]+){2,3}$")]
+GuidePath = Annotated[
+    str, Field(max_length=200, pattern=r"^[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*(?:\.html|/)?$")
+]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
 Element = Literal["光", "灵", "咒", "暗", "魂", "相"]
 Role = Literal["sustain", "buffer", "support", "sub_dps", "main_dps", "balanced"]
@@ -98,14 +111,16 @@ class CatalogFileEntry(_CatalogData):
 
 class RemoteManifest(_Document):
     max_bytes = 32 * 1024
-    min_app_version: str = Field(max_length=40, pattern=r"^[0-9]+(?:\.[0-9]+){2,3}$")
+    min_app_version: AppVersion
     files: dict[str, CatalogFileEntry]
 
     @field_validator("files")
     @classmethod
     def check_paths(cls, files: dict[str, CatalogFileEntry]) -> dict[str, CatalogFileEntry]:
-        if {key: entry.path for key, entry in files.items()} != _FILE_PATHS:
-            raise ValueError("清单必须包含四个固定文件且路径与键匹配")
+        if not (_FILE_PATHS.keys() - _OPTIONAL_FILES <= files.keys()) or any(
+            _FILE_PATHS.get(key) != entry.path for key, entry in files.items()
+        ):
+            raise ValueError("清单缺少必需文件、含未知文件或路径与键不匹配")
         return files
 
 
@@ -142,9 +157,7 @@ class CharacterProfileV2(_TuningV2):
     ocr_fixes: list[Name] = Field(default_factory=list, max_length=16)
     verified: Literal["live", "community"]
     summary: str = Field(min_length=1, max_length=240, pattern=r"\S")
-    guide_path: str = Field(
-        max_length=200, pattern=r"^[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*(?:\.html|/)?$"
-    )
+    guide_path: GuidePath
     tags: list[Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,39}$")]] = Field(
         default_factory=list, max_length=32
     )
@@ -304,3 +317,114 @@ class CodesCatalog(_Document):
         if len({(item.region, item.code.casefold()) for item in codes}) != len(codes):
             raise ValueError("同一区服的兑换码不能重复")
         return codes
+
+
+def version_parts(version: str) -> tuple[int, ...]:
+    return tuple(int(item) for item in version.split(".")) + (0,) * (3 - version.count("."))
+
+
+PlayerId = Annotated[str, Field(max_length=64, pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$")]
+PlayerText = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, pattern=r"^[^<>\x00-\x1f\x7f]+$")
+]
+
+# A remote template cannot carry credentials, identifiers, file paths, macros or purchase rules.
+# Adding a local setting does not implicitly make it remotely configurable.
+_PRESET_FIELDS = {
+    "coffee": {"coffee_wait_seconds"},
+    "stamina": {
+        "auto_weekly_first",
+        "prefer_game_cultivation",
+        "prefer_double_claim",
+        "stamina_budget",
+        "stamina_reserve",
+    },
+}
+
+
+class PresetModule(_CatalogData):
+    kind: ModuleKind
+    params: dict[str, int | bool] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_params(self) -> Self:
+        if self.params.keys() - _PRESET_FIELDS.get(self.kind, set()):
+            raise ValueError("该模块不支持这些远端参数")
+        if self.params:
+            RoutineConfig.model_validate(self.params, strict=True)
+            ModuleInstance(kind=self.kind, params=self.params)
+        return self
+
+
+class RoutinePreset(_CatalogData):
+    id: PlayerId
+    name: PlayerText = Field(max_length=40)
+    audience: PlayerText = Field(max_length=120)
+    description: PlayerText = Field(max_length=240)
+    weekdays: list[Annotated[int, Field(ge=1, le=7)]] = Field(min_length=1, max_length=7)
+    modules: list[PresetModule] = Field(min_length=1, max_length=20)
+
+    @model_validator(mode="after")
+    def check_order(self) -> Self:
+        kinds = [module.kind for module in self.modules]
+        if len(set(self.weekdays)) != len(self.weekdays) or len(set(kinds)) != len(kinds):
+            raise ValueError("推荐方案不能重复安排星期或模块")
+        if "cloud_check" in kinds[1:]:
+            raise ValueError("云游戏检查只能排在第一项")
+        return self
+
+
+class PresetsCatalog(_Document):
+    max_bytes = _FILE_LIMITS["presets"][0]
+    presets: list[RoutinePreset] = Field(min_length=1, max_length=_MAX_PRESETS)
+
+    @field_validator("presets")
+    @classmethod
+    def unique_presets(cls, presets: list[RoutinePreset]) -> list[RoutinePreset]:
+        if len({p.id for p in presets}) != len(presets):
+            raise ValueError("预设 id 不能重复")
+        return presets
+
+
+class PlayerNotice(_CatalogData):
+    id: PlayerId
+    level: Literal["info", "warning"]
+    title: PlayerText = Field(max_length=80)
+    message: PlayerText = Field(max_length=500)
+    starts_at: Timestamp
+    ends_at: Timestamp
+    min_app_version: AppVersion | None = None
+    max_app_version: AppVersion | None = None
+    guide_path: GuidePath | None = None
+
+    @model_validator(mode="after")
+    def check_ranges(self) -> Self:
+        if datetime.fromisoformat(self.starts_at) >= datetime.fromisoformat(self.ends_at):
+            raise ValueError("公告结束时间须晚于开始时间")
+        if (
+            self.min_app_version
+            and self.max_app_version
+            and version_parts(self.min_app_version) > version_parts(self.max_app_version)
+        ):
+            raise ValueError("公告版本范围无效")
+        return self
+
+    def active(self, now: datetime, version: str) -> bool:
+        current = version_parts(version)
+        return (
+            datetime.fromisoformat(self.starts_at) <= now < datetime.fromisoformat(self.ends_at)
+            and (not self.min_app_version or current >= version_parts(self.min_app_version))
+            and (not self.max_app_version or current <= version_parts(self.max_app_version))
+        )
+
+
+class NoticesCatalog(_Document):
+    max_bytes = _FILE_LIMITS["notices"][0]
+    notices: list[PlayerNotice] = Field(max_length=_MAX_NOTICES)
+
+    @field_validator("notices")
+    @classmethod
+    def unique_notices(cls, notices: list[PlayerNotice]) -> list[PlayerNotice]:
+        if len({n.id for n in notices}) != len(notices):
+            raise ValueError("公告 id 不能重复")
+        return notices

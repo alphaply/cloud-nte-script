@@ -1,0 +1,5 @@
+/target/
+/gen/
+/resources/dist/
+/*.log
+/node_modules/

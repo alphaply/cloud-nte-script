@@ -1,4 +1,5 @@
 .git
+desktop/
 .venv
 .data
 .runtime

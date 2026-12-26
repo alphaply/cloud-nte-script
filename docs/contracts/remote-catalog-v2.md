@@ -1,6 +1,6 @@
 # 远端目录 v2 数据契约
 
-`cloud-nte-docs` 维护角色、配队和兑换码，向站点根目录下的 `downloads/` 导出全量快照。`cloud-nte-script` 按本契约拉取、校验并在本地使用。普通新角色可复用已支持的动作，新增兑换码只需发布数据。新增执行能力须先在主程序实现并验收。校验实现见 [catalog_schema.py](../../src/cloud_nte/core/catalog_schema.py)，正反例见 [test_catalog_schema.py](../../tests/test_catalog_schema.py)。
+`cloud-nte-docs` 维护角色、配队、兑换码、推荐预设和公告，向站点根目录下的 `downloads/` 导出全量快照。`cloud-nte-script` 按本契约拉取、校验并在本地使用。普通新角色可复用已支持的动作，新增兑换码只需发布数据。新增执行能力须先在主程序实现并验收。校验实现见 [catalog_schema.py](../../src/cloud_nte/core/catalog_schema.py)，正反例见 [test_catalog_schema.py](../../tests/test_catalog_schema.py)。
 
 ## 文件与发布顺序
 
@@ -11,10 +11,12 @@
 | `synergies` | `downloads/synergies.json` | 2 | 64 KiB | `reactions.length`，固定 8 |
 | `codes` | `downloads/codes.json` | 2 | 128 KiB | `codes.length`，0–512 |
 | `strategies_legacy` | `downloads/strategies.json` | 1 | 32 KiB | `teams.length`，1–24 |
+| `presets`（可选） | `downloads/presets.json` | 2 | 64 KiB | `presets.length`，1–24 |
+| `notices`（可选） | `downloads/notices.json` | 2 | 32 KiB | `notices.length`，0–32 |
 
-路径一律相对文档站根目录。例如部署在 `/cloud-nte-docs/` 时，将 `downloads/codes.json` 拼到该前缀下。禁止附加域名、前导 `/`、`..`、查询参数或片段。清单中四个键和路径一一对应，不允许增删或交换。
+路径一律相对文档站根目录。例如部署在 `/cloud-nte-docs/` 时，将 `downloads/codes.json` 拼到该前缀下。禁止附加域名、前导 `/`、`..`、查询参数或片段。清单保留四个必填键，另有两个独立可选键。键和路径必须一一对应，禁止未知键和路径交换。
 
-1. 发布端先生成四份内容文件，对最终 UTF-8 文件逐一计算长度和摘要，最后发布清单。1 KiB 等于 1024 字节。长度包括空格、换行和最后一个换行符，按 HTTP 内容解压后的原始字节计算。
+1. 发布端先生成四份必填内容和本次发布的可选文件，对最终 UTF-8 文件逐一计算长度和摘要，最后发布清单。1 KiB 等于 1024 字节。长度包括空格、换行和最后一个换行符，按 HTTP 内容解压后的原始字节计算。
 2. 拉取端从配置的文档站读取清单和固定文件，不发送账号、昵称、游戏数据或登录凭据。流式读取时就要执行各文件上限，不能只信任 `Content-Length`。禁止跨站重定向。来源链接仅供用户查阅。
 3. 先用 `RemoteManifest.model_validate_json(raw)` 校验清单，再检查 `min_app_version`。每份内容先用 `entry.verify_bytes(raw)` 核对长度和摘要，v2 文件再用相应模型的 `model_validate_json(raw)` 校验。解析后的 `dict` 不保留原始字节长度。逐项比对实际 `count` 和 v2 文件的 `version`、`updated_at`，防止混用不同批次。旧版文件按下文单独解析。
 4. 校验通过后才替换本地快照。读取失败、版本过低、完整性或格式错误时保留最后可用数据。SHA-256 用于核对文件与清单的一致性，站点信任由配置的来源和 HTTPS 保证。
@@ -23,9 +25,9 @@
 
 ## 公共字段与 `downloads/manifest.json`
 
-四份 v2 JSON 顶层均为对象，必须包含整数 `schema` 值 `2`、`version` 和 `updated_at`。同一批次的 `version` 是一致的 1–80 字符无空白字符串，用于比较快照是否相同。`updated_at` 表示相应文件的更新时间。文中时间戳采用带时区的 ISO-8601，如 `2026-12-12T08:00:00Z` 或 `2026-12-12T16:00:00+08:00`，秒后可带 1–6 位小数。日期必须真实有效。
+所有 v2 JSON 顶层均为对象，必须包含整数 `schema` 值 `2`、`version` 和 `updated_at`。同一批次的 `version` 是一致的 1–80 字符无空白字符串，用于比较快照是否相同。`updated_at` 表示相应文件的更新时间。文中时间戳采用带时区的 ISO-8601，如 `2026-12-12T08:00:00Z` 或 `2026-12-12T16:00:00+08:00`，秒后可带 1–6 位小数。日期必须真实有效。
 
-清单另含 `min_app_version` 和 `files` 两个必填字段。`min_app_version` 是应用最低版本，使用三段或四段十进制数字，如 `0.1.4.50`，按数字分段比较，缺少的末段视为 0。`files` 是上表指定的四项对象，每项都包含以下五个字段。
+清单另含 `min_app_version` 和 `files` 两个必填字段。`min_app_version` 是应用最低版本，使用三段或四段十进制数字，如 `0.1.4.50`，按数字分段比较，缺少的末段视为 0。`files` 包含上表四个必填项和已发布的可选项，每项都包含以下五个字段。
 
 | 字段 | 类型与限制 |
 | --- | --- |
@@ -35,7 +37,7 @@
 | `count` | 整数，计数对象和范围见上表 |
 | `updated_at` | ISO-8601 时间戳，须与相应 v2 内容的时间一致。旧版文件在此记录导出时间 |
 
-下列清单与本文后续四个 JSON 示例配套。摘要和长度按代码块内的 UTF-8 字节计算，换行使用 LF，保留最后一个 LF。导出时须按实际文件重新生成。
+下列清单与本文后续六个 JSON 示例配套。摘要和长度按代码块内的 UTF-8 字节计算，换行使用 LF，保留最后一个 LF。导出时须按实际文件重新生成。
 
 ```json
 {
@@ -63,6 +65,16 @@
       "path": "downloads/strategies.json",
       "sha256": "bf3eacd527d7a46455444f447f2adb5bac6a9026921ffe54c034a469a8733155",
       "bytes": 153, "count": 1, "updated_at": "2026-12-12T08:00:00Z"
+    },
+    "presets": {
+      "path": "downloads/presets.json",
+      "sha256": "42f643ebeadfe35b74257f509b46aa74c7627e11c100c5fb787faf90e2370dab",
+      "bytes": 1203, "count": 3, "updated_at": "2026-12-12T08:00:00Z"
+    },
+    "notices": {
+      "path": "downloads/notices.json",
+      "sha256": "f615c3bf84e4809535123c3609a674442c43e05bf09dd5098bcfa4210ea41a02",
+      "bytes": 519, "count": 1, "updated_at": "2026-12-12T08:00:00Z"
     }
   }
 }
@@ -215,3 +227,107 @@
   "teams": [{"id": "standard", "name": "内置参考", "intro": "沿用内置参数。", "changes": {}}]
 }
 ```
+
+## `downloads/presets.json` 可选推荐预设
+
+`PresetsCatalog` 在公共字段外包含全量数组 `presets`，按展示顺序排列。站点源码建议放在 `docs/public/downloads/presets.json`，也可通过构建脚本从编辑源导出到相同路径。
+
+```json
+{
+  "schema": 2,
+  "version": "2026.12.12.1",
+  "updated_at": "2026-12-12T08:00:00Z",
+  "presets": [
+    {
+      "id": "weekday-quick",
+      "name": "工作日极速收菜",
+      "audience": "通勤前快速收取奖励",
+      "description": "收邮件、一咖舍收益和活跃奖励，不消耗体力。",
+      "weekdays": [1, 2, 3, 4, 5],
+      "modules": [
+        {"kind": "mail"},
+        {"kind": "coffee", "params": {"coffee_wait_seconds": 30}},
+        {"kind": "activity_rewards"}
+      ]
+    },
+    {
+      "id": "weekend-weekly",
+      "name": "周末日常与周本",
+      "audience": "周末集中刷材料的玩家",
+      "description": "优先周本，再收取活跃奖励。执行前请核对体力和队伍。",
+      "weekdays": [6, 7],
+      "modules": [
+        {"kind": "stamina", "params": {"auto_weekly_first": true, "stamina_budget": 180}},
+        {"kind": "activity_rewards"}
+      ]
+    },
+    {
+      "id": "collect-dividends",
+      "name": "即刻落槌 · 只领收益",
+      "audience": "暂时不参与竞价的玩家",
+      "description": "周三、周六领取展览柜收益。",
+      "weekdays": [3, 6],
+      "modules": [{"kind": "pearls"}]
+    }
+  ]
+}
+```
+
+| 字段 | 必填值与约束 |
+| --- | --- |
+| `id` | 包内唯一，1–64 位小写 ASCII 字母或数字，可用单个连字符分段，首尾不能是连字符。跨版本沿用相同语义的 ID |
+| `name`、`audience`、`description` | 纯文本，去除首尾空白后分别为 1–40、1–120、1–240 个字符。禁止尖括号和控制字符 |
+| `weekdays` | 1–7 个互不重复的整数，1 表示周一，7 表示周日 |
+| `modules` | 1–20 项有序数组。每项仅有必填 `kind` 和可省略的 `params` 对象。同一种模块最多出现一次，`cloud_check` 若出现只能排首位 |
+
+`kind` 必须来自本地 [ModuleKind](../../src/cloud_nte/planning/plans.py) 注册表。本站当前支持 `cloud_check`、`mail`、`redeem`、`stamina`、`coffee`、`furniture`、`courier`、`pearls`、`auction`、`fountain`、`gifts`、`activity_rewards`、`city_vitality`、`witch`、`heist`、`overworld`、`overworld_v2`、`bagel`、`volleyball`、`anomaly_chess`。客户端按本地开放状态二次检查，已下线的活动无法套用。
+
+| 模块 | 允许的 `params` 字段 |
+| --- | --- |
+| `coffee` | `coffee_wait_seconds` 为整数 8–180 |
+| `stamina` | `auto_weekly_first`、`prefer_game_cultivation`、`prefer_double_claim` 为布尔值，`stamina_budget`、`stamina_reserve` 为整数 0–3000 |
+| 其他模块 | 仅允许省略或空对象 `{}` |
+
+不接受字符串数字、用整数代替布尔值、模块实例 ID、账号信息、出价和赠礼参数、定时表达式、嵌套动作、脚本、文件路径或命令。未指定的参数沿用账号常用配置。预览显示本地解析出的模块和参数，用户确认后才可追加为独立手动时段，保存前不会更改排班。临时清单仅允许填入空草稿，须另行确认运行。
+
+## `downloads/notices.json` 可选公告
+
+`NoticesCatalog` 在公共字段外包含全量数组 `notices`。站点发布路径为 `docs/public/downloads/notices.json`。下面的维护日期只用于契约测试，发布方须填写实际公告。清空公告可以发布空数组并将清单 `count` 设为 0。
+
+```json
+{
+  "schema": 2,
+  "version": "2026.12.12.1",
+  "updated_at": "2026-12-12T08:00:00Z",
+  "notices": [
+    {
+      "id": "maintenance-20261213",
+      "level": "warning",
+      "title": "维护时段提醒",
+      "message": "示例维护时段为 12 月 13 日 06:00 至 10:00，请提前调整排班。",
+      "starts_at": "2026-12-12T18:00:00+08:00",
+      "ends_at": "2026-12-13T10:00:00+08:00",
+      "min_app_version": "0.1.5",
+      "max_app_version": "0.1.5.9",
+      "guide_path": "guide/week.html"
+    }
+  ]
+}
+```
+
+| 字段 | 类型与约束 |
+| --- | --- |
+| `id`、`level` | 必填。ID 规则同预设，包内唯一。级别只接受 `info` 或 `warning` |
+| `title`、`message` | 必填，纯文本规则同预设，长度分别为 1–80 和 1–500 |
+| `starts_at`、`ends_at` | 必填带时区的时间戳。开始早于结束，生效范围包含开始时刻，不包含结束时刻 |
+| `min_app_version`、`max_app_version` | 可省略或 `null`。按脚本版本比较，规则同清单，含上下界。最小值不能超过最大值 |
+| `guide_path` | 可省略或 `null`。最多 200 字符，规则同角色手册路径。仅接受字母、数字、下划线、短横线构成的相对路径段，可用 `/` 分隔并以 `.html` 或 `/` 结尾。客户端使用固定 HTTPS 手册根地址，禁止下发完整 URL |
+
+首页优先显示有效的警告，同级按文件顺序展示。用户可以折叠或标为已读，回执留在当前浏览器。内容或时间窗更新后重新提示。无有效公告时首页不占空间。
+
+## 站点迁移和只读接口
+
+- 新客户端支持原四键清单，以及分别加入任意一项或两项可选文件的清单。缺少可选键时不会发送对应请求。已声明却下载或校验失败的文件会使整批同步失败，继续使用上一次完整快照。
+- 旧客户端会拒绝未知清单键。先发布支持扩展的脚本，再在站点上线新清单。若须长期照顾旧客户端，保留原站点四键清单，在另一配置源部署完整目录。仅设置 `min_app_version` 无法改变旧客户端的清单校验。
+- 发布方每次更新须刷新所有 v2 文件的批次号，按最终字节更新清单，最后发布 `docs/public/downloads/manifest.json`。原有四个文件的路径、语义和 `downloads/updater/` 镜像协议不变。不要在文档站存放安装包。
+- 主控台读取 `GET /api/v1/catalog/presets` 或 `GET /api/v1/catalog/notices`。返回同名数组和 `status` 对象，其中 `source` 为 `remote` 或 `builtin`，`version`、`synced_at` 对应已同步的清单，初次离线时为 `null`。接口只读本地，沿用主控台认证，不向分享视图开放。没有可用快照时返回内置三个预设和空公告列表。

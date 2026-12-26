@@ -1,0 +1,32 @@
+{
+  "$schema": "./node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "Cloud NTE",
+  "identifier": "io.github.alphaply.cloud-nte",
+  "build": {
+    "frontendDist": "ui"
+  },
+  "app": {
+    "windows": [],
+    "withGlobalTauri": true,
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'",
+      "capabilities": [
+        { "identifier": "bootstrap", "windows": ["main"], "local": true, "permissions": [] }
+      ]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "publisher": "Cloud NTE",
+    "category": "Utility",
+    "shortDescription": "Cloud NTE 云游戏日常助手",
+    "resources": { "resources/": "engine/" },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  }
+}

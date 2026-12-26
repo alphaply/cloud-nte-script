@@ -13,6 +13,8 @@ import ModuleIcon from './ModuleIcon.vue'
 import WeekSlotEditor from './WeekSlotEditor.vue'
 import PlanEditor from './PlanEditor.vue'
 import StaminaBalance from './StaminaBalance.vue'
+import PresetPicker from './PresetPicker.vue'
+import { presetSlots, type Preset } from './playerCatalog'
 
 const WeekModulePlanner = defineAsyncComponent(() => import('./WeekModulePlanner.vue'))
 const props=defineProps<{accounts:Account[];target?:WeekTarget|null}>()
@@ -153,6 +155,14 @@ function applyDailyWeek(){
   presetOpen.value=false
   message.success('已生成七天手动时段，请核对模块和关卡后保存')
 }
+function appendPreset(preset: Preset) {
+  if (!week.value || !catalog.value || busy.value || slotEditor.value) return
+  const added = presetSlots(preset, week.value, catalog.value)
+  week.value.slots.push(...added)
+  day.value = added[0].weekday
+  focusId.value = added[0].id
+  message.success('已追加 ' + added.length + ' 个手动时段，核对草稿后请保存周计划')
+}
 function applyBatch(slots:WeekSlot[]){
   week.value!.slots=slots
   batchOpen.value=false
@@ -255,6 +265,8 @@ async function estimate(){
       <NSelect v-if="accounts.length>1" :value="accountId" :options="accounts.map(a=>({value:a.id,label:a.name}))" :disabled="busy" aria-label="配置账号" @update:value="switchAccount"/>
       <strong v-else>{{accountName}}</strong><span v-if="week" class="week-zone">{{week.timezone}}</span></div>
       <div class="week-actions">
+        <PresetPicker v-if="week && catalog" :key="accountId" :week="week" :catalog="catalog"
+          :disabled="busy || !!slotEditor" @choose="appendPreset"/>
         <NButton size="small" type="primary" :disabled="!week||busy||!!slotEditor" @click="batchOpen=true">按模块排一周</NButton>
         <NButton size="small" :disabled="!week||busy||!!slotEditor" @click="extras=[];presetOpen=true">套用默认日常</NButton>
         <NButton size="small" :disabled="!week||busy" @click="panel={mode:'account'}">常用配置</NButton>

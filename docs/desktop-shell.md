@@ -1,0 +1,104 @@
+# Cloud NTE 桌面版
+
+桌面版把本机 Python 服务和主 WebUI 放在一个原生窗口里。首次打开需要联网，安装完成后可复用本机缓存。原有源码、预构建 ZIP、Docker 和 NAS 入口独立工作，容器不需要桌面组件。
+
+## 使用
+
+1. 在 [GitHub Release](https://github.com/alphaply/cloud-nte-script/releases) 选择与芯片匹配的 `Cloud-NTE-*` 文件，并用同一版本的 `desktop-SHA256SUMS.txt` 核对下载内容。
+2. 双击应用。启动页显示 Python、依赖、浏览器、文字识别和本地服务进度。网络中断可点「重新尝试」，详情里有最近步骤，完整启动日志位于数据目录的 `logs/desktop.log`。
+3. 在「工作台 → 游戏账号」添加并登录账号。「塔吉多签到」有独立的账号和操作，分享视图不提供该入口。打开「执行计划 → 每周排班 → 套用推荐预设」提前查看模块和参数。选择「追加到周计划草稿」保留原时段，核对后再保存。新时段默认手动执行。需要自动执行时，请单独设置时间。
+4. 默认关窗隐藏，正在执行的任务和排班继续运行。再次打开应用会聚焦原窗口。托盘可打开主界面、用浏览器访问、切换登录自启、检查更新或安全退出。「设置 → 关闭窗口时隐藏到托盘」可改成关窗退出。遇到活跃任务，请选择等队列和诊断台结束后退出，或取消本次退出。
+5. 工作台的公告按脚本版本和生效时间筛选，可折叠或标为已读。同步失败时保留上次有效快照。初次离线或旧站点未提供可选数据时，内置三套预设可直接使用。详见[远端目录契约](contracts/remote-catalog-v2.md)。
+
+| 平台 | 文件和运行条件 |
+| --- | --- |
+| Windows x64 | 个人电脑优先下载 `Cloud-NTE-<壳版本>-windows-x64.exe`，按当前用户安装。需要集中部署时可使用 MSI。安装时可补齐 WebView2，启动和后台运行不打开命令行窗口 |
+| macOS 14+ | Apple Silicon 选 `macos-arm64`，Intel 选 `macos-x64`。打开 DMG 并将应用拖入「应用程序」，也可使用 `.app.zip`。窗口隐藏时 Dock 图标同步隐藏，菜单栏保留托盘 |
+| Linux x64 | Debian 系可用 `.deb`，也可授予 `.AppImage` 可执行权限后打开。桌面需支持 AppIndicator，部分 GNOME 环境需启用相应扩展。看不到托盘时可再次打开应用找回窗口。AppImage 仍依赖宿主的浏览器系统库 |
+
+本仓库的 macOS 默认签名为本地 ad-hoc，未配置 Apple 开发者证书和公证。Windows 构建也未预置代码签名身份。正式分发前应配置对应平台的签名流程。请只安装可信来源的版本。
+
+## 目录和环境变量
+
+安装目录的 Tauri 程序和 `engine/` 启动器随安装包更换，运行时不在安装目录写入。默认用户根目录如下。
+
+| 平台 | 默认根目录 |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\CloudNTE` |
+| macOS | `~/Library/Application Support/CloudNTE` |
+| Linux | `$XDG_DATA_HOME/cloud-nte`，通常为 `~/.local/share/cloud-nte` |
+
+| 变量 | 作用 |
+| --- | --- |
+| `CLOUD_NTE_DESKTOP_HOME` | 覆写上表根目录 |
+| `CLOUD_NTE_DESKTOP_RUNTIME` | 受管运行目录，默认 `<根目录>/runtime`。含 `python/`、`uv-cache/`、`envs/<依赖摘要>/.venv`、`app/` 和运行自检标记 |
+| `CLOUD_NTE_RUNTIME_DIR` | Chrome 与 OCR 缓存，默认 `<运行目录>/assets`。开发时优先复用仓库已准备好的 `.runtime` |
+| `CLOUD_NTE_DATA_DIR` | 用户数据，默认 `<根目录>/data`。保留 `cloud-nte.db`、`profiles/`、排班、密钥、日志、配置、已同步目录和任务产物 |
+| `CLOUD_NTE_PORT` | 默认 8765。应用先绑定本机端口，再把同一个套接字交给服务。端口已占用时改用空闲端口，托盘「在浏览器中打开」会使用本次实际地址 |
+| `CLOUD_NTE_AUTO_UPDATE=0` | 禁用启动时的脚本更新检查，命令行参数 `--no-update` 同效。手动检查和应用更新仍可使用 |
+| `CLOUD_NTE_UPDATE_DOCS_URL`、`CLOUD_NTE_UPDATE_MIRROR` | 沿用原有 ZIP 更新源和镜像配置 |
+| `CLOUD_NTE_DESKTOP_SOURCE` | 仅调试构建可指定源码仓库根目录，默认取当前工作树 |
+
+目录覆写使用绝对路径。数据目录须与受管运行目录、浏览器缓存互不包含。迁移旧安装时，先彻底退出旧服务，备份整个旧数据目录，再将 `CLOUD_NTE_DATA_DIR` 指向旧数据或完整副本。不要只复制数据库，浏览器登录态和加密凭据还依赖其他文件。脚本升级只替换 `runtime/app` 中受管的应用文件。重装桌面壳也会复用已有脚本和数据。
+
+默认只绑定 `127.0.0.1`。如需从手机访问同一局域网内的电脑，须在启动前同时设置 `CLOUD_NTE_HOST=0.0.0.0` 和符合原服务要求的 `CLOUD_NTE_AUTH_PASSWORD` 或 `CLOUD_NTE_AUTH_TOKEN`。此时强制开启管理认证。手机访问电脑的局域网地址和实际端口。请限制防火墙来源，跨网络使用受保护的 HTTPS 入口，详见[访问配置](deployment.md#访问配置与-nas-性能)。
+
+## 启动、更新与回收
+
+- 宿主先注册[单实例插件](https://v2.tauri.app/plugin/single-instance/)，随后初始化[系统托盘](https://v2.tauri.app/learn/system-tray/)和[登录自启](https://v2.tauri.app/plugin/autostart/)。`--minimized` 与 `--autostart` 都以静默方式启动。自启开关默认沿用操作系统实际状态。
+- 安装包只带固定版本并校验哈希的 uv、启动器和现有预构建 ZIP。首次在运行目录准备 uv 托管的 CPython 3.12，官方源异常时尝试备用镜像。uv 安装位置与缓存均为[应用私有目录](https://docs.astral.sh/uv/reference/environment/)。从发行版锁文件导出依赖，测速选择清华、阿里云或 PyPI，强制使用带固定哈希的二进制轮子。Intel macOS 额外使用 `desktop/resources/macos-intel.txt` 中可用的原生轮子及其依赖，不改根目录锁文件。
+- Chrome 下载优先试用测速较快的可用站点。加速站只用于有独立 SHA-256 的版本。下载失败会尝试备用源，中断后再重试一次，损坏文件不解压。浏览器版本升级时应核对官方压缩包并更新 `browser_cache.py` 的四个平台摘要。没有固定摘要的新版本只走原官方源。OCR 继续走项目既有的运行时准备流程。
+- 首次或运行环境变化后执行离线浏览器和 OCR 自检。FastAPI 必须通过 `/api/v1/health` 的版本、构建标识和首页响应检查，窗口才跳转到受管进程的回环地址。启动页使用本地资源，原生命令校验窗口和来源。运行中的 WebUI 和外部网页没有托盘、文件或任意命令权限。
+- 复用现有 `latest.json`、`mirrors.json`、SHA-256 校验、受管覆盖、备份和回滚。托盘与 WebUI 手动更新共用队列，等待任务、诊断台与塔吉多签到空闲，再暂停调度、阻止新写入，关闭服务并应用 ZIP。依赖变化使用按锁文件隔离的新环境。重启后通过真实健康检查才确认更新，启动不成功或上次覆盖被中断时使用原环境和备份恢复。
+- 安全退出命令只走父子进程管道。后端先释放控制器、浏览器和端口，宿主使用 Unix 进程组或 Windows Job Object 管理自己的进程树。宿主异常退出时，后端也会检测控制管道关闭。没有公共关机 HTTP 接口。
+- 桌面壳版本独立维护在 `desktop/Cargo.toml`，同步调整 `desktop/package.json` 和锁文件。手动检查更新时，只有发现更高的壳版本才提示下载新的安装包。客户端只读取 `desktop-latest.json` 的版本，下载页固定指向项目 Release，绝不执行清单里的链接。
+
+## 本地开发与构建
+
+需要 Python 3.12、uv、Node.js、Rust stable 及 [Tauri 平台依赖](https://v2.tauri.app/start/prerequisites/)。CI 使用 Node.js 22.14，平台矩阵见[桌面发布工作流](../.github/workflows/desktop-release.yml)。以下命令从仓库根目录运行。
+
+```sh
+uv sync --frozen --extra vision
+npm --prefix frontend ci
+npm --prefix frontend test
+npm --prefix frontend run build
+npm --prefix frontend run build:console
+npm --prefix desktop ci
+npm --prefix desktop run dev
+```
+
+开发模式直接使用当前仓库的 `.venv` 和编译好的 Vue 主站，启动独立的 FastAPI 实例，禁用源码更新。首次调试建议使用独立的 `CLOUD_NTE_DESKTOP_HOME`。需要离线验收时设置 `CLOUD_NTE_SCHEDULER_ENABLED=0`，并使用全新数据目录。前端改动后重新运行主站或诊断台构建。
+
+```sh
+uv run --frozen --extra vision python desktop/prepare.py
+cargo fmt --manifest-path desktop/Cargo.toml --check
+cargo check --locked --manifest-path desktop/Cargo.toml
+cargo test --locked --manifest-path desktop/Cargo.toml
+npm --prefix desktop run build -- --ci
+```
+
+`prepare.py` 复用 `scripts/build_release_zip.py` 构建并验包，校验 uv 的 PyPI wheel，输出到被忽略的 `desktop/resources/dist`。可用 `--uv-wheel <文件>` 指定缓存，哈希校验仍然生效。跨架构时应给准备脚本和 Tauri 构建同时传同一个 `--target`，发布构建拒绝缺失资源和错误架构。默认产物在 `desktop/target/release/bundle`，指定目标时在 `desktop/target/<target>/release/bundle`。
+
+### 原生冒烟测试
+
+在有桌面环境的机器上运行。只在启用 `native-smoke` 的调试构建中编入探针。测试读取真实托盘项，调用与系统菜单相同的处理函数，核对窗口恢复、关窗隐藏、隐藏后健康响应、关闭偏好保存和安全退出。不会切换系统登录自启。以下为 macOS 或 Linux 的示例。
+
+```sh
+CLOUD_NTE_DESKTOP_HOME="$(mktemp -d)" CLOUD_NTE_PORT=0 CLOUD_NTE_SCHEDULER_ENABLED=0 \
+  cargo run --locked --manifest-path desktop/Cargo.toml --features native-smoke -- \
+  --smoke-test --minimized --no-update
+```
+
+成功日志包含 `native-smoke OK`。还应在各平台的安装包中重复打开应用，核对只有一个服务，启动后关闭主窗口，再通过托盘安全退出并核对端口释放。不要用正式账号做生命周期验收。
+
+### Windows 安装验收
+
+Windows 构建完成后，工作流在 [GitHub 托管的临时运行器](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)执行 [NSIS 静默安装](https://nsis.sourceforge.io/Docs/Chapter3.html)，选择带空格和中文的安装目录及用户目录。验收脚本禁用调度和脚本自动更新，检查已安装宿主为 x64 GUI 程序、空账号下第一次启动、浏览器与 OCR、版本、预设、静默模式和单实例唤醒。最后通过系统关窗消息退出，核对数据库仍在且服务端口关闭。Actions 摘要列出安装包和各目录的逻辑字节数。该脚本仅用于临时构建机，避免改动个人电脑的已安装应用。
+
+用户验收时，先在 PowerShell 中运行 `Get-FileHash -Algorithm SHA256 .\Cloud-NTE-<壳版本>-windows-x64.exe`，用实际文件名替换示例名并比对同一 Release 的 `desktop-SHA256SUMS.txt`。安装后先不登录游戏，依次验证首次引导、再次双击唤醒、关窗后托盘仍在线、浏览器打开工作台、安全退出和第二次启动。可在有意开启「登录时静默启动」后注销再登录，核对没有黑框或主窗口弹出。反馈异常时请带上 Windows 和应用版本、最后一个启动步骤及删去个人信息的日志片段。
+
+### 发布
+
+桌面工作流支持手动构建、`v*` 标签及用户发布的 Release。手动运行默认只生成 Actions 产物，需要附加到 Release 时须选择对应的版本标签并开启 `publish`。每个平台分别构建主站、诊断台、Rust 测试和安装包，合并校验后等待原发布流程创建 Release。仅上传安装包、`desktop-latest.json` 和 `desktop-SHA256SUMS.txt`。原 `latest.json`、`SHA256SUMS.txt`、预构建 ZIP 和镜像工作流保持独立。
+
+Windows 正式安装包在 Windows 运行器生成。macOS 或 Linux 上可按 [Tauri 跨平台打包指南](https://v2.tauri.app/distribute/windows-installer/)用 `cargo-xwin` 和 NSIS 交叉验证 `.exe`，MSI 与安装运行验证保留在 Windows 上执行。

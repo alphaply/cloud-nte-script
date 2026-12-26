@@ -4,7 +4,7 @@ import { NButton, NInput, NSwitch, useMessage } from 'naive-ui'
 import { api } from './api'
 
 type Source = { label: string; url: string }
-type Status = { version: string | null; synced_at: string | null; label?: string; profiles_count: number; codes_count: number }
+type Status = { version: string | null; synced_at: string | null; label?: string; profiles_count: number; codes_count: number; presets_count?: number; notices_count?: number }
 type Settings = { sources: Source[]; presets: Source[]; auto_sync: boolean; proxy_enabled: boolean; proxy_url: string; status: Status }
 type Probe = Source & Status & { ok: boolean; valid_codes_count?: number; latency_ms: number; error?: string }
 const emit = defineEmits<{ saved: [] }>()
@@ -46,14 +46,15 @@ async function execute(action: 'save' | 'sync' | 'probe') {
 </script>
 <template>
   <section class="panel online-catalog" aria-label="在线资源">
-    <h3>角色策略与兑换码</h3>
+    <h3>角色策略、兑换码与玩家推荐</h3>
     <p v-if="error" role="alert">{{ error }}</p>
     <template v-if="form">
       <p v-if="form.status.version" class="summary">
         本地版本 {{ form.status.version }} · {{ form.status.profiles_count }} 位角色 · {{ form.status.codes_count }} 条兑换码<br>
+        {{ form.status.presets_count ? form.status.presets_count + ' 套推荐预设' : '内置推荐预设' }} · {{ form.status.notices_count ?? 0 }} 条公告（首页只显示当前有效的公告）<br>
         上次同步：{{ new Date(form.status.synced_at!).toLocaleString() }} · {{ form.status.label }}
       </p>
-      <p v-else class="summary">尚未同步，当前使用内置角色档案。同步后，下一场自动战斗将使用本地目录。</p>
+      <p v-else class="summary">尚未同步，当前使用内置角色档案和推荐预设。同步只更新可选方案，保留已有排班。</p>
       <b>文档站来源</b>
       <p class="helper">填写站点根地址，不含 downloads/。同步按顺序尝试，某个来源不可用时自动尝试下一项。</p>
       <div v-for="(row, index) in form.sources" :key="index" class="source">

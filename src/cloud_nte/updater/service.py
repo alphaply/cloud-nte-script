@@ -307,7 +307,8 @@ class UpdaterService:
 
             dynamic_mirrors = list(state.get("dynamic_mirrors") or [])
             with tempfile.TemporaryDirectory(dir=self.app_root, prefix=".update-dl-") as tmp:
-                archive_path = Path(tmp) / (release.asset_name or f"{release.tag}-prebuilt.zip")
+                # Never interpret a remote asset name or tag as a local file path.
+                archive_path = Path(tmp) / "application.zip"
                 try:
                     dl = download_release_archive(
                         release,

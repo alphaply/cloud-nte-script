@@ -1,0 +1,10 @@
+{
+  "bundle": {
+    "targets": ["nsis", "msi"],
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
+      "nsis": { "installMode": "currentUser", "languages": ["SimpChinese", "English"] },
+      "wix": { "language": ["zh-CN", "en-US"] }
+    }
+  }
+}

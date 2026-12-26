@@ -1,0 +1,16 @@
+{
+  "bundle": {
+    "targets": ["appimage", "deb"],
+    "linux": {
+      "deb": {
+        "depends": [
+          "libwebkit2gtk-4.1-0", "libgtk-3-0", "libayatana-appindicator3-1", "libxdo3",
+          "libnss3", "libgbm1", "libasound2 | libasound2t64", "libxss1", "libxtst6",
+          "libatk-bridge2.0-0", "libcups2", "libxdamage1", "libxrandr2", "libxcomposite1",
+          "libxkbcommon0", "libxfixes3", "libdrm2", "ca-certificates"
+        ]
+      },
+      "appimage": { "bundleMediaFramework": false }
+    }
+  }
+}

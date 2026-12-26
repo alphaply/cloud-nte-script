@@ -334,6 +334,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/catalog/presets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Presets */
+        get: operations["get_presets_api_v1_catalog_presets_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/catalog/notices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Notices */
+        get: operations["get_notices_api_v1_catalog_notices_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/remote-catalog": {
         parameters: {
             query?: never;
@@ -1889,6 +1923,18 @@ export interface components {
             /** Url */
             url: string;
         };
+        /** CatalogStatus */
+        CatalogStatus: {
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "builtin" | "remote";
+            /** Version */
+            version: string | null;
+            /** Synced At */
+            synced_at: string | null;
+        };
         /** CharacterProfile */
         CharacterProfile: {
             /**
@@ -2598,6 +2644,12 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** NoticesView */
+        NoticesView: {
+            status: components["schemas"]["CatalogStatus"];
+            /** Notices */
+            notices: components["schemas"]["PlayerNotice"][];
+        };
         /** NotificationEdit */
         NotificationEdit: {
             /**
@@ -2924,6 +2976,48 @@ export interface components {
              */
             enabled: boolean;
         };
+        /** PlayerNotice */
+        PlayerNotice: {
+            /** Id */
+            id: string;
+            /**
+             * Level
+             * @enum {string}
+             */
+            level: "info" | "warning";
+            /** Title */
+            title: string;
+            /** Message */
+            message: string;
+            /** Starts At */
+            starts_at: string;
+            /** Ends At */
+            ends_at: string;
+            /** Min App Version */
+            min_app_version?: string | null;
+            /** Max App Version */
+            max_app_version?: string | null;
+            /** Guide Path */
+            guide_path?: string | null;
+        };
+        /** PresetModule */
+        PresetModule: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "cloud_check" | "mail" | "redeem" | "stamina" | "coffee" | "furniture" | "courier" | "pearls" | "auction" | "fountain" | "gifts" | "activity_rewards" | "city_vitality" | "witch" | "heist" | "overworld" | "overworld_v2" | "bagel" | "volleyball" | "anomaly_chess";
+            /** Params */
+            params?: {
+                [key: string]: number | boolean;
+            };
+        };
+        /** PresetsView */
+        PresetsView: {
+            status: components["schemas"]["CatalogStatus"];
+            /** Presets */
+            presets: components["schemas"]["RoutinePreset"][];
+        };
         /** ProfilePack */
         ProfilePack: {
             /**
@@ -3109,6 +3203,21 @@ export interface components {
              * @default true
              */
             continue_on_step_failure: boolean;
+        };
+        /** RoutinePreset */
+        RoutinePreset: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Audience */
+            audience: string;
+            /** Description */
+            description: string;
+            /** Weekdays */
+            weekdays: number[];
+            /** Modules */
+            modules: components["schemas"]["PresetModule"][];
         };
         /** RunFiles */
         RunFiles: {
@@ -3495,7 +3604,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "updated" | "up_to_date" | "docker_manual" | "skipped" | "rolled_back" | "failed";
+            action: "updated" | "queued" | "up_to_date" | "docker_manual" | "skipped" | "rolled_back" | "failed";
             /**
              * Mode
              * @enum {string}
@@ -4699,6 +4808,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_presets_api_v1_catalog_presets_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PresetsView"];
+                };
+            };
+        };
+    };
+    get_notices_api_v1_catalog_notices_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NoticesView"];
                 };
             };
         };

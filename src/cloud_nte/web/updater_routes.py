@@ -47,6 +47,20 @@ def read_updater_settings(db) -> UpdateSettingsInput:
     return settings
 
 
+def update_busy_reason(app) -> str | None:
+    controller = app.state.controller
+    if controller.workers:
+        return "当前有正在运行的云游戏任务，请等待任务空闲后再执行更新"
+    inspection_state = controller.inspection.status(include_link=False)
+    if inspection_state and inspection_state.get("id"):
+        return "当前有正在进行的云诊断台会话，请先结束诊断后再执行更新"
+    with app.state.sessions() as db:
+        active_run = db.scalar(select(Run.id).where(Run.status.in_(ACTIVE)).limit(1))
+        if active_run:
+            return "当前队列中仍有运行或排队中的任务，请等待任务空闲后再执行更新"
+    return None
+
+
 def install_updater_routes(app) -> None:
     def service() -> UpdaterService:
         existing = getattr(app.state, "updater_service", None)
@@ -59,19 +73,6 @@ def install_updater_routes(app) -> None:
     def current_settings() -> UpdateSettingsInput:
         with app.state.sessions() as db:
             return read_updater_settings(db)
-
-    def busy_reason() -> str | None:
-        controller = app.state.controller
-        if controller.workers:
-            return "当前有正在运行的云游戏任务，请等待任务空闲后再执行更新"
-        inspection_state = controller.inspection.status(include_link=False)
-        if inspection_state and inspection_state.get("id"):
-            return "当前有正在进行的云诊断台会话，请先结束诊断后再执行更新"
-        with app.state.sessions() as db:
-            active_run = db.scalar(select(Run.id).where(Run.status.in_(ACTIVE)).limit(1))
-            if active_run:
-                return "当前队列中仍有运行或排队中的任务，请等待任务空闲后再执行更新"
-        return None
 
     @app.get("/api/v1/system/update", response_model=UpdateStatusView)
     def get_update_status():
@@ -93,7 +94,12 @@ def install_updater_routes(app) -> None:
         cfg = current_settings()
         if updater.mode == "docker":
             return updater.apply_update(settings=cfg)
-        blocked = busy_reason()
+        # Only the local desktop host can install this hook. It waits for idle and
+        # exits the server before replacing files (including Windows native wheels).
+        desktop_update = getattr(app.state, "request_desktop_update", None)
+        if callable(desktop_update):
+            return desktop_update(updater)
+        blocked = update_busy_reason(app)
         if blocked:
             raise HTTPException(status_code=409, detail=blocked)
         result = updater.apply_update(settings=cfg)

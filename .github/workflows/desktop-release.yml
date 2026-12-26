@@ -1,0 +1,148 @@
+name: Desktop installers
+
+on:
+  push:
+    tags: ['v*']
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Attach installers to an existing Release (select its v* tag as the workflow ref)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  desktop:
+    if: github.event_name != 'release' || (startsWith(github.ref, 'refs/tags/v') && github.actor != 'github-actions[bot]')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      TARGET: ${{ matrix.target }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/desktop/target
+      PYTHONUTF8: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.14.0'
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            desktop/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Linux GUI and AppImage prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            libxdo-dev librsvg2-dev libssl-dev patchelf libfuse2
+      - name: Build WebUI and diagnostic console
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+          npm run build
+          npm run build:console
+      - name: Stage the verified uv wheel and lightweight application ZIP
+        run: python desktop/prepare.py --target "$TARGET"
+      - name: Check and test native host
+        working-directory: desktop
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --target "$TARGET"
+          rustup default stable
+          cargo fmt --check
+          cargo check --locked --target "$TARGET"
+          cargo test --locked --target "$TARGET"
+      - name: Package native installers
+        working-directory: desktop
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build -- --ci --target "$TARGET"
+          python release_assets.py --output ../desktop-output collect \
+            --target "$TARGET" --bundle "target/$TARGET/release/bundle"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.target }}
+          path: desktop-output/
+          if-no-files-found: error
+      - name: Verify NSIS install, first run and clean exit on Windows
+        if: runner.os == 'Windows'
+        timeout-minutes: 25
+        run: python desktop/windows_smoke.py
+
+  publish:
+    needs: desktop
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: installers
+      - name: Verify all four platforms and build independent checksums
+        run: |
+          TAG="$GITHUB_REF_NAME"
+          if [[ "$GITHUB_REF_TYPE" != tag ]]; then
+            TAG="v$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          fi
+          python desktop/release_assets.py --output installers index --tag "$TAG" --commit "$(git rev-parse HEAD)"
+          cd installers && sha256sum --check desktop-SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-checksums
+          path: |
+            installers/desktop-latest.json
+            installers/desktop-SHA256SUMS.txt
+      - name: Attach only desktop assets to the tagged release
+        if: github.event_name != 'workflow_dispatch' || inputs.publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          [[ "$GITHUB_REF" == refs/tags/v* ]] || { echo "Select an existing release tag to publish"; exit 1; }
+          # The independent prebuilt workflow creates the release. Never race it or edit release notes.
+          for attempt in {1..40}; do
+            if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+              gh release upload "$GITHUB_REF_NAME" installers/Cloud-NTE-* \
+                installers/desktop-latest.json installers/desktop-SHA256SUMS.txt --clobber
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "Release not found. Installers remain available as Actions artifacts."
+          exit 1

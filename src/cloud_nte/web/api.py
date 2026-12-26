@@ -137,9 +137,11 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
     from cloud_nte.planning.plan_api import install_plan_routes
     from cloud_nte.planning.week_plan import install_week_routes
     from cloud_nte.web.advanced_settings import install_advanced_routes
+    from cloud_nte.web.player_catalog import install_player_catalog_routes
     install_advanced_routes(app)
     install_plan_routes(app)
     install_week_routes(app)
+    install_player_catalog_routes(app)
     install_system_routes(app)
     from cloud_nte.web.updater_routes import install_updater_routes
 

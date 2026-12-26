@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import {
-  ArrowUpCircle, ArrowUpRight, CalendarDays, CalendarRange, ChartColumn, Clock3, History, LayoutDashboard, ListOrdered, Settings,
+  ArrowUpCircle, ArrowUpRight, CalendarCheck, CalendarDays, CalendarRange, ChartColumn, Clock3, Gamepad2, History, LayoutDashboard, ListOrdered, Settings,
 } from 'lucide-vue-next'
 import { NAlert, NButton, NEmpty, NForm, NFormItem, NInput, NModal, NSelect, NSwitch, NTag, useMessage, useDialog } from 'naive-ui'
 import { api, bootstrapShare, shareId, defaults, statusLabels, timeLabel, type Account, type AuthStatus, type Run, type RunPage, type RunSummary, type Schedule, type Task, type QueueStats, type UpdateStatus } from './api'
@@ -29,6 +29,7 @@ import AccountActivityPanel from './AccountActivity.vue'
 import AccountShare from './AccountShare.vue'
 import ThemePicker from './ThemePicker.vue'
 import GuideLink from './GuideLink.vue'
+import NoticeBar from './NoticeBar.vue'
 import { guides } from './guides'
 import { panelFor, paths } from './workspaceRoutes'
 import { dashboardReads, pollDue, type UpdatedAt } from './dashboardPolling'
@@ -96,6 +97,11 @@ const navGroups = [{ name: '工作空间', items: [
 ] }]
 const area=computed(()=>tab.value==='run_detail'?'records':paths[tab.value]?.split('/')[0])
 const title=computed(()=>tab.value==='run_detail'?'执行详情':navGroups[0].items.find(t=>t.id===area.value)?.label)
+const workspaceSections = [
+  { id: 'accounts', label: '游戏账号', icon: Gamepad2 },
+  { id: 'taygedo', label: '塔吉多签到', icon: CalendarCheck },
+]
+const needsLogin = computed(() => accounts.value.filter(a => a.enabled && a.auth_status === 'required').length)
 const planSections = [
   { id: 'routine', label: '每周排班', icon: CalendarDays },
   { id: 'schedules', label: '定时总览', icon: Clock3 },
@@ -106,6 +112,7 @@ const recordSections = [
   { id: 'queue', label: '排队监测', icon: ListOrdered },
 ]
 const sections = computed(() => {
+  if (area.value === 'workspace' && !shareId) return workspaceSections
   if (area.value === 'plans') return planSections
   if (area.value === 'records' && tab.value !== 'run_detail') return recordSections
   return []
@@ -486,12 +493,15 @@ onBeforeUnmount(() => {
             >
               <component :is="view.icon" :size="16" aria-hidden="true"/>
               {{ view.label }}
+              <span v-if="view.id === 'accounts' && needsLogin" class="attention"
+                :aria-label="needsLogin + ' 个账号需要重新登录'" :title="needsLogin + ' 个账号需要重新登录'">{{ needsLogin }}</span>
             </button>
           </nav>
-          <NButton v-if="tab==='accounts' && !shareId" type="primary" :disabled="busy" @click="editAccount()">＋ 添加账号</NButton>
+          <NButton v-if="tab==='accounts' && !shareId && accounts.length" type="primary" :disabled="busy" @click="editAccount()">＋ 添加账号</NButton>
           <NButton v-if="tab==='schedules'" type="primary" @click="openSchedule()">＋ 添加计划</NButton>
         </div>
 
+        <NoticeBar v-if="!shareId && area === 'workspace'"/>
         <div v-if="!shareId && inspection?.id" class="diagnostic-bar" role="status">
           <b>{{ inspected?.name || '游戏账号' }} · {{ inspectionLabels[inspection.phase] }}</b>
           <span>同一账号的定时任务会排队，其他账号可正常运行。</span>
@@ -505,7 +515,7 @@ onBeforeUnmount(() => {
         </NAlert>
 
         <section v-if="tab === 'accounts'" class="account-workspace">
-          <div class="status-strip">
+          <div v-if="accounts.length" class="status-strip">
             <span>启用账号 <b>{{accountOptions.length}} / {{accounts.length}}</b></span>
             <span>正在运行 <b>{{activeRuns.length}}</b></span>
             <span>今日日常完成 <b>{{dailyCompleted}} / {{dailyTotal}}</b></span>
@@ -522,10 +532,16 @@ onBeforeUnmount(() => {
               <NButton secondary type="error" size="small" :disabled="busy" @click="runAction(run,'cancel')">停止</NButton>
             </div>
           </section>
-          <div class="section-title">
+          <div v-if="accounts.length" class="section-title">
             <h2>账号列表 <span class="count">{{ accounts.length }}</span></h2>
           </div>
-          <NEmpty v-if="!accounts.length" description="还没有账号，先添加一个" style="padding:56px"/>
+          <div v-if="!accounts.length && !shareId" class="panel welcome">
+            <Gamepad2 :size="36" aria-hidden="true"/>
+            <h2>添加第一个游戏账号</h2>
+            <p>登录云游戏后，在「执行计划」里套用推荐预设。预览并保存后，再按自己的时间安排日常。</p>
+            <NButton type="primary" :disabled="busy" @click="editAccount()">＋ 添加账号</NButton>
+          </div>
+          <NEmpty v-else-if="!accounts.length" description="暂无可用账号" style="padding:56px"/>
           <div v-else class="account-grid">
             <article v-for="account in accounts" :key="account.id" class="account-card" :class="{ active: !!activeRunFor(account) || inConsole(account) }">
               <div class="account-top">
@@ -541,10 +557,21 @@ onBeforeUnmount(() => {
                 </NTag>
               </div>
 
-              <AccountBalance :balance="account.cloud_balance" :refreshing="activeRunFor(account)?.task_id === 'cloud_balance'"
+              <div class="account-actions">
+                <NButton v-if="account.auth_status!=='ready'" type="primary" size="small" :disabled="!account.enabled || busy || inConsole(account) || !!activeRunFor(account)" @click="openRoutineTask(account.id, 'login')">登录</NButton>
+                <NButton size="small" :type="account.auth_status==='ready'?'primary':'default'" :disabled="!account.enabled || busy || inConsole(account) || !!activeRunFor(account)" @click="compose(account.id)">运行</NButton>
+                <NButton v-if="!shareId && tasks.some(t => t.id === 'manual_play')" size="small" secondary :disabled="busy || !account.enabled || inConsole(account) || account.auth_status !== 'ready' || (!!manualRun(account) && manualRun(account)?.task_id !== 'manual_play')" @click="openManual(account)">
+                  {{ manualRun(account)?.task_id === 'manual_play' ? '回到手动游玩' : '手动游玩' }}
+                </NButton>
+              </div>
+
+              <p v-if="account.enabled && account.auth_status !== 'ready' && !activeRunFor(account) && !inConsole(account)" class="helper">
+                {{ account.auth_status === 'required' ? '登录已过期，请重新登录云游戏。' : '先登录云游戏，再查看云时长和安排日常。' }}
+              </p>
+              <AccountBalance v-if="account.auth_status === 'ready' || account.cloud_balance" :balance="account.cloud_balance" :refreshing="activeRunFor(account)?.task_id === 'cloud_balance'"
                 :disabled="busy || !account.enabled || !account.expected_uid || account.auth_status === 'required' || inConsole(account) || !!activeRunFor(account)" @refresh="refreshBalance(account)"/>
 
-              <StaminaBalance :reading="account.stamina"/>
+              <StaminaBalance v-if="account.auth_status === 'ready' || account.stamina" :reading="account.stamina"/>
               <div v-if="inConsole(account) && inspection" class="account-live-box running">
                 <strong>云诊断台 · {{ inspectionLabels[inspection.phase] }}</strong>
                 <p v-if="inspection.expires_at">预计结束于 {{ timeLabel(inspection.expires_at) }}</p>
@@ -564,7 +591,7 @@ onBeforeUnmount(() => {
                 <NButton v-if="activeRunFor(account)!.status==='queued'" size="small" text @click="openDetail(activeRunFor(account)!)">查看排队详情</NButton>
               </div>
 
-              <div v-else class="account-live-box">
+              <div v-else-if="latestFinishedFor(account) || account.auth_status === 'ready'" class="account-live-box">
                 <div class="account-live-head">
                   <strong>{{ latestFinishedFor(account) ? (latestFinishedFor(account)!.plan_name || taskName(latestFinishedFor(account)!.task_id)) : '当前空闲' }}</strong>
                   <NTag v-if="latestFinishedFor(account)" size="tiny" :type="statusType(latestFinishedFor(account)!.status)" :bordered="false">
@@ -581,13 +608,6 @@ onBeforeUnmount(() => {
                 识别到光属性队员「{{ account.protagonist_suggestion }}」，是你的主角吗？
                 <NButton text type="primary" :disabled="busy || inConsole(account) || !!activeRunFor(account)" @click="bindProtagonist(account)">一键绑定为主角</NButton>
               </NAlert>
-              <div class="account-actions">
-                <NButton v-if="account.auth_status!=='ready'" type="primary" size="small" :disabled="!account.enabled || busy || inConsole(account) || !!activeRunFor(account)" @click="openRoutineTask(account.id, 'login')">登录</NButton>
-                <NButton size="small" :type="account.auth_status==='ready'?'primary':'default'" :disabled="!account.enabled || busy || inConsole(account) || !!activeRunFor(account)" @click="compose(account.id)">运行</NButton>
-                <NButton v-if="!shareId && tasks.some(t => t.id === 'manual_play')" size="small" secondary :disabled="busy || !account.enabled || inConsole(account) || account.auth_status !== 'ready' || (!!manualRun(account) && manualRun(account)?.task_id !== 'manual_play')" @click="openManual(account)">
-                  {{ manualRun(account)?.task_id === 'manual_play' ? '回到手动游玩' : '手动游玩' }}
-                </NButton>
-              </div>
               <div class="account-links">
                 <a v-if="!shareId && (!inspecting || inConsole(account))" class="diagnostic-link" :href="'/console?account=' + account.id" target="_blank" rel="noopener noreferrer">{{ inConsole(account) ? '返回诊断' : '诊断' }}<ArrowUpRight :size="13"/></a>
                 <NButton text size="small" type="primary" @click="openWeek({accountId:account.id})">执行计划</NButton>
@@ -596,9 +616,9 @@ onBeforeUnmount(() => {
               </div>
             </article>
           </div>
-          <details v-if="!shareId" class="panel tools"><summary>辅助工具 · Taygedo</summary><TaygedoPanel/></details>
         </section>
 
+        <TaygedoPanel v-if="tab === 'taygedo' && !shareId"/>
         <CloudQueue v-if="tab === 'queue'" :stats="queueStats" @open="openQueueRun"/>
         <AccountActivityPanel v-if="tab === 'activity'" :accounts="accounts" :runs="runs" :catalog="routineCatalog" @run="openRoutineTask" @open="openQueueRun"/>
         <div v-if="tab === 'routine' || keepWeek" v-show="tab === 'routine'">
@@ -841,7 +861,16 @@ onBeforeUnmount(() => {
   .view-switcher svg { display: none; }
 }
 .parallel-runs{margin-bottom:20px}.parallel-run{display:flex;align-items:center;gap:18px;padding:14px 0;border-bottom:1px solid var(--border)}.parallel-run>div{flex:1}.parallel-run p{font-size:12px;color:var(--muted);margin-top:4px}.parallel-run>span{font-size:12px;color:var(--text-secondary)}.heading-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.tools{margin-top:20px}.tools summary{cursor:pointer;color:var(--text-secondary)}
+.sidebar-head .brand { white-space: nowrap; }
+.attention {
+  border-radius: 12px; padding: 1px 6px; background: #ffedd5; color: #9a3412;
+  font-size: 12px; font-weight: 600;
+}
+.welcome {
+  display: grid; justify-items: center; gap: 14px; text-align: center; padding: clamp(32px, 7vw, 76px) 22px;
+}
+.welcome svg { color: var(--accent); }
+.welcome p { max-width: 32em; margin: 0 0 8px; color: var(--text-secondary); line-height: 1.8; }
 .section-nav{display:flex;flex-direction:row;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:18px;padding:5px;background:var(--surface-muted);border:1px solid var(--border);border-radius:14px;width:max-content;max-width:100%}
 .section-nav .n-button{min-width:112px}
 .status-strip{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px}

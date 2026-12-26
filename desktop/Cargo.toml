@@ -1,0 +1,29 @@
+[package]
+name = "cloud-nte-desktop"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.89"
+publish = false
+
+[features]
+native-smoke = []
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-dialog = "2"
+process-wrap = { version = "11", features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+open = "5"
+dirs = "6"
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 8
+opt-level = "s"

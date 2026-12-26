@@ -1,0 +1,437 @@
+"""Offline desktop lifecycle tests. These tests never start a game or fetch a runtime."""
+
+import asyncio
+import hashlib
+import importlib
+import json
+import os
+import queue
+import socket
+import stat
+import subprocess
+import sys
+import threading
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from fastapi import HTTPException
+
+from cloud_nte import __version__
+from cloud_nte.core.config import Settings
+from desktop import prepare, release_assets, windows_smoke
+
+ROOT = Path(__file__).resolve().parents[1]
+ENGINE = ROOT / "desktop" / "resources"
+
+
+def test_windows_smoke_rejects_a_console_host_or_the_wrong_architecture(tmp_path):
+    import struct
+
+    host = tmp_path / "云异环 桌面验收.exe"
+    image = bytearray(512)
+    image[:2] = b"MZ"
+    struct.pack_into("<I", image, 0x3C, 128)
+    struct.pack_into("<4sH", image, 128, b"PE\0\0", 0x8664)
+    struct.pack_into("<H", image, 128 + 24 + 68, 2)
+    host.write_bytes(image)
+    windows_smoke.verify_gui_binary(host)
+    for offset, value in ((128 + 24 + 68, 3), (132, 0x14C)):
+        broken = image.copy()
+        struct.pack_into("<H", broken, offset, value)
+        host.write_bytes(broken)
+        with pytest.raises(ValueError, match="x64 Windows GUI"):
+            windows_smoke.verify_gui_binary(host)
+
+
+@pytest.fixture
+def engine(monkeypatch):
+    monkeypatch.syspath_prepend(str(ENGINE))
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
+    monkeypatch.setenv("CLOUD_NTE_RUNTIME", "zip")
+    return SimpleNamespace(
+        **{
+            name: importlib.import_module(name)
+            for name in ("launcher", "updates", "backend", "browser_cache")
+        }
+    )
+
+
+def seed(source, *, extra=None):
+    archive = source / "application.zip"
+    with zipfile.ZipFile(archive, "w") as zip_file:
+        for name in (
+            "uv.lock",
+            ".release_meta.json",
+            "frontend/dist/index.html",
+            "scripts/prepare_runtime.py",
+            "src/cloud_nte/web/api.py",
+        ):
+            zip_file.writestr(name, "seed")
+        if extra is not None:
+            zip_file.writestr(extra, "bad")
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    (source / "application.sha256").write_text(digest, encoding="ascii")
+    return archive
+
+
+def test_seed_is_atomic_checked_and_never_downgrades_a_hot_update(engine, tmp_path):
+    archive = seed(tmp_path)
+    app = tmp_path / "app"
+    archive.write_bytes(archive.read_bytes() + b"changed")
+    with pytest.raises(ValueError, match="校验"):
+        engine.launcher.stage_seed(tmp_path, app)
+    assert not app.exists()
+    seed(tmp_path)
+    engine.launcher.stage_seed(tmp_path, app)
+    (app / ".release_meta.json").write_text("newer")
+    archive.unlink()
+    engine.launcher.stage_seed(tmp_path, app)
+    assert (app / ".release_meta.json").read_text() == "newer"
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "../escape",
+        "/absolute",
+        "C:/windows",
+        r"..\escape",
+        "data/cloud-nte.db",
+        ".data/foo",
+        ".env",
+        "profiles/first",
+        ".venv/python",
+        "symlink",
+    ],
+)
+def test_seed_rejects_untrusted_paths_without_partial_install(engine, tmp_path, extra):
+    if extra == "symlink":
+        extra = zipfile.ZipInfo("link")
+        extra.external_attr = (stat.S_IFLNK | 0o777) << 16
+    app = tmp_path / "app"
+    seed(tmp_path, extra=extra)
+    with pytest.raises(ValueError, match="路径"):
+        engine.launcher.stage_seed(tmp_path, app)
+    assert not app.exists()
+    assert not list(tmp_path.glob(".seed-*"))
+
+
+@pytest.fixture
+def runtime(engine, tmp_path, monkeypatch):
+    work = tmp_path / "runtime"
+    monkeypatch.delenv("CLOUD_NTE_DESKTOP_SOURCE", raising=False)
+    for key, path in {
+        "DESKTOP_RUNTIME": work,
+        "RUNTIME_DIR": work / "assets",
+        "DATA_DIR": tmp_path / "data",
+        "DESKTOP_UV": tmp_path / "uv",
+    }.items():
+        monkeypatch.setenv("CLOUD_NTE_" + key, str(path))
+    result = engine.launcher.Runtime.from_env()
+    result.app.mkdir(parents=True)
+    (result.app / "uv.lock").write_text("v1")
+    return result
+
+
+@pytest.mark.parametrize(
+    ("key", "bad"),
+    [
+        ("DATA_DIR", "runtime"),
+        ("DATA_DIR", "runtime/app"),
+        ("DATA_DIR", "runtime/assets"),
+        ("DESKTOP_RUNTIME", "data/code"),
+        ("RUNTIME_DIR", "runtime/app/inside"),
+    ],
+)
+def test_desktop_refuses_overlapping_directories(engine, runtime, monkeypatch, key, bad):
+    monkeypatch.setenv("CLOUD_NTE_" + key, str(runtime.work.parent / bad))
+    with pytest.raises(ValueError):
+        engine.launcher.Runtime.from_env()
+
+
+def test_pending_update_uses_the_previous_interpreter_even_if_new_lock_is_broken(runtime):
+    previous = runtime.python
+    previous.parent.mkdir(parents=True)
+    previous.touch()
+    backup = runtime.app / ".update_backup" / "v1"
+    backup.mkdir(parents=True)
+    (backup / ".backup_meta.json").write_text("{}")
+    (runtime.app / "uv.lock").rename(backup / "uv.lock")
+    state = runtime.app / ".update_state.json"
+    state.write_text(json.dumps({"pending_version": "2", "backup_dir": str(backup)}))
+    assert runtime.recovery_python() == previous
+    (runtime.app / "uv.lock").write_text("v2")
+    assert runtime.python != previous
+    state.write_text(json.dumps({"pending_version": "2", "backup_dir": str(runtime.work)}))
+    with pytest.raises(ValueError, match="备份"):
+        runtime.recovery_python()
+
+
+def test_interrupted_overlay_is_recovered_before_deps_and_assets(engine, runtime, monkeypatch):
+    (runtime.app / ".release_meta.json").write_text("{}")
+    (runtime.app / "frontend/dist").mkdir(parents=True)
+    (runtime.app / "frontend/dist/index.html").touch()
+    state = runtime.app / ".update_state.json"
+    state.write_text(json.dumps({"pending_version": "2"}))
+    record = []
+
+    def child(_self, command):
+        record.append(command)
+        if command == "rollback":
+            state.unlink()
+        return 0
+
+    monkeypatch.setattr(engine.launcher, "emit", lambda *args, **kwargs: None)
+    monkeypatch.setattr(type(runtime), "child", child)
+    monkeypatch.setattr(type(runtime), "sync", lambda *_a, **_kw: record.append("sync"))
+    monkeypatch.setattr(type(runtime), "prepare_assets", lambda _: record.append("assets"))
+    monkeypatch.setenv("PYTHONPATH", "")
+    monkeypatch.setenv("CLOUD_NTE_FRONTEND_DIR", "")
+    runtime.start()
+    assert record == ["rollback", "sync", "sync", "assets", "serve"]
+
+
+def test_chrome_rejects_modified_mirror_and_falls_back(engine, tmp_path, monkeypatch):
+    browser = engine.browser_cache
+    content = b"verified"
+    monkeypatch.setattr(
+        browser, "CHROME_SHA256", {"1": {"mac-x64": hashlib.sha256(content).hexdigest()}}
+    )
+    monkeypatch.setattr(
+        browser,
+        "ranked_sources",
+        lambda *_: [(1, "mirror", browser.MIRROR), (2, "official", browser.GOOGLE)],
+    )
+    monkeypatch.setattr(browser, "progress", lambda *_: None)
+    from io import BytesIO
+
+    def download(url, **kwargs):
+        body = BytesIO(b"modified" if url.startswith(browser.MIRROR) else content)
+        body.url = url
+        body.headers = {}
+        return body
+
+    monkeypatch.setattr(browser.urllib.request, "urlopen", download)
+    output = tmp_path / "chrome.zip"
+    browser.download_chrome(browser.GOOGLE + "1/mac-x64/demo.zip", output)
+    assert output.read_bytes() == content
+    with pytest.raises(ValueError):
+        browser.download_chrome("file:///demo.zip", output)
+
+
+def test_truncated_chrome_download_retries_once_and_never_installs_partial_bytes(
+    engine,
+    tmp_path,
+    monkeypatch,
+):
+    from io import BytesIO
+
+    browser = engine.browser_cache
+    monkeypatch.setattr(browser, "ranked_sources", lambda *_: [(10, "Google", browser.GOOGLE)])
+    monkeypatch.setattr(browser, "progress", lambda *_: None)
+    attempts = []
+
+    def interrupted(url, **kwargs):
+        attempts.append(url)
+        body = BytesIO(b"truncated")
+        body.url = url
+        body.headers = {"Content-Length": "1000"}
+        return body
+
+    monkeypatch.setattr(browser.urllib.request, "urlopen", interrupted)
+    output = tmp_path / "chrome.zip"
+    with pytest.raises(ValueError):
+        browser.download_chrome(browser.GOOGLE + "1/mac-x64/demo.zip", output)
+    assert len(attempts) == 2
+    assert not output.exists()
+
+
+def test_shutdown_reaps_only_owned_processes(engine):
+    import psutil
+
+    sleep = [sys.executable, "-c", "import time;time.sleep(20)"]
+    owned, foreign = (subprocess.Popen(sleep) for _ in range(2))
+    try:
+        engine.backend.stop_owned([psutil.Process(owned.pid)])
+        assert owned.wait(timeout=2) is not None
+        assert foreign.poll() is None
+    finally:
+        for proc in (owned, foreign):
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=5)
+
+
+def test_shell_update_advisory_is_bounded_and_numeric_only(engine, monkeypatch):
+    from io import BytesIO
+
+    monkeypatch.setenv("CLOUD_NTE_DESKTOP_VERSION", "1.0.0")
+    for raw, expected in [
+        (b'{"version":"1.0.1","url":"file:///bad"}', "1.0.1"),
+        (b'{"version":"1.0.0"}', None),
+        (b'{"version":"2.0.0;bad"}', None),
+        (b'{"version":"2.0.0"}' + b" " * 4096, None),
+        (b"{}", None),
+    ]:
+        monkeypatch.setattr(engine.updates.urllib.request, "urlopen", lambda *a, **k: BytesIO(raw))
+        assert engine.updates.shell_update() == expected
+
+
+def test_private_socket_falls_back_without_attaching_to_someone_else(engine):
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen(1)
+        port = other.getsockname()[1]
+        settings = Settings(port=port, host="127.0.0.1")
+        with engine.backend.listen(settings) as chosen:
+            assert chosen.getsockname() == ("127.0.0.1", settings.port)
+            assert settings.port != port
+    with pytest.raises(ValueError, match="局域网"):
+        engine.backend.listen(Settings(host="0.0.0.0", port=0, auth_password=None, auth_token=None))
+    lan = Settings(host="0.0.0.0", port=0, auth_token="test-only-token")
+    with engine.backend.listen(lan):
+        assert lan.auth_enabled
+
+
+@pytest.mark.parametrize("action", ["apply", "quit"])
+async def test_drain_rechecks_active_jobs_and_fences_mutating_requests(
+    engine,
+    runtime,
+    app,
+    monkeypatch,
+    action,
+):
+    events = []
+    backend = engine.backend
+    monkeypatch.setattr(backend, "emit", lambda kind, **kwargs: events.append(kind))
+    monkeypatch.setattr(backend, "update_busy_reason", lambda _: None)
+    monkeypatch.setattr(backend.psutil, "Process", lambda: SimpleNamespace(children=lambda **_: []))
+    paused = []
+    controller = app.state.controller = SimpleNamespace(
+        taygedo=SimpleNamespace(active=True),
+        tick_lock=asyncio.Lock(),
+        scheduler=SimpleNamespace(running=True, pause=lambda: paused.append(1)),
+    )
+    server = SimpleNamespace(should_exit=False)
+    session = backend.DesktopSession(runtime, app, server)
+    if action == "apply":
+        response = session.queue_update(session.updater)
+        assert response.action == "queued"
+        with pytest.raises(HTTPException):
+            session.queue_update(SimpleNamespace(mode="git"))
+    else:
+        session.commands.put("quit")
+        await session.tick()
+        assert "confirm_quit" in events
+        assert session.intent is None
+        session.commands.put("quit-idle")
+    await session.tick()
+    assert events[-1] == ("waiting_update" if action == "apply" else "waiting_quit")
+    assert not server.should_exit and not paused
+    controller.taygedo.active = False
+    async with controller.tick_lock:
+        pending = asyncio.create_task(session.tick())
+        await asyncio.sleep(0)
+        assert not pending.done()
+        controller.taygedo.active = True
+    await pending
+    assert not server.should_exit
+    controller.taygedo.active = False
+    await session.tick()
+    assert paused == [1] and server.should_exit
+    assert events[-1] == ("updating" if action == "apply" else "closing")
+    assert (await session.guard(SimpleNamespace(method="POST"), None)).status_code == 503
+
+
+@pytest.mark.parametrize("action", ["quit", "parent-gone"])
+def test_real_health_diagnostics_and_private_shutdown(tmp_path, action):
+    web = tmp_path / "ui"
+    web.mkdir()
+    (web / "index.html").write_text("offline")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CLOUD_NTE_")}
+    env.update(
+        CLOUD_NTE_DESKTOP_SOURCE=str(ROOT),
+        CLOUD_NTE_DESKTOP_UV=str(tmp_path / "uv"),
+        CLOUD_NTE_DESKTOP_RUNTIME=str(tmp_path / "runtime"),
+        CLOUD_NTE_DATA_DIR=str(tmp_path / "data"),
+        CLOUD_NTE_RUNTIME_DIR=str(tmp_path / "assets"),
+        CLOUD_NTE_FRONTEND_DIR=str(web),
+        CLOUD_NTE_RUNTIME="git",
+        CLOUD_NTE_SCHEDULER_ENABLED="0",
+        CLOUD_NTE_PORT="0",
+        CLOUD_NTE_AUTO_UPDATE="0",
+        CLOUD_NTE_AUTH_ENABLED="0",
+    )
+    with subprocess.Popen(
+        [sys.executable, "-I", "-B", "-u", ENGINE / "launcher.py", "serve"],
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as child:
+        events = queue.Queue()
+        threading.Thread(
+            target=lambda: events.put(child.stdout.readline()),
+            daemon=True,
+        ).start()
+        try:
+            event = json.loads(events.get(timeout=40).removeprefix("@cloud-nte "))
+            assert event["event"] == "ready" and event["pid"] == child.pid
+            port = event["port"]
+            with httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False) as client:
+                assert client.get("/api/v1/health").json()["version"] == __version__
+                assert client.get("/api/v1/diagnostics").status_code == 200
+                assert client.get("/").text == "offline"
+                assert client.post("/api/v1/system/update/apply").status_code == 409
+                # The static fallback has a GET route, but no native control endpoint.
+                assert client.post("/api/v1/shutdown").status_code in {404, 405}
+            if action == "quit":
+                child.stdin.write("quit\n")
+                child.stdin.flush()
+            else:
+                child.stdout.close()
+                child.stdin.close()
+            assert child.wait(timeout=20) == 0
+        finally:
+            if child.poll() is None:
+                child.kill()
+    with socket.socket() as test:
+        assert test.connect_ex(("127.0.0.1", port)) != 0
+
+
+def test_desktop_resources_and_release_indexes_are_independent(tmp_path):
+    assert set(prepare.WHEELS) == set(release_assets.TARGETS)
+    config = json.loads((ROOT / "desktop/tauri.conf.json").read_bytes())
+    assert config["app"]["security"]["capabilities"] == [
+        {"identifier": "bootstrap", "windows": ["main"], "local": True, "permissions": []}
+    ]
+    assert config["bundle"]["resources"] == {"resources/": "engine/"}
+    for icon in config["bundle"]["icon"]:
+        assert (ROOT / "desktop" / icon).is_file()
+    for name in ("windows", "macos", "linux"):
+        assert (
+            len(
+                json.loads((ROOT / f"desktop/tauri.{name}.conf.json").read_bytes())["bundle"][
+                    "targets"
+                ]
+            )
+            == 2
+        )
+    for platform, formats in release_assets.TARGETS.values():
+        for ext in formats:
+            filename = f"Cloud-NTE-{release_assets.SHELL_VERSION}-{platform}.{ext}"
+            (tmp_path / (filename + ".zip" if ext == "app" else filename)).write_bytes(b"bundle")
+    release_assets.index(tmp_path, "v0.1.5.8", "a" * 40)
+    assert not (tmp_path / "latest.json").exists()
+    assert not (tmp_path / "SHA256SUMS.txt").exists()
+    meta = json.loads((tmp_path / "desktop-latest.json").read_bytes())
+    assert len(meta["files"]) == 8 and meta["version"] == release_assets.SHELL_VERSION
+    for line in (tmp_path / "desktop-SHA256SUMS.txt").read_text().splitlines():
+        digest, name = line.split("  ")
+        assert hashlib.sha256((tmp_path / name).read_bytes()).hexdigest() == digest
+    (tmp_path / meta["files"][0]).unlink()
+    with pytest.raises(ValueError):
+        release_assets.index(tmp_path, "v0.1.5.8", "a" * 40)

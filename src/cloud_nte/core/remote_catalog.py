@@ -17,9 +17,12 @@ from sqlalchemy import select
 from cloud_nte import __version__
 from cloud_nte.core.catalog_schema import (
     CodesCatalog,
+    NoticesCatalog,
+    PresetsCatalog,
     ProfilesV2Pack,
     RemoteManifest,
     SynergiesCatalog,
+    version_parts,
 )
 from cloud_nte.core.models import AppPreference, RemoteRedeemCode
 from cloud_nte.core.schemas import StrictModel
@@ -37,6 +40,8 @@ _DOCUMENTS = {
     "profiles_v2": (ProfilesV2Pack, "profiles"),
     "synergies": (SynergiesCatalog, "reactions"),
     "codes": (CodesCatalog, "codes"),
+    "presets": (PresetsCatalog, "presets"),
+    "notices": (NoticesCatalog, "notices"),
 }
 
 
@@ -135,11 +140,7 @@ def _download(client, url, limit):
 
 def _manifest(raw):
     manifest = RemoteManifest.model_validate_json(raw)
-
-    def parts(version):
-        return tuple(int(item) for item in version.split(".")) + (0,) * (3 - version.count("."))
-
-    if parts(__version__) < parts(manifest.min_app_version):
+    if version_parts(__version__) < version_parts(manifest.min_app_version):
         raise ValueError(f"目录需要助手 {manifest.min_app_version} 或更新版本")
     return manifest
 
@@ -163,6 +164,8 @@ def _counts(manifest):
         "updated_at": manifest.updated_at,
         "profiles_count": manifest.files["profiles_v2"].count,
         "codes_count": manifest.files["codes"].count,
+        "presets_count": manifest.files["presets"].count if "presets" in manifest.files else 0,
+        "notices_count": manifest.files["notices"].count if "notices" in manifest.files else 0,
     }
 
 
@@ -232,6 +235,9 @@ def _fetch(settings, source):
         files = {"manifest.json": raw}
         docs = {}
         for key in _DOCUMENTS:
+            if key not in manifest.files:
+                # Old v2 sites have no optional player-facing packs. Do not even probe them.
+                continue
             entry = manifest.files[key]
             raw = _download(client, source.url + entry.path, entry.bytes)
             docs[key] = _verify(manifest, key, raw)
@@ -274,6 +280,37 @@ def load_cached_profiles_v2(data_dir):
 
 def load_cached_synergies(data_dir):
     return load_cached_catalog(data_dir)[1]
+
+
+def load_player_pack(data_dir, key):
+    """Read the pack and its public sync metadata under the same snapshot lock."""
+    if key not in ("presets", "notices"):
+        raise ValueError("不支持的玩家目录")
+    root = Path(data_dir)
+    status = {"version": None, "synced_at": None, "source": "builtin"}
+    if not root.is_dir():
+        return None, status
+    try:
+        with _snapshot_lock(root):
+            cache = _cache_dir(root)
+            with (cache / "manifest.json").open("rb") as stream:
+                manifest = _manifest(stream.read(RemoteManifest.max_bytes + 1))
+            with (cache / "sync_state.json").open("rb") as stream:
+                state = json.loads(stream.read(RemoteManifest.max_bytes + 1))
+            if isinstance(state, dict) and state.get("version") == manifest.version:
+                synced_at = state.get("synced_at")
+                status.update(
+                    version=manifest.version,
+                    synced_at=synced_at if isinstance(synced_at, str) else None,
+                )
+            entry = manifest.files.get(key)
+            if entry:
+                with (cache / Path(entry.path).name).open("rb") as stream:
+                    doc = _verify(manifest, key, stream.read(entry.bytes + 1))
+                return doc, {**status, "source": "remote"}
+    except (OSError, ValueError, Timeout):
+        pass
+    return None, status
 
 
 def load_sync_status(data_dir):
