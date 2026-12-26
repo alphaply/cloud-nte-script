@@ -47,6 +47,8 @@ struct Event {
     message: String,
     #[serde(default)]
     percent: u8,
+    #[serde(default)]
+    imported: bool,
     port: Option<u16>,
 }
 
@@ -221,7 +223,12 @@ fn handle_event(app: &AppHandle, event: Event) {
                 state.phase = "ready";
             }
             show_progress(app, 100, &event.message);
-            shell.tray.status("已就绪", true);
+            let label = if event.imported {
+                "已就绪 · 已导入本地副本"
+            } else {
+                "已就绪"
+            };
+            shell.tray.status(label, true);
             if let Some(window) = app.get_webview_window("main") {
                 if let Err(err) = window.navigate(service_url(port)) {
                     show_failure(app, &format!("打开本地服务失败 · {err}"));

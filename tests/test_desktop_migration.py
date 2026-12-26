@@ -199,6 +199,22 @@ async def test_tray_import_is_private_fenced_and_restarts_only_when_idle(
     assert migration.active_data(home) == home / "data"
 
 
+async def test_import_ready_does_not_block_the_native_window(
+    desktop_engine, monkeypatch, app, home
+):
+    backend, _ = desktop_engine
+    events = []
+    monkeypatch.setattr(backend, "emit", lambda name, **kwargs: events.append((name, kwargs)))
+    monkeypatch.setattr(backend, "update_busy_reason", lambda _: None)
+    app.state.controller = SimpleNamespace(taygedo=SimpleNamespace(active=False))
+    session = backend.DesktopSession(SimpleNamespace(app=home, dev=True), app, None)
+    session.ready(imported=True)
+    await session.tick()
+    assert [event for event, _ in events] == ["ready"]
+    assert events[0][1]["imported"] is True
+    assert "已导入" in events[0][1]["message"]
+
+
 def test_failed_start_reverts_without_replaying_cli_import(
     desktop_engine, source, home, monkeypatch
 ):

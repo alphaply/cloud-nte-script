@@ -41,7 +41,9 @@ def visible_window(pid):
         if owner.value == pid and user.IsWindowVisible(wintypes.HWND(hwnd)):
             title = ctypes.create_unicode_buffer(256)
             user.GetWindowTextW(wintypes.HWND(hwnd), title, len(title))
-            if "Cloud NTE" in title.value:
+            window_class = ctypes.create_unicode_buffer(256)
+            user.GetClassNameW(wintypes.HWND(hwnd), window_class, len(window_class))
+            if "Cloud NTE" in title.value and window_class.value != "#32770":
                 windows.append(hwnd)
         return True
 
@@ -154,6 +156,9 @@ def smoke(installer, root):
         for directory in (source, data, copied):
             assert (directory / sentinel).read_bytes() == b"offline fixture"
         hwnd = wait_for(process, lambda: visible_window(process.pid), 30)
+        assert (data / ".quit-on-close").exists()
+        assert ctypes.windll.user32.IsWindowEnabled(wintypes.HWND(hwnd)), "导入后主窗口被阻塞"
+        print("Windows NSIS · 导入后主窗口可响应，正在验证关窗退出", flush=True)
         assert ctypes.windll.user32.PostMessageW(wintypes.HWND(hwnd), 0x0010, 0, 0)
         assert process.wait(timeout=60) == 0 and not ready()
         print("Windows NSIS · .data 安全副本、受管缓存统计、诊断清理与登录文件保护通过")

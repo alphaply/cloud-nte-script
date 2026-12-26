@@ -248,11 +248,17 @@ class DesktopSession:
             self.last_status = status
             emit(status)
 
-    def ready(self):
+    def ready(self, *, imported=False):
+        if imported:
+            # Keep success in the tray. A modal acknowledgement blocks Windows WM_CLOSE.
+            self.last_status = "idle"
         emit(
             "ready",
             port=self.app.state.settings.port,
-            message=f"服务已就绪 · v{__version__}",
+            imported=imported,
+            message=f"已导入本地副本 · v{__version__}"
+            if imported
+            else f"服务已就绪 · v{__version__}",
             pid=os.getpid(),
         )
 
@@ -285,8 +291,7 @@ class DesktopSession:
                 settings.scheduler_enabled = True
                 self.app.state.controller.start()
             self.pending = None
-            self.ready()
-            emit("info", message="已切换到导入的副本。旧目录和原桌面数据均已保留。")
+            self.ready(imported=True)
         else:
             self.ready()
         while not task.done() and not self.draining:
