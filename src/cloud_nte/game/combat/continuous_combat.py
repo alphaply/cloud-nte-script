@@ -364,21 +364,6 @@ async def fight(
                 await asyncio.sleep(.01)
                 continue
             now = time.monotonic()
-            if sound.until and now >= sound.until:
-                tiles = observer.latest
-                if not observer.gate:
-                    reason = "战斗信号暂不可用"
-                elif takeover or resume.pending_at is not None:
-                    reason = "特殊动作或画面恢复中"
-                elif tiles is None or now - tiles.captured_at > (.35 if tiles.source == "video_tiles" else .9):
-                    reason = "战斗帧已过期"
-                else:
-                    reason = "排轴未及时取得输入窗口"
-                stats["expired_audio_cues"] += 1
-                event("audio_cue_expired", f"反击提示音已过期，未发左键（{reason}）",
-                      cue=sound.kind, age_ms=round(1000 * (now - sound.detected_at)), reason=reason)
-                sound.until = 0.
-                sound.interrupt.clear()
             if usage_task is not None and usage_task.done():
                 _, rss = usage_task.result()
                 rss_peak = max(rss_peak, rss)

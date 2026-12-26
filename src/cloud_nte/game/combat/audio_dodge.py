@@ -321,7 +321,6 @@ class AudioDodge:
         self.interrupt = asyncio.Event()
         self.detected_at = 0.
         self.kind = None
-        self.until = 0.
         self.windows = self.non_silent = self.hits = 0
         self.clock = None
         self.status = None
@@ -361,35 +360,28 @@ class AudioDodge:
                 now = time.monotonic()
                 self.audio_path = row.get("source")
                 kind, cue_score, all_scores = matched_cue_details(pcm)
-                if (kind and now >= self.until and now - max(last_hit.values()) >= .25
+                if (kind and now - max(last_hit.values()) >= .25
                         and now - last_hit[kind] >= (.3 if kind == "dodge" else .6)):
                     self.kind = kind
                     self.hits += 1
                     self.cue_hits[kind] += 1
                     self.detected_at = now
-                    self.until = now + .25
-                    self.interrupt.set()
                     last_hit[kind] = now
                     game.ctx.log(
                         f"检测到{'闪避' if kind == 'dodge' else '反击'}提示音（匹配度 {cue_score:.3f}）"
                     )
-                    if on_cue is not None:
-                        self.until = 0.
+                    # Passive observation counts hits without taking over combat input.
+                    if on_cue is not None or (kind == "dodge" and on_dodge is not None):
+                        self.interrupt.set()
                         try:
-                            await on_cue(kind, now, cue_score, all_scores)
-                        finally:
-                            self.interrupt.clear()
-                    elif kind == "dodge" and on_dodge:
-                        self.until = 0.
-                        try:
-                            await on_dodge(now)
+                            if on_cue is not None:
+                                await on_cue(kind, now, cue_score, all_scores)
+                            else:
+                                await on_dodge(now)
                         finally:
                             self.interrupt.clear()
             elif len(pcm):
                 status = "stalled"
-            elif status != "reading":
-                self.until = 0.
-                self.interrupt.clear()
             if status != self.status:
                 game.ctx.log("闪避音轨状态 " + status)
                 self.status = status

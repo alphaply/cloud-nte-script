@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 from playwright.async_api import async_playwright
 
+from cloud_nte.core.config import Settings
 from cloud_nte.game.combat.audio_dodge import (
     OUTPUT_INIT,
     RTC_INIT,
@@ -95,7 +96,7 @@ async def test_audio_repeated_window_and_reconnect(monkeypatch):
     immediate = []
 
     async def dodge(at):
-        assert listener.interrupt.is_set() and listener.until == 0
+        assert listener.interrupt.is_set() and listener.detected_at == at
         immediate.append(at)
 
     worker = asyncio.create_task(listener.listen(game, dodge))
@@ -108,6 +109,7 @@ async def test_audio_repeated_window_and_reconnect(monkeypatch):
         with pytest.raises(asyncio.CancelledError):
             await worker
     assert listener.windows == 3
+    assert not listener.interrupt.is_set()
     assert immediate == [10., 11.]
     assert "闪避音轨状态 stalled" in [call.args[0] for call in game.ctx.log.call_args_list]
 
@@ -132,12 +134,53 @@ async def test_dodge_waits_for_the_browser_to_accept_direction():
     keyboard.up.assert_awaited_once_with("d")
 
 
-@pytest.mark.browser
-async def test_game_input_and_received_webrtc_audio():
-    binary = Path(".runtime/chrome-win64/chrome.exe")
+async def start_loopback_audio(page):
+    # Expose numeric host candidates only to this local origin with fake devices.
+    # The source is an oscillator. No microphone stream is opened.
+    await page.context.grant_permissions(["microphone"], origin="http://localhost")
+    async with asyncio.timeout(8):
+        await page.evaluate("""async () => {
+          const sender = new RTCPeerConnection(), receiver = new RTCPeerConnection();
+          const ctx = new AudioContext(), tone = ctx.createOscillator();
+          const dest = ctx.createMediaStreamDestination();
+          window.testAudio = {sender, receiver, ctx, tone, dest};
+          tone.connect(dest);
+          tone.start();
+          await ctx.resume();
+          sender.addTrack(dest.stream.getAudioTracks()[0]);
+          receiver.ontrack = ({track}) => {
+            const el = document.body.appendChild(document.createElement("audio"));
+            el.srcObject = new MediaStream([track]);
+            el.autoplay = true;
+          };
+          async function exchange(from, to, description) {
+            const loopback = new Promise(resolve => {
+              from.onicecandidate = ({candidate}) => {
+                if (!candidate || candidate.address === '127.0.0.1') resolve(candidate);
+              };
+            });
+            await from.setLocalDescription(description);
+            await to.setRemoteDescription(description);
+            const candidate = await loopback;
+            if (!candidate) throw new Error("No loopback ICE candidate");
+            await to.addIceCandidate(candidate);
+          }
+          await exchange(sender, receiver, await sender.createOffer());
+          await exchange(receiver, sender, await receiver.createAnswer());
+        }""")
+        await page.wait_for_function("""() => testAudio.receiver.connectionState === 'connected'
+            && [...window.__nteRemoteAudio].some(t => t.readyState === 'live' && !t.muted)""")
+
+
+@pytest.fixture
+async def audio_game():
+    binary = Settings().chrome_path
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch(executable_path=str(binary.resolve()) if binary.exists() else None,
-                                           args=["--autoplay-policy=no-user-gesture-required"])
+        browser = await pw.chromium.launch(
+            executable_path=str(binary.resolve()) if binary.exists() else None,
+            args=["--autoplay-policy=no-user-gesture-required", "--allow-loopback-in-peer-connection",
+                  "--use-fake-device-for-media-stream", "--mute-audio"],
+        )
         try:
             page = await browser.new_page()
             await page.add_init_script(RTC_INIT)
@@ -146,58 +189,92 @@ async def test_game_input_and_received_webrtc_audio():
                 content_type="text/html", body='<button>进入</button><div id="gameVideo"><canvas width="640" height="360"></canvas></div>'))
             await page.goto("http://localhost/probe")
             await page.get_by_role("button").click()
-            await page.evaluate("""() => {window.events=[]; for(const type of ['pointerdown','pointerup'])
-            document.addEventListener(type,e=>events.push([e.type,e.target.tagName]),true)}""")
-            game = SimpleNamespace(browser=SimpleNamespace(page=page),ctx=SimpleNamespace(emit=Mock()))
-            game.browser.input = InputController(page)
-            await page.evaluate(DODGE_KEYS)
-            await execute_input(game, Decision("dodge", "d", "声音闪避", 1))
-            receipt = await dodge_key_receipt(page)
-            assert receipt["browser_sequence_verified"]
-            assert receipt["direction_to_shift_ms"] >= 12
-            assert all(e["location"] == 1 for e in receipt["browser_events"] if e["code"] == "ShiftLeft")
-            assert not game.browser.input.held
-            await basic_attack(game,.02)
-            assert await page.evaluate("events") == [["pointerdown","CANVAS"],["pointerup","CANVAS"]]
-            await page.evaluate("document.body.insertAdjacentHTML('beforeend','<div style=\"position:fixed;inset:0\"></div>')")
-            with pytest.raises(TaskError):
-                await basic_attack(game,.02)
-            await page.evaluate("""async () => {
-              const a=new RTCPeerConnection(), b=new RTCPeerConnection(), ctx=new AudioContext();
-              window.keep=[a,b,ctx];b.ontrack=e=>{const el=document.createElement("audio");
-              el.srcObject=new MediaStream([e.track]);el.autoplay=true;document.body.append(el);}; const osc=ctx.createOscillator(), dest=ctx.createMediaStreamDestination();
-              osc.connect(dest);osc.start();await ctx.resume();a.addTrack(dest.stream.getAudioTracks()[0]);
-              for(const [src,dst] of [[a,b],[b,a]]) src.onicecandidate=e=>{if(e.candidate)dst.addIceCandidate(e.candidate)};
-              await a.setLocalDescription(await a.createOffer());await b.setRemoteDescription(a.localDescription);
-              await b.setLocalDescription(await b.createAnswer());await a.setRemoteDescription(b.localDescription);
-            }""")
-            await asyncio.sleep(.5)
-            result = await audio_probe(game,{})
-            assert result["clock_advanced"] and result["non_silent"]
-            # A normal URL-backed player exposes no srcObject or WebRTC track.
-            await page.goto("http://localhost/probe")
-            await page.route("**/cue.wav", lambda route: route.fulfill(
-                content_type="audio/wav",
-                body=Path("src/cloud_nte/game/assets/dodge.wav").read_bytes(),
-            ))
-            await page.evaluate("""async () => {
-                const audio = document.body.appendChild(document.createElement('audio'));
-                audio.src='/cue.wav'; audio.loop=true; await audio.play();
-            }""")
-            result = await audio_probe(game, {})
-            assert result["clock_advanced"] and result["non_silent"]
-            assert any(r.get("source") == "element_capture" for r in result["samples"])
-            assert await page.evaluate("""() => !document.querySelector('audio').paused
-                && !window.__nteAudioReader && !window.__nteMediaCaptures.size""")
-            await page.goto("http://localhost/probe")
-            await page.evaluate("""async () => {
-                const ctx=new AudioContext(), osc=ctx.createOscillator(), gain=ctx.createGain();
-                osc.connect(gain); gain.connect(ctx.destination); osc.start(); await ctx.resume();
-                window.testAudio={ctx,gain};
-            }""")
-            result = await audio_probe(game, {})
-            assert result["non_silent"] and result["samples"][-1]["source"] == "web_audio_output"
-            await page.evaluate("testAudio.gain.disconnect(testAudio.ctx.destination)")
-            assert await page.evaluate("window.__nteOutput.read() === null")
+            yield SimpleNamespace(
+                browser=SimpleNamespace(page=page, input=InputController(page)),
+                ctx=SimpleNamespace(emit=Mock()),
+            )
         finally:
             await browser.close()
+
+
+@pytest.mark.browser
+async def test_game_input_and_received_webrtc_audio(audio_game):
+    page = audio_game.browser.page
+    await page.evaluate("""() => {window.events=[]; for(const type of ['pointerdown','pointerup'])
+    document.addEventListener(type,e=>events.push([e.type,e.target.tagName]),true)}""")
+    await page.evaluate(DODGE_KEYS)
+    await execute_input(audio_game, Decision("dodge", "d", "声音闪避", 1))
+    receipt = await dodge_key_receipt(page)
+    assert receipt["browser_sequence_verified"]
+    assert receipt["direction_to_shift_ms"] >= 12
+    assert all(e["location"] == 1 for e in receipt["browser_events"] if e["code"] == "ShiftLeft")
+    assert not audio_game.browser.input.held
+    await basic_attack(audio_game, .02)
+    assert await page.evaluate("events") == [["pointerdown","CANVAS"],["pointerup","CANVAS"]]
+    await page.evaluate("document.body.insertAdjacentHTML('beforeend','<div style=\"position:fixed;inset:0\"></div>')")
+    with pytest.raises(TaskError):
+        await basic_attack(audio_game, .02)
+    await start_loopback_audio(page)
+    result = await audio_probe(audio_game, {})
+    assert result["clock_advanced"] and result["non_silent"]
+    assert result["samples"][-1]["source"] == "media_stream"
+    assert await page.evaluate("""async () => [...(await testAudio.receiver.getStats()).values()]
+        .some(r => r.type === 'inbound-rtp' && r.kind === 'audio' && r.packetsReceived > 0)""")
+
+
+@pytest.mark.browser
+async def test_muted_video_stream_without_rtc_keeps_its_audio_track(audio_game):
+    page = audio_game.browser.page
+    # A muted video can expose a live audio track without any peer connection.
+    await page.evaluate("""async () => {
+        const ctx = new AudioContext(), tone = ctx.createOscillator();
+        const dest = ctx.createMediaStreamDestination();
+        const video = document.body.appendChild(document.createElement("video"));
+        window.testAudio = {ctx, tone, dest, video};
+        tone.connect(dest);
+        tone.start();
+        await ctx.resume();
+        video.muted = true;
+        video.srcObject = dest.stream;
+        await video.play();
+    }""")
+    result = await audio_probe(audio_game, {})
+    assert result["clock_advanced"] and result["non_silent"]
+    assert result["samples"][-1]["source"] == "media_stream"
+    assert await page.evaluate("""() => window.__nteRemoteAudio.size === 0
+        && testAudio.video.muted && !testAudio.video.paused
+        && testAudio.video.srcObject.getAudioTracks()[0].readyState === 'live'""")
+
+
+@pytest.mark.browser
+async def test_url_audio_capture_keeps_the_player_running(audio_game):
+    page = audio_game.browser.page
+    # A normal URL-backed player exposes no srcObject or WebRTC track.
+    await page.route("**/cue.wav", lambda route: route.fulfill(
+        content_type="audio/wav",
+        body=Path("src/cloud_nte/game/assets/dodge.wav").read_bytes(),
+    ))
+    await page.evaluate("""async () => {
+        const audio = document.body.appendChild(document.createElement('audio'));
+        audio.src='/cue.wav'; audio.loop=true; await audio.play();
+    }""")
+    result = await audio_probe(audio_game, {})
+    assert result["clock_advanced"] and result["non_silent"]
+    assert any(r.get("source") == "element_capture" for r in result["samples"])
+    assert await page.evaluate("""() => !document.querySelector('audio').paused
+        && !window.__nteAudioReader && !window.__nteMediaCaptures.size""")
+
+
+@pytest.mark.browser
+async def test_web_audio_output_follows_speaker_disconnect(audio_game):
+    page = audio_game.browser.page
+    await page.evaluate("""async () => {
+        const ctx=new AudioContext(), osc=ctx.createOscillator(), gain=ctx.createGain();
+        osc.connect(gain); gain.connect(ctx.destination); osc.start(); await ctx.resume();
+        window.testAudio={ctx,gain};
+    }""")
+    result = await audio_probe(audio_game, {})
+    assert result["clock_advanced"] and result["non_silent"]
+    assert result["samples"][-1]["source"] == "web_audio_output"
+    await page.evaluate("testAudio.gain.disconnect(testAudio.ctx.destination)")
+    assert await page.evaluate("window.__nteOutput.read() === null")

@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from cloud_nte.game.combat import automatic_combat, combat_hud, continuous_combat
+from cloud_nte.game.combat.audio_dodge import dodge_sample, matched_cue
 from cloud_nte.game.combat.combat_hud import CombatHUD, SkillReading
 from cloud_nte.game.combat.rotation import Decision, RotationPlanner
 from cloud_nte.game.common import recovery
@@ -463,6 +464,41 @@ async def test_guide_waits_for_delayed_frame_after_scroll_without_extra_scrollin
     game.tap.assert_awaited_once_with(0.91, 0.714, settle=1.5)
 
 
+@pytest.mark.parametrize("kind", ["dodge", "counter"])
+async def test_observing_audio_counts_cues_and_keeps_attacking(monkeypatch, kind):
+    monkeypatch.setenv("CLOUD_NTE_AUDIO_OBSERVE", "1")
+    sampled = asyncio.Event()
+    observer = fake_observer(start=sampled.wait)
+    sample = dodge_sample(kind).ravel()
+    windows = (sample[i:i+3200] for i in range(0, len(sample)-3199, 400))
+    pcm = next(window for window in windows if matched_cue(window) == kind)
+
+    async def evaluate(_):
+        sampled.set()
+        return {"status": "reading", "id": "a", "clock": 1, "pcm": pcm}
+
+    async def send(game, decision):
+        assert game.audio_interrupt is None
+        assert decision.kind == "attack"
+        observer.outcome = "cleared"
+
+    monkeypatch.setattr(automatic_combat, "execute_input", send)
+    game = SimpleNamespace(
+        ctx=SimpleNamespace(combat_party=("测试",), emit=Mock(), log=Mock()),
+        browser=SimpleNamespace(page=SimpleNamespace(evaluate=evaluate),
+                                input=SimpleNamespace(release=AsyncMock())),
+        capture_evidence=AsyncMock(),
+    )
+    async with asyncio.timeout(2):
+        result = await continuous_combat.fight(
+            game, CombatConfig(auto_dodge=False), observer=observer, evidence_prefix="observe",
+            progress_reader=AsyncMock(return_value=(0, 1)), advance=False,
+        )
+    assert result["performance"]["audio"]["cue_hits"][kind] == 1
+    assert result["attack_clicks"] == 1
+    assert result["dodges"] == result["audio_counters"] == result["expired_audio_cues"] == 0
+
+
 async def test_audio_counter_prioritizes_e_skill_then_dodge_then_attack(monkeypatch):
     dispatched = []
     observer = fake_observer(hud=hud(e=False))
@@ -477,7 +513,6 @@ async def test_audio_counter_prioritizes_e_skill_then_dodge_then_attack(monkeypa
     class ScriptedAudio:
         def __init__(self):
             self.interrupt = asyncio.Event()
-            self.until = 0.0
             self.windows = self.non_silent = self.hits = 0
             self.audio_path = "web_audio_output"
             self.status = "active"
@@ -536,7 +571,6 @@ async def test_audio_dodge_allows_moderate_frame_age_and_sets_planner_settle(mon
     class ScriptedAudio:
         def __init__(self):
             self.interrupt = asyncio.Event()
-            self.until = 0.0
             self.windows = self.non_silent = self.hits = 0
             self.audio_path = "media_stream"
             self.status = "active"
@@ -547,6 +581,8 @@ async def test_audio_dodge_allows_moderate_frame_age_and_sets_planner_settle(mon
         async def listen(self, game, on_dodge=None, *, on_cue=None):
             # 1.3s frame age must NOT suppress life-saving dodge; >2.5s DOES suppress.
             await on_cue("dodge", time.monotonic(), 0.22, {"dodge": 0.22, "counter": 0.0})
+            # An expired cue is dropped even if the frame itself is recent enough.
+            await on_cue("dodge", time.monotonic() - 0.3, 0.22, {"dodge": 0.22, "counter": 0.0})
             tiles.captured_at = time.monotonic() - 3.0
             await on_cue("dodge", time.monotonic(), 0.22, {"dodge": 0.22, "counter": 0.0})
             observer.outcome = "cleared"
@@ -559,7 +595,7 @@ async def test_audio_dodge_allows_moderate_frame_age_and_sets_planner_settle(mon
         browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
         capture_evidence=AsyncMock(),
     )
-    await continuous_combat.fight(
+    result = await continuous_combat.fight(
         game,
         CombatConfig(auto_dodge=True),
         evidence_prefix="dodge_settle",
@@ -568,6 +604,7 @@ async def test_audio_dodge_allows_moderate_frame_age_and_sets_planner_settle(mon
         planner=planner,
     )
     assert len(dispatched) == 1 and dispatched[0].kind == "dodge"
+    assert result["expired_audio_cues"] == 1
     assert planner.settle_until > time.monotonic() - 1.0
     suppressed = [e for e in emitted if e.get("details", {}).get("kind") == "audio_dodge_suppressed"]
     assert len(suppressed) == 1 and "已过期" in suppressed[0]["message"]

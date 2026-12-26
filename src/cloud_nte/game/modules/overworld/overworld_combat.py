@@ -49,6 +49,7 @@ class FieldRotation(RotationPlanner):
         slot = hud.active_slot
         if slot not in self.slots or not (hud.health_ratio or 0):
             return Decision("wait", "", "等待队伍界面")
+        self.observe_elements(getattr(hud, "elements", ()))
         if getattr(hud, "cycle_full", None) is False:
             self.reaction_latched = False
         if self.active != slot:
@@ -98,7 +99,7 @@ class FieldRotation(RotationPlanner):
         if self.basics == 2:
             return Decision("jump_attack", "Space", "原地跳起接普攻", slot)
         if self.basics >= 3:
-            neighbors = reaction_neighbors(getattr(hud, "elements", ()), slot)
+            neighbors = reaction_neighbors(self.elements, slot)
             if any(hud.party_usable[s-1] is True for s in partners):
                 return attack
             candidates = [s for s in usable if s != slot]

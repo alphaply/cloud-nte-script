@@ -57,6 +57,9 @@ def replay(monkeypatch, scenes):
     game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()), tap=AsyncMock(), find=AsyncMock(return_value=None))
 
     async def texts(region, *, fresh):
+        if region == hunter_combat.REVIVE_REGION:
+            assert not fresh  # Check the same frame for a revive dialog.
+            return []
         assert region == exit_dialog.EXIT_REGION and fresh
         serial, body = next(frames)
         game.current = SimpleNamespace(video_frames=serial, world=body == "world", pixels=body)
@@ -103,7 +106,8 @@ async def test_volleyball_waits_for_late_exit_dialog_and_world(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_hunter_direct_return_during_loading_does_not_send_escape(monkeypatch):
-    game = replay(monkeypatch, [(1, "arena"), (2, ""), (3, "world")])
+    # Stay on loading screens beyond the five-second Escape fallback.
+    game = replay(monkeypatch, [(1, "arena"), (2, ""), (3, ""), (4, "world")])
     monkeypatch.setattr(hunter_combat, "_switch_for_exit", AsyncMock(return_value=False))
     monkeypatch.setattr(hunter_combat, "hunter_arena_visible", lambda frame: frame.pixels == "arena")
     monkeypatch.setattr(hunter_combat, "time", visual.time)
@@ -114,6 +118,8 @@ async def test_hunter_direct_return_during_loading_does_not_send_escape(monkeypa
     game.press = AsyncMock()
     await hunter_combat.leave_hunter_arena(game)
     game.tap.assert_awaited_once_with(74 / 1920, 49 / 1080)
+    controls.key_down.assert_awaited_once_with("Alt")
     controls.key_up.assert_awaited_once_with("Alt")
     game.press.assert_not_awaited()
+    assert game.map_ready.await_count == 3
     assert game.current.world

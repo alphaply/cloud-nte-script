@@ -202,6 +202,19 @@ def test_element_plan_tracks_slot_order_unknowns_and_ring_wrap():
     assert reaction_neighbors(("绿", None, "白", "白"), 1) == (3, 4)
     assert reaction_neighbors(("白", "红", None), 3) == ()
 
+
+def test_field_rotation_keeps_known_neighbors_when_the_hud_loses_colors():
+    p = FieldRotation(("甲", "乙", "丙", "丁"), CombatConfig(auto_dodge=False))
+    for i, expected in enumerate(("attack", "attack", "jump_attack")):
+        now = 10 + i
+        colors = ("黄", "红", "蓝", "紫") if i == 0 else (None,) * 4
+        choice = p.decide(replace(scene(now, full=False), elements=colors), now)
+        assert choice.kind == expected
+        p.sent(choice, now)
+    choice = p.decide(replace(scene(13, full=False), elements=(None,) * 4), 13)
+    assert choice.kind == "switch" and choice.slot == 3
+
+
 @pytest.mark.parametrize("planner_type", [RotationPlanner, FieldRotation])
 def test_unknown_pair_uses_badge_but_known_incompatible_badge_is_ignored(planner_type):
     p = planner_type(("甲", "乙", "丙", "丁"), CombatConfig(auto_dodge=False))

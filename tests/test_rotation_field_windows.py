@@ -10,13 +10,15 @@ import pytest
 
 from cloud_nte.game.combat.combat_hud import SkillReading
 from cloud_nte.game.combat.rotation import RotationPlanner
+from cloud_nte.planning.combat_profiles import builtin_profiles
 from cloud_nte.planning.routine import CombatConfig
 from tests.test_automatic_combat import hud
 
 
-def team():
+def team(*, preferred_main_dps=None):
     planner = RotationPlanner(
-        ("黑羽", "明音凛", "伊洛伊", "安魂曲"), CombatConfig(auto_dodge=False)
+        ("黑羽", "明音凛", "伊洛伊", "安魂曲"),
+        CombatConfig(auto_dodge=False, preferred_main_dps=preferred_main_dps),
     )
     # Isolate sustained rotation after the initial party scan. Teammates have a
     # known available E, so reaching the hard limit has a worthwhile handoff.
@@ -44,7 +46,8 @@ def test_support_can_finish_e_then_q_before_the_four_second_hard_limit():
 
 
 def test_main_damage_can_finish_q_then_e_and_attack_until_eight_seconds():
-    planner = team()
+    planner = team(preferred_main_dps="安魂曲")
+    assert planner.slots[4].profile.role == "main_dps"
     assert act(planner, 4, 100, e=True, q=True).key == "q"
     assert planner.decide(hud(4), 102.4).kind == "wait"
     assert act(planner, 4, 102.51, e=True).key == "e"
@@ -54,6 +57,17 @@ def test_main_damage_can_finish_q_then_e_and_attack_until_eight_seconds():
     switch = act(planner, 4, 108, e=True, q=True)
     assert switch.kind == "switch" and switch.cause == "field_limit"
     assert planner.entered_at == 100
+
+
+def test_second_main_damage_hands_off_after_four_and_a_half_seconds_by_default():
+    planner = team()
+    assert planner.slots[2].profile.role == "main_dps"
+    assert planner.slots[4].profile.role == "sub_dps"
+    assert act(planner, 4, 100, e=True, q=True).key == "q"
+    assert act(planner, 4, 102.51, e=True).key == "e"
+    assert act(planner, 4, 104.49).kind == "attack"
+    switch = act(planner, 4, 104.5, e=True, q=True)
+    assert switch.kind == "switch" and switch.cause == "field_limit"
 
 
 def test_sub_damage_uses_six_second_limit_without_resetting_on_ready_e():
@@ -144,7 +158,9 @@ def test_dark_off_field_q_cannot_make_an_unworthy_visited_teammate_worth_switchi
 def test_revised_builtin_pack_reports_its_version_and_hard_limits():
     planner = team()
     assert planner.profile_metadata["builtin_version"] == "2026.11.16.1"
-    assert [state.profile.field_seconds for state in planner.slots.values()] == [6, 8, 4, 8]
+    defaults = {p.character: p.field_seconds for p in builtin_profiles().profiles}
+    assert [defaults[name] for name in planner.names] == [6, 8, 4, 8]
+    assert [state.profile.field_seconds for state in planner.slots.values()] == [6, 8, 4, 4.5]
 
 
 

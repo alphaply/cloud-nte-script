@@ -68,7 +68,7 @@ SDK 将单个滚轮事件压缩成一个方向脉冲。长列表滚动必须发�
 
 原始成功记录中的技能图标变化为 36 次、超时或换人前未确认 11 次，结束时还有 1 次待确认输入。最终统计实现将此类待确认项纳入未确认数，避免总数少一；不将图标变化等同于命中或伤害确认。单场通关和上述性能样本尚不能保证所有角色、Boss、网络条件与 Windows 环境的同等表现。
 
-[OK-NTE 声音监听](https://github.com/BnanZ0/ok-nte/blob/main/src/sound_trigger/SoundListener.py) 对提示音样本做滤波和相关性匹配，[闪避触发器](https://github.com/BnanZ0/ok-nte/blob/main/src/sound_trigger/DodgeCounterTrigger.py) 将触发与出招分离。浏览器版尚未启用声音精准闪避；需要验证 WebRTC 音轨读取并自行采集提示音，不能直接依赖上游 Windows 进程回环采集或把掉血响应称作攻击预警识别。
+[OK-NTE 声音监听](https://github.com/BnanZ0/ok-nte/blob/main/src/sound_trigger/SoundListener.py) 对提示音样本做滤波和相关性匹配，[闪避触发器](https://github.com/BnanZ0/ok-nte/blob/main/src/sound_trigger/DodgeCounterTrigger.py) 将触发与出招分离。Cloud NTE 在浏览器内读取已解码的音轨、播放器捕获流或 Web Audio 输出分支，无需打开麦克风。WebRTC 收到的音轨和媒体元素的 `srcObject` 都可能显示为 `media_stream`，仅凭这个标签无法确定传输协议。开启 `auto_dodge` 后，提示音可触发闪避或反击。只看统计时关闭 `auto_dodge` 并设置 `CLOUD_NTE_AUDIO_OBSERVE=1`。提示音匹配、浏览器收到按键和游戏判定精准闪避需要分别验证，见[战斗鼠标和云游戏音轨](live-debugging.md#战斗鼠标和云游戏音轨)。
 
 周本实测入口是“异象界域”，难度 VII、消耗 x60，零次数时另有确认弹窗，进入后直接出现 0/1 敌人计数；不经过假定的队伍配置页。具名入口为贵腐巢母，战斗中 Boss 名称出现“卫冕的 T”及贵腐巢母，不能要求每阶段都与指南名称相同。公开任务在 0 次时仍跳过；零次数战斗仅在独立诊断入口开放，不触发领奖。
 
