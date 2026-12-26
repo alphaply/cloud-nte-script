@@ -1,5 +1,6 @@
 import asyncio
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -11,6 +12,9 @@ import pytest
 from cloud_nte.core.config import Settings
 from cloud_nte.game.combat.combat_capture import ATLAS_SIZE, VideoTiles, VideoTileSource
 from cloud_nte.game.combat.combat_hud import bar_health, observe_fast
+from cloud_nte.game.combat.combat_observer import CombatObserver
+from cloud_nte.game.combat.rotation import RotationPlanner
+from cloud_nte.planning.routine import CombatConfig
 from cloud_nte.runtime.browser import BrowserSession
 
 
@@ -149,6 +153,46 @@ def test_hidden_mid_bar_is_approximate_and_blank_is_not_full_health():
     assert bar_health(crop) == (None, False)
     crop[8:17, 10:106] = 245
     assert bar_health(crop) == (0.5, True)
+
+
+@pytest.mark.parametrize("case", ["critical", "three_pixels", "zero", "normal", "weak", "ambiguous", "changed", "late"])
+async def test_subpixel_hp_needs_same_slot_and_fresh_unambiguous_number(case):
+    tile = np.zeros((27, 315, 3), np.uint8)
+    # Both observed near-death states must reach the existing low-HP switch policy.
+    if case == "three_pixels":
+        tile[8:17, 10:13, 2] = 255
+    assert bar_health(tile) == (None, False)
+    n = 2 if case == "ambiguous" else 1
+    text = {"normal": "18000/21918", "zero": "0/21918", "three_pixels": "239/21734"}.get(case, "34/21918")
+    result = {"texts": [text] * n, "scores": [.88 if case == "weak" else .94] * n,
+              "boxes": [[[110, 2], [205, 2], [205, 23], [110, 23]]] * n}
+    vision = SimpleNamespace(text=Mock(return_value=result))
+    observer = CombatObserver(SimpleNamespace(vision=vision))
+    frame = SimpleNamespace(captured_at=100, tile=Mock(return_value=tile))
+    reading = replace(observe_fast(VideoTiles(np.zeros((248, 870, 3), np.uint8), 100, 1, 0, 1, "video_tiles")),
+                      active_slot=2, party_usable=(True, False, True, True))
+    assert observer.refine_critical_health(frame, reading).health_ratio is None
+    assert observer.refine_critical_health(frame, reading).health_ratio is None
+    assert observer.critical_task is None
+    frame.captured_at = 100.12
+    assert observer.refine_critical_health(frame, reading).health_ratio is None
+    if case == "changed":
+        observer.refine_critical_health(frame, replace(reading, active_slot=1))
+    await observer.critical_task
+    frame.captured_at = 101.1 if case == "late" else 100.24
+    actual = observer.refine_critical_health(frame, reading)
+    if case in {"critical", "three_pixels"}:
+        expected = 34/21918 if case == "critical" else 239/21734
+        assert actual.health_ratio == pytest.approx(expected) and actual.active_slot == 2
+        planner = RotationPlanner(("甲", "乙"), CombatConfig())
+        decision = planner.decide(actual, frame.captured_at)
+        assert decision.kind == "switch" and decision.slot == 1
+    else:
+        assert actual.health_ratio is None
+    if observer.critical_task:
+        await observer.critical_task
+    assert vision.text.call_count == (2 if case == "late" else 1)
+    frame.tile.assert_called_with("health")
 
 
 def test_combat_portrait_motion_is_not_misreported_as_a_fallen_teammate():

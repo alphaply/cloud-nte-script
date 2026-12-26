@@ -31,6 +31,38 @@ async def test_extension_dispatch_rejects_arbitrary_names_before_touching_browse
         await dispatch(None, {"name": "os.system"})
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("failure", [True, False])
+async def test_acceptance_dodge_receipt_applies_only_to_the_requested_run(monkeypatch, enabled, failure):
+    import importlib
+
+    from cloud_nte.game.inspection import actions
+    from cloud_nte.game.modules.stamina import diagnostics
+
+    previous = {"screenshots": False, "logs": True}
+    game = SimpleNamespace(ctx=SimpleNamespace(run_id="inspection", artifact_dir=None, diagnostics=previous))
+
+    async def run(current, _command):
+        assert current.ctx.diagnostics.get("dodge_receipt", False) is enabled
+        assert current.ctx.diagnostics["screenshots"] is False
+        if failure:
+            raise RuntimeError("probe interrupted")
+        return {"combat": {}}
+
+    monkeypatch.setattr(importlib, "reload", lambda module: module)
+    monkeypatch.setattr(diagnostics, "run", run)
+    monkeypatch.setattr(diagnostics, "clear_reward_preview", lambda game: None)
+    monkeypatch.setattr(actions, "latest_frame_preview", AsyncMock())
+    command = {"name": "acceptance_probe", "dodge_receipt": enabled}
+    if failure:
+        with pytest.raises(RuntimeError, match="probe interrupted"):
+            await actions.acceptance_probe(game, command)
+    else:
+        assert await actions.acceptance_probe(game, command) == {"combat": {}}
+    assert game.ctx.run_id == "inspection"
+    assert game.ctx.diagnostics is previous and "dodge_receipt" not in previous
+
+
 async def test_auction_without_video_keeps_run_id_and_receipt_without_recorder(
     tmp_path, monkeypatch
 ):

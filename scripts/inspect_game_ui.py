@@ -581,6 +581,7 @@ async def inspect(args, *, hosted=None):
                                 "combat.combat_observer",
                                 "combat.rotation",
                                 "combat.combat_resume",
+                                "combat.combat_trace",
                                 "combat.audio_dodge",
                                 "combat.basic_attack",
                                 "combat.continuous_combat",

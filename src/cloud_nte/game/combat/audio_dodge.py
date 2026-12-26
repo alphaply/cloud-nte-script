@@ -5,11 +5,15 @@ import asyncio
 import base64
 import time
 import wave
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
 import cv2
 import numpy as np
+
+CUE_TTL = 0.25
+SAME_ONSET_MS = 150
 
 RTC_INIT = """(() => {
   if (!window.RTCPeerConnection || window.__nteRemoteAudio) return;
@@ -111,7 +115,9 @@ READ = """async () => {
  const tracks = [...(window.__nteRemoteAudio || []),
    ...media.flatMap(el => el.srcObject?.getAudioTracks?.() || [])];
  const live = t => t.readyState === 'live' && t.enabled && !t.muted;
- let track = tracks.find(live);
+ const audible = pcm => pcm.some(v => Math.abs(v) > .001);
+ let s = window.__nteAudioReader;
+ let track = s && tracks.includes(s.track) && live(s.track) ? s.track : tracks.find(live);
  let source = 'media_stream';
  // MSE players commonly use a blob URL instead of exposing a MediaStream.
  // Only stop derived capture tracks. The player's own tracks belong to the SDK.
@@ -134,12 +140,11 @@ READ = """async () => {
      if (track) { source = 'element_capture'; break; }
    }
  }
- let s = window.__nteAudioReader;
  if (s && s.track !== track) {await s.ctx.close(); delete window.__nteAudioReader; s=null;}
  if (!track) {
    const output = window.__nteOutput?.read();
    if (output) return output;
- } else window.__nteOutput?.stop();
+ } else if (!s) window.__nteOutput?.stop();
  if (!track) return {status:'no_live_audio',tracks:tracks.length,
    media:media.map(el=>({tag:el.tagName,ready:el.readyState,
      stream:!!el.srcObject,muted:el.muted,volume:el.volume,
@@ -152,13 +157,67 @@ READ = """async () => {
    const src=ctx.createMediaStreamSource(new MediaStream([track]));
    const sink=ctx.createGain();sink.gain.value=0;
    src.connect(node);node.connect(sink);sink.connect(ctx.destination);
-   s=window.__nteAudioReader={ctx,node,src,track};
+   s=window.__nteAudioReader={ctx,node,src,track,sink,nextProbe:0};
  }
  if (s.ctx.state !== 'running') return {status:s.ctx.state,tracks:tracks.length};
+ const now = s.ctx.currentTime;
+ if (s.useOutput) {
+   const output = window.__nteOutput?.read();
+   if (output && audible(output.pcm)) s.lastOutput = now;
+   if (output && now - s.lastOutput < .8) return output;
+   window.__nteOutput?.stop();
+   s.useOutput = false;
+   s.silentSince = null;
+ }
  const buf=new Float32Array(s.node.fftSize);
  s.node.getFloatTimeDomainData(buf);
- return {status:'reading',source,clock:s.ctx.currentTime,rate:s.ctx.sampleRate,
-         id:track.id,pcm:Array.from(buf.subarray(-3200))};
+ let pcm = buf.subarray(-3200);
+ // A live unmuted track can be a silent placeholder. Never unmute or stop
+ // SDK tracks. Probe only after sustained silence and only inside this read.
+ if (audible(pcm)) s.silentSince = null;
+ else s.silentSince ??= now;
+ if (s.probe && (s.silentSince === null || now > s.probe.until)) {
+   s.probe.src?.disconnect(); s.probe.node?.disconnect();
+   window.__nteOutput?.stop();
+   s.probe = null;
+ }
+ if (s.silentSince !== null && now - s.silentSince >= .65 && now >= s.nextProbe) {
+   s.nextProbe = now + 2;
+   const p = s.probe = {until:now+.4, track:tracks.find(t=>t!==track && live(t))};
+   if (p.track) {
+     p.node=s.ctx.createAnalyser(); p.node.fftSize=8192;
+     p.src=s.ctx.createMediaStreamSource(new MediaStream([p.track]));
+     p.src.connect(p.node);p.node.connect(s.sink);
+   }
+ }
+ let reason;
+ if (s.probe) {
+   const p=s.probe, output=window.__nteOutput?.read();
+   if (output && audible(output.pcm)) {
+     if (p.id === output.id && output.clock > p.clock) {
+       p.src?.disconnect(); p.node?.disconnect(); s.probe=null;
+       s.useOutput=true; s.lastOutput=now;
+       return {...output,reason:'silent_track'};
+     }
+     p.id=output.id; p.clock=output.clock;
+   }
+   if (p.node && tracks.includes(p.track) && live(p.track)) {
+     const alternate=new Float32Array(p.node.fftSize);
+     p.node.getFloatTimeDomainData(alternate);
+     if (audible(alternate.subarray(-3200))) {
+       if (p.activeAt < now) {
+         s.src.disconnect();s.node.disconnect();window.__nteOutput?.stop();
+         s.src=p.src;s.node=p.node;track=s.track=p.track;s.probe=null;s.silentSince=null;
+         pcm=alternate.subarray(-3200);reason='silent_track';source='media_stream';
+       }
+       p.activeAt=now;
+     }
+   }
+ }
+ const path = source !== 'media_stream' ? source :
+   (window.__nteRemoteAudio?.has(track) ? 'rtc_track' : 'element_stream');
+ return {status:'reading',source,path,clock:now,rate:s.ctx.sampleRate,reason,
+         id:track.id,pcm:Array.from(pcm)};
 }"""
 
 
@@ -216,16 +275,26 @@ def cue_reference(kind):
     return np.pad(ref, (1600, 1599)).reshape(-1, 1)
 
 
+class CueScores(dict):
+    """Keep the best alignment from the same two correlations used to score each window."""
+
+    def __init__(self):
+        super().__init__()
+        self.peaks = {}
+
+
 def cue_scores(pcm):
     window = np.asarray(pcm, np.float32).ravel()[-3200:]
     if len(window) < 3200 or np.max(np.abs(window)) < .001:
         return {"dodge": 0., "counter": 0.}
     window = normalized_highpass(window).reshape(-1, 1)
-    scores = {}
+    scores = CueScores()
     for kind in ("dodge", "counter"):
         ref = cue_reference(kind)
         corr = cv2.matchTemplate(ref, window, cv2.TM_CCORR)
-        scores[kind] = float(corr.max() / (len(ref) - 3199))
+        peak = int(corr.argmax())
+        scores.peaks[kind] = peak
+        scores[kind] = float(corr[peak, 0] / (len(ref) - 3199))
     return scores
 
 
@@ -316,6 +385,87 @@ async def audio_probe(game, command):
             "non_silent": any(r.get("peak",0)>.001 for r in readings)}
 
 
+@dataclass(frozen=True)
+class AudioCue:
+    kind: str
+    at: float
+    score: float
+    scores: dict[str, float]
+
+
+class CueExecutor:
+    """One in-flight action and at most one pending cue, on the same event loop."""
+
+    def __init__(self, interrupt, on_cue, on_dodge, trace=None):
+        self.interrupt = interrupt
+        self.on_cue, self.on_dodge = on_cue, on_dodge
+        self.trace = trace
+        self.worker = self.pending = None
+        self.expired = 0
+
+    def check(self):
+        if self.worker is not None and self.worker.done():
+            worker, self.worker = self.worker, None
+            worker.result()
+        if self.pending and asyncio.get_running_loop().time() >= self.pending[1]:
+            self._expire(self.pending[0])
+            self.pending = None
+
+    def offer(self, cue):
+        if not self.on_cue and not (self.on_dodge and cue.kind == "dodge"):
+            return
+        self.check()
+        now = asyncio.get_running_loop().time()
+        if self.pending:
+            previous, _ = self.pending
+            if previous.kind == "dodge" and cue.kind != "dodge":
+                if self.trace:
+                    self.trace.update(cue.at, "lower_priority")
+                return
+            if self.trace:
+                self.trace.update(previous.at, "replaced")
+        self.pending = cue, now + CUE_TTL
+        self.interrupt.set()
+        if self.worker is None:
+            self.worker = asyncio.create_task(self._drain())
+
+    def _expire(self, cue):
+        self.expired += 1
+        if self.trace:
+            self.trace.update(cue.at, "expired_in_queue")
+
+    async def _drain(self):
+        cue = None
+        try:
+            while self.pending:
+                (cue, deadline), self.pending = self.pending, None
+                if asyncio.get_running_loop().time() >= deadline:
+                    self._expire(cue)
+                elif self.on_cue:
+                    await self.on_cue(cue.kind, cue.at, cue.score, cue.scores)
+                else:
+                    await self.on_dodge(cue.at)
+        except asyncio.CancelledError:
+            if self.trace and cue:
+                self.trace.update(cue.at, "cancelled")
+            raise
+        finally:
+            self.interrupt.clear()
+
+    async def clear(self):
+        if self.pending and self.trace:
+            self.trace.update(self.pending[0].at, "cancelled")
+        self.pending = None
+        worker, self.worker = self.worker, None
+        if worker is not None:
+            worker.cancel()
+            # execute_input releases any keys already down before it propagates cancellation.
+            await asyncio.gather(worker, return_exceptions=True)
+            if not worker.cancelled():
+                worker.result()
+        self.interrupt.clear()
+
+
 class AudioDodge:
     def __init__(self):
         self.interrupt = asyncio.Event()
@@ -327,19 +477,70 @@ class AudioDodge:
         self.source = None
         self.audio_path = None
         self.cue_hits = {"dodge": 0, "counter": 0}
+        self.reader = self.duplicates = 0
+        self.trace = self.executor = None
+        self.blocked = None
+        self.last_hit = {"dodge": -1., "counter": -1.}
+        self.last_onset = {}
+
+    def _match(self, pcm, clock):
+        kind, score, scores = matched_cue_details(pcm)
+        now = time.monotonic()
+        if (not kind or now - max(self.last_hit.values()) < CUE_TTL
+                or now - self.last_hit[kind] < (.3 if kind == "dodge" else .6)):
+            return None
+        # With 1,600 samples of left padding, the best match starts at j-1600
+        # in the reference. Only compare origins on the same advancing audio clock.
+        peak = getattr(scores, "peaks", {}).get(kind)
+        onset = clock * 1000 - (1600 + peak) / 16 if peak is not None else None
+        duplicate = (onset is not None and kind in self.last_onset
+                     and abs(onset - self.last_onset[kind]) < SAME_ONSET_MS)
+        if self.trace:
+            self.trace.hit(kind, now, score, peak, onset, "duplicate" if duplicate else "detected")
+        if duplicate:
+            self.duplicates += 1
+            return None
+        if onset is not None:
+            self.last_onset[kind] = onset
+        self.last_hit[kind] = now
+        self.kind, self.detected_at = kind, now
+        self.hits += 1
+        self.cue_hits[kind] += 1
+        return AudioCue(kind, now, score, scores)
+
+    async def _invalidate(self):
+        self.clock = None
+        self.last_onset.clear()
+        await self.executor.clear()
 
     async def listen(self, game, on_dodge=None, *, on_cue=None):
-        last_hit = {"dodge": -1., "counter": -1.}
+        self.executor = CueExecutor(self.interrupt, on_cue, on_dodge, self.trace)
+        try:
+            await self._sample(game)
+        finally:
+            await self._invalidate()
+
+    async def _sample(self, game):
         page = game.browser.page
         self.source = page
-        next_scan = 0.
+        next_scan = last_advance = 0.
+        loop = asyncio.get_running_loop()
+        cancelled = getattr(game.ctx, "cancel_requested", None)
         while True:
-            tick = asyncio.get_running_loop().time()
+            self.executor.check()
+            if cancelled and cancelled():
+                raise asyncio.CancelledError
+            if self.interrupt.is_set() and self.blocked and self.blocked():
+                await self.executor.clear()
+            tick = loop.time()
             if self.source != page and self.source.is_detached():
+                await self._invalidate()
                 self.source = page
             row = await self.source.evaluate(READ_CUE)
-            if row["status"] == "no_live_audio" and getattr(page, "frames", ()) and time.monotonic() >= next_scan:
-                next_scan = time.monotonic() + 3
+            if row["status"] != "reading" and self.clock is not None:
+                await self._invalidate()
+            if row["status"] == "no_live_audio" and getattr(page, "frames", ()) and tick >= next_scan:
+                next_scan = tick + 3
                 for frame in page.frames:
                     if frame == getattr(self.source, "main_frame", self.source):
                         continue
@@ -354,36 +555,29 @@ class AudioDodge:
                 pcm = np.frombuffer(base64.b64decode(row["pcm16"]), dtype="<i2").astype(np.float32) / 32767
             status = row["status"]
             if len(pcm) and clock != self.clock:
+                last_advance = tick
+                if self.clock and (clock[0] != self.clock[0] or clock[1] < self.clock[1]):
+                    await self._invalidate()
+                if self.clock is None:
+                    self.reader += 1
+                self.clock = clock
                 status = "active" if np.max(np.abs(pcm)) > .001 else "silent"
                 self.windows += 1
                 self.non_silent += int(status == "active")
-                now = time.monotonic()
+                if self.trace:
+                    self.trace.window(row, self.reader, status == "silent", time.monotonic())
                 self.audio_path = row.get("source")
-                kind, cue_score, all_scores = matched_cue_details(pcm)
-                if (kind and now - max(last_hit.values()) >= .25
-                        and now - last_hit[kind] >= (.3 if kind == "dodge" else .6)):
-                    self.kind = kind
-                    self.hits += 1
-                    self.cue_hits[kind] += 1
-                    self.detected_at = now
-                    last_hit[kind] = now
+                cue = self._match(pcm, clock[1])
+                if cue:
                     game.ctx.log(
-                        f"检测到{'闪避' if kind == 'dodge' else '反击'}提示音（匹配度 {cue_score:.3f}）"
+                        f"检测到{'闪避' if cue.kind == 'dodge' else '反击'}提示音（匹配度 {cue.score:.3f}）"
                     )
-                    # Passive observation counts hits without taking over combat input.
-                    if on_cue is not None or (kind == "dodge" and on_dodge is not None):
-                        self.interrupt.set()
-                        try:
-                            if on_cue is not None:
-                                await on_cue(kind, now, cue_score, all_scores)
-                            else:
-                                await on_dodge(now)
-                        finally:
-                            self.interrupt.clear()
+                    self.executor.offer(cue)
             elif len(pcm):
                 status = "stalled"
+                if tick - last_advance > .1 and self.interrupt.is_set():
+                    await self.executor.clear()
             if status != self.status:
                 game.ctx.log("闪避音轨状态 " + status)
                 self.status = status
-            self.clock = clock
-            await asyncio.sleep(max(.005, .025 - (asyncio.get_running_loop().time() - tick)))
+            await asyncio.sleep(max(.005, .025 - (loop.time() - tick)))

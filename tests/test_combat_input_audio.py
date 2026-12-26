@@ -1,4 +1,5 @@
 import asyncio
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -10,14 +11,17 @@ from playwright.async_api import async_playwright
 from cloud_nte.core.config import Settings
 from cloud_nte.game.combat.audio_dodge import (
     OUTPUT_INIT,
+    READ,
     RTC_INIT,
     audio_probe,
+    close_reader,
     dodge_sample,
     matched_cue,
     score,
 )
 from cloud_nte.game.combat.automatic_combat import DODGE_KEYS, dodge_key_receipt, execute_input
 from cloud_nte.game.combat.basic_attack import basic_attack
+from cloud_nte.game.combat.combat_trace import CombatTrace
 from cloud_nte.game.combat.rotation import Decision
 from cloud_nte.runtime.browser import InputController, TaskError
 
@@ -263,6 +267,74 @@ async def test_url_audio_capture_keeps_the_player_running(audio_game):
     assert any(r.get("source") == "element_capture" for r in result["samples"])
     assert await page.evaluate("""() => !document.querySelector('audio').paused
         && !window.__nteAudioReader && !window.__nteMediaCaptures.size""")
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("alternate", ["web_audio_output", "element_stream", "silent"])
+async def test_silent_placeholder_is_bypassed_only_after_an_audible_reprobe(audio_game, alternate):
+    page = audio_game.browser.page
+    await page.evaluate("""async alternate => {
+        const ctx = new AudioContext(), tone = ctx.createOscillator();
+        window.testAudio = {ctx, tone, videos:[]};
+        async function stream() {
+            const dest = ctx.createMediaStreamDestination();
+            const video = document.body.appendChild(document.createElement('video'));
+            testAudio.videos.push(video);
+            video.muted = true;
+            video.srcObject = dest.stream;
+            await video.play();
+            return dest;
+        }
+        await ctx.resume();
+        await stream();
+        const target = alternate === 'element_stream' ? await stream() : ctx.destination;
+        const gain = ctx.createGain(); gain.gain.value = alternate === 'silent' ? 0 : .05;
+        tone.connect(gain); gain.connect(target); tone.start();
+    }""", alternate)
+    rows = []
+    try:
+        for _ in range(19):
+            row = await page.evaluate(READ)
+            rows.append((row["path"] if row.get("path") else row["source"], row["id"],
+                         max(map(abs, row["pcm"])), row.get("reason")))
+            await asyncio.sleep(.085)
+    finally:
+        await close_reader(page)
+    assert rows[0][0] == "element_stream" and rows[0][2] < .001
+    if alternate == "silent":
+        assert all(row[1] == rows[0][1] and row[2] < .001 for row in rows)
+    else:
+        assert all(row[0] == alternate and row[2] > .001 for row in rows[-3:])
+        assert len({row[1] for row in rows}) == 2
+        assert [row[3] for row in rows if row[3]] == ["silent_track"]
+    assert await page.evaluate("""() => !window.__nteAudioReader && testAudio.ctx.state === 'running'
+        && testAudio.videos.every(v => v.muted && !v.paused &&
+            v.srcObject.getAudioTracks()[0].readyState === 'live')""")
+
+
+@pytest.mark.browser
+async def test_diagnostic_timing_uses_trusted_first_shift_not_dispatch_or_completion(audio_game):
+    page = audio_game.browser.page
+    trace = CombatTrace(time.monotonic())
+    await page.evaluate(DODGE_KEYS)
+    await trace.calibrate(page)
+    trace.window({"source": "media_stream", "path": "rtc_track", "id": "private", "clock": 2}, 1,
+                 False, time.monotonic())
+    at = time.monotonic()
+    trace.hit("dodge", at, .37, 100, 1893.75, "detected")
+    await asyncio.sleep(.02)
+    action = Decision("dodge", "d", "声音闪避", 1)
+    dispatch = time.monotonic()
+    await execute_input(audio_game, action)
+    sent = time.monotonic()
+    receipt = await dodge_key_receipt(page)
+    timing = trace.sent(at, at, dispatch, dispatch, sent, action, receipt)
+    assert receipt["browser_sequence_verified"]
+    assert timing["hit_to_dispatch_ms"] >= 18
+    assert timing["hit_to_shift_ms"] - timing["hit_to_key_ms"] >= 12
+    assert timing["hit_to_shift_ms"] < timing["hit_to_completion_ms"]
+    summary = trace.summary()["audio"]
+    assert summary["cues"][0]["source"] == "rtc_track" and "private" not in str(summary)
 
 
 @pytest.mark.browser

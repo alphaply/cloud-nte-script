@@ -301,6 +301,12 @@ async def acceptance_probe(game, command):
     game.ctx.run_id = run_id
 
     watching = asyncio.create_task(latest_frame_preview(game))
+    previous_diagnostics = getattr(game.ctx, "diagnostics", None)
+    if command.get("dodge_receipt") is True:
+        game.ctx.diagnostics = {
+            **(previous_diagnostics if previous_diagnostics is not None else {"screenshots": True}),
+            "dodge_receipt": True,
+        }
     result = None
     try:
         async with AsyncExitStack() as recording:
@@ -337,6 +343,8 @@ async def acceptance_probe(game, command):
         }
         raise
     finally:
+        if command.get("dodge_receipt") is True:
+            game.ctx.diagnostics = previous_diagnostics
         watching.cancel()
         await asyncio.gather(watching, return_exceptions=True)
         game.ctx.run_id = previous_id

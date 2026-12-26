@@ -11,11 +11,19 @@ DODGE_KEYS = """() => {
   window.__nteDodgeKeys?.abort();
   const abort = window.__nteDodgeKeys = new AbortController(), events = [];
   abort.events = events;
+  abort.counter = [];
   for (const type of ['keydown','keyup']) window.addEventListener(type, e => {
+    if (e.isTrusted && e.code === 'KeyE' && !e.repeat) {
+      abort.counter.push({type, code:e.code, at:e.timeStamp});
+      if (abort.counter.length > 2) abort.counter.shift();
+    }
     if (!e.isTrusted || !['KeyD','ShiftLeft'].includes(e.code)) return;
     events.push({type, code:e.code, at:e.timeStamp, target:e.target?.id || e.target?.tagName,
                  location:e.location, repeat:e.repeat});
     if (events.length > 6) events.shift();
+  }, {capture:true, signal:abort.signal});
+  window.addEventListener('mousedown', e => {
+    if (e.isTrusted && e.button === 0) abort.attack = [{type:'mousedown', code:'left', at:e.timeStamp}];
   }, {capture:true, signal:abort.signal});
 }"""
 
@@ -27,6 +35,14 @@ async def dodge_key_receipt(page):
     delivered = [(e["type"], e["code"]) for e in events if not e["repeat"]] == expected
     lead = round(events[1]["at"] - events[0]["at"], 1) if delivered and len(events) == len(expected) else None
     return {"browser_sequence_verified": delivered, "browser_events": events, "direction_to_shift_ms": lead}
+
+
+async def counter_key_receipt(page, action, earliest_ms):
+    key = "counter" if action.kind == "skill" else "attack"
+    events = await page.evaluate("key => window.__nteDodgeKeys?.[key]?.splice(0) || []", key)
+    expected = ["keydown", "keyup"] if key == "counter" else ["mousedown"]
+    delivered = [e["type"] for e in events] == expected and events[0]["at"] >= earliest_ms
+    return {"browser_sequence_verified": delivered, "browser_events": events}
 
 
 PARTY_COLUMNS = ((.13, .30), (.30, .50), (.50, .72), (.72, .92))

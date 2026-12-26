@@ -4,15 +4,16 @@ import asyncio
 import os
 import time
 from asyncio import Lock
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict, dataclass, field
 
 import numpy as np
 import psutil
 
-from cloud_nte.game.combat.audio_dodge import AudioDodge, close_reader
+from cloud_nte.game.combat.audio_dodge import CUE_TTL, AudioDodge, close_reader
 from cloud_nte.game.combat.combat_observer import CombatObserver
 from cloud_nte.game.combat.combat_resume import CombatResume
+from cloud_nte.game.combat.combat_trace import CombatTrace
 from cloud_nte.game.combat.mechanic_adapters import create_adapter
 from cloud_nte.game.combat.rotation import Decision, RotationPlanner, reaction_neighbors
 from cloud_nte.game.combat.skill_mechanics import SkillTakeover
@@ -43,6 +44,25 @@ def percentiles(values):
     )
 
 
+@asynccontextmanager
+async def cue_lock(lock, detected_at):
+    """Expire while waiting, never time out halfway through a held key."""
+    remaining = detected_at + CUE_TTL - time.monotonic()
+    if remaining <= 0:
+        yield False
+        return
+    try:
+        async with asyncio.timeout(remaining):
+            await lock.acquire()
+    except TimeoutError:
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        lock.release()
+
+
 @dataclass
 class DepletionWatch:
     """Require repeated evidence for the same teammate, not alternating dim icons."""
@@ -71,7 +91,12 @@ async def fight(
     strict_party_read=False,
 ):
     from cloud_nte.core.remote_catalog import load_cached_catalog
-    from cloud_nte.game.combat.automatic_combat import DODGE_KEYS, dodge_key_receipt, execute_input
+    from cloud_nte.game.combat.automatic_combat import (
+        DODGE_KEYS,
+        counter_key_receipt,
+        dodge_key_receipt,
+        execute_input,
+    )
     from cloud_nte.game.combat.combat import battle_active, encounter_progress
     from cloud_nte.game.common.targets import engage_visible_enemy
 
@@ -140,6 +165,7 @@ async def fight(
         observed = (observer.last_at - observer.first_at) if observer.frames > 1 else 0
         return {
             **stats,
+            "expired_audio_cues": stats["expired_audio_cues"] + getattr(getattr(sound, "executor", None), "expired", 0),
             "profiles": planner.profile_metadata,
             **({"protagonist_suggestion": planner.protagonist_suggestion}
                if getattr(planner, "protagonist_suggestion", None) else {}),
@@ -182,6 +208,10 @@ async def fight(
                 "audio": {"windows": sound.windows, "non_silent": sound.non_silent, "hits": sound.hits, "cue_hits": dict(sound.cue_hits),
                           "source": sound.audio_path, "status": sound.status},
                 "capture_source": observer.latest.source if observer.latest else None,
+                **({"diagnostics": {**trace.summary(),
+                                    "critical_reads": getattr(observer, "critical_reads", 0),
+                                    "critical_confirmed": getattr(observer, "critical_confirmed", 0),
+                                    "duplicate_windows": getattr(sound, "duplicates", 0)}} if trace else {}),
             },
         }
 
@@ -193,28 +223,37 @@ async def fight(
     audio_priority = False
     last_dodge_sent = -10.0
     input_lock = getattr(observer, "input_lock", None) or Lock()
-    want_receipt = bool((getattr(game.ctx, "diagnostics", None) or {}).get("dodge_receipt"))
+    want_receipt = (getattr(game.ctx, "diagnostics", None) or {}).get("dodge_receipt") is True
+    trace = CombatTrace(start) if want_receipt else None
+    if trace:
+        sound.trace = trace
+
+    cancelled = getattr(game.ctx, "cancel_requested", None)
+
+    def audio_blocked():
+        tiles, hud = observer.latest, observer.hud
+        if cancelled and cancelled():
+            return "已请求停止"
+        if getattr(observer, "error", None) or observer.outcome:
+            return "战斗已结束或观察异常"
+        if takeover is not None:
+            return "特殊技能接管中"
+        if resume.pending_at is not None or resume.dialog_seen:
+            return "战斗画面恢复中"
+        if hud is not None and hud.health_ratio == 0:
+            return "当前角色已倒下"
+        if tiles is None or time.monotonic() - tiles.captured_at > 2.5:
+            return "战斗帧已过期"
+        if not observer.gate:
+            return "非战斗有效画面"
+        return None
 
     async def on_audio_cue(kind, detected_at, cue_score, _all_scores):
-        # Audio actions preempt normal rotation and own the input lock so
-        # pending basic attacks or switch checks cannot delay dodge/counter.
         nonlocal dodging, audio_priority, last_dodge_sent, pending_skill
-        tiles, hud = observer.latest, observer.hud
-        now = time.monotonic()
-        reason = None
-        if getattr(observer, "error", None) or observer.outcome:
-            reason = "战斗已结束或观察异常"
-        elif takeover is not None:
-            reason = "特殊技能接管中"
-        elif resume.pending_at is not None:
-            reason = "战斗画面恢复中"
-        elif hud is not None and hud.health_ratio == 0:
-            reason = "当前角色已倒下"
-        elif tiles is None or now - tiles.captured_at > 2.5:
-            reason = "战斗帧已过期"
-        elif hud is None and not observer.gate:
-            reason = "非战斗有效画面"
-        if reason is not None:
+
+        def suppressed(reason):
+            if trace:
+                trace.update(detected_at, "suppressed", reason=reason)
             game.ctx.log(
                 f"声音{'闪避' if kind == 'dodge' else '反击'}已抑制：{reason}（匹配度 {cue_score:.3f}）"
             )
@@ -225,23 +264,31 @@ async def fight(
                 reason=reason,
                 score=round(cue_score, 4),
             )
-            return
+
+        def expired():
+            stats["expired_audio_cues"] += 1
+            if trace:
+                trace.update(detected_at, "expired")
+            event("audio_cue_expired", "提示音匹配距今超过 250 毫秒，已跳过过期闪避或反击",
+                  cue=kind, age_ms=round((time.monotonic() - detected_at) * 1000))
+
+        if reason := audio_blocked():
+            return suppressed(reason)
         audio_priority = True
+        if trace:
+            requested_at = time.monotonic()
         try:
-            async with input_lock:
+            async with cue_lock(input_lock, detected_at) as acquired:
+                if not acquired:
+                    return expired()
                 dodging = True
+                if trace:
+                    locked_at = time.monotonic()
                 try:
-                    if (
-                        getattr(observer, "error", None)
-                        or observer.outcome
-                        or takeover is not None
-                        or resume.pending_at is not None
-                    ):
-                        return
+                    if reason := audio_blocked():
+                        return suppressed(reason)
                     hud = observer.hud
                     now = time.monotonic()
-                    if hud is not None and hud.health_ratio == 0:
-                        return
                     active_slot = (
                         hud.active_slot
                         if hud and hud.active_slot in planner.slots
@@ -255,6 +302,10 @@ async def fight(
                         has_e_mechanic = bool(slot_state and slot_state.profile.mechanics.get("e"))
                         e_ready = bool(
                             hud
+                            and hud.active_slot == active_slot
+                            and hud.health_ratio
+                            and planner.pending_switch is None
+                            and now - observer.latest.captured_at <= .35
                             and hud.skill.ready
                             and slot_state
                             and not has_e_mechanic
@@ -286,12 +337,11 @@ async def fight(
                                 cause="audio_counter_attack",
                             )
                     dispatch_at = time.monotonic()
-                    if dispatch_at - detected_at > .25:
-                        stats["expired_audio_cues"] += 1
-                        event("audio_cue_expired", "提示音匹配距今超过 250 毫秒，已跳过过期闪避或反击",
-                              cue=kind, age_ms=round((dispatch_at - detected_at) * 1000))
-                        return
+                    if dispatch_at - detected_at > CUE_TTL:
+                        return expired()
                     if await execute_input(game, action) is False:
+                        if trace:
+                            trace.update(detected_at, "cancelled")
                         return
                     sent = time.monotonic()
                     if kind == "counter":
@@ -306,13 +356,20 @@ async def fight(
                         if pending_skill:
                             stats["unconfirmed_skill_inputs"] += 1
                         pending_skill = (active_slot, action.key, dispatch_at)
+                        if trace:
+                            trace.skill(active_slot, action.key, dispatch_at)
                         planner.sent(action, sent)
                         stats["skill_inputs"] += 1
-                    receipt = (
-                        await dodge_key_receipt(key_observer)
-                        if (action.kind == "dodge" and key_observer and want_receipt)
-                        else {}
-                    )
+                    receipt = {}
+                    if trace and key_observer:
+                        if action.kind == "dodge":
+                            receipt = await dodge_key_receipt(key_observer)
+                        else:
+                            earliest = dispatch_at * 1000 - trace.offset_ms - trace.uncertainty_ms
+                            receipt = await counter_key_receipt(key_observer, action, earliest)
+                        receipt.update(trace.sent(
+                            detected_at, requested_at, locked_at, dispatch_at, sent, action, receipt,
+                        ))
                     hit_ms = round(1000 * (dispatch_at - detected_at), 1)
                     game.ctx.log(
                         f"排轴输入：{action.reason}（匹配度 {cue_score:.3f}，响应 {hit_ms:.0f}ms）"
@@ -324,7 +381,7 @@ async def fight(
                         action=action.kind,
                         key=action.key,
                         score=round(cue_score, 4),
-                        hit_to_dispatch_ms=hit_ms,
+                        hit_to_dispatch_ms=receipt.pop("hit_to_dispatch_ms", hit_ms),
                         dispatch_monotonic=dispatch_at,
                         dispatch_to_return_ms=round(1000 * (sent - dispatch_at), 1),
                         boss_gate=observer.gate,
@@ -351,16 +408,25 @@ async def fight(
             if audio_enabled and want_receipt and getattr(game.browser, "page", None) is not None:
                 key_observer = game.browser.page
                 await key_observer.evaluate(DODGE_KEYS)
+                await trace.calibrate(key_observer)
             game.audio_interrupt = sound.interrupt if audio_enabled else None
+            sound.blocked = audio_blocked
             listener = asyncio.create_task(
                 sound.listen(game, on_cue=on_audio_cue if audio_enabled else None)
             )
         await observer.start()
+        if listener:
+            # Start sampling before the first rotation action, even with a pre-warmed HUD.
+            await asyncio.sleep(0)
         while time.monotonic() - start < config.timeout_seconds:
+            if cancelled and cancelled():
+                raise asyncio.CancelledError
             observer.check()
             if listener and listener.done():
                 listener.result()
             if dodging or audio_priority or sound.interrupt.is_set():
+                if trace:
+                    trace.mark("audio")
                 await asyncio.sleep(.01)
                 continue
             now = time.monotonic()
@@ -378,6 +444,8 @@ async def fight(
                 return result
             tiles, hud = observer.latest, observer.hud
             if takeover is not None:
+                if trace:
+                    trace.mark("special")
                 reading = observer.mechanic_reading
                 if hud and hud.health_ratio == 0:
                     raise TaskError("combat_party_down", "特殊技能期间已确认倒下，停止输入后恢复")
@@ -439,9 +507,13 @@ async def fight(
                 continue
             # A recovery click must be followed by two fresh, normal frames.
             if resume.pending_at is not None:
+                if trace:
+                    trace.mark("recovery")
                 await asyncio.sleep(0.02)
                 continue
             if dodging or audio_priority or sound.interrupt.is_set():
+                if trace:
+                    trace.mark("audio")
                 await asyncio.sleep(0.01)
                 continue
             # Unknown combat state or old frames suspend input immediately.
@@ -452,6 +524,9 @@ async def fight(
                 or not observer.gate
                 or now - tiles.captured_at > max_age
             ):
+                if trace:
+                    trace.mark("stale_frame" if tiles is None or now - tiles.captured_at > max_age
+                               else "gate" if not observer.gate else "missing_hud")
                 await asyncio.sleep(0.02)
                 continue
             if (not strict_party_read and len(names) < 4 and hud.active_slot is not None
@@ -461,6 +536,8 @@ async def fight(
                     game.ctx.log(f"战斗画面已确认 {slot} 号位，{name} 使用通用策略继续战斗")
                 names = planner.names
             if hud.active_slot not in planner.slots or hud.health_ratio is None:
+                if trace:
+                    trace.mark("missing_hud")
                 missing_since = missing_since or now
                 if now - missing_since > 12:
                     raise TaskError("combat_hud_unreadable", "角色或生命值画面持续不明，停止排轴")
@@ -494,6 +571,8 @@ async def fight(
                                 and not audio_priority and not sound.interrupt.is_set())
 
                     async with input_lock:
+                        if trace:
+                            trace.mark("search")
                         found = await engage_visible_enemy(game, still_active=still_active)
                     stats["target_searches"] += 1
                     event("target_search", f"击败计数停在 {count[0]}/{count[1]}，重新搜索敌人",
@@ -504,6 +583,8 @@ async def fight(
                 if planner.pending_switch == hud.active_slot:
                     stats["switches_confirmed"] += 1
                     switch_confirmed_at = now
+                    if trace:
+                        trace.confirm_switch(hud.active_slot, now)
                     latency.confirm_effect(tiles.captured_at)
                     event(
                         "switch_confirmed",
@@ -538,6 +619,8 @@ async def fight(
                     and not reading.ready
                 ):
                     stats["cooldown_transitions"] += 1
+                    if trace:
+                        trace.cooldown(tiles.captured_at)
                     latency.confirm_effect(tiles.captured_at)
                     pending_skill = None
                 elif now - sent_at > 2 or hud.active_slot != slot:
@@ -568,9 +651,14 @@ async def fight(
                     details={"requested_slot": decision.slot, "observed_slot": hud.active_slot},
                 )
             if decision.kind == "wait":
+                if trace:
+                    trace.mark("switch_wait" if planner.pending_switch else
+                               "settle" if now < planner.settle_until else "cadence")
                 await asyncio.sleep(0.02)
                 continue
             if input_lock.locked():
+                if trace:
+                    trace.mark("input_lock")
                 # A field camera sweep or audio action owns the input. Replan
                 # on the next observation instead of queueing a stale attack.
                 await asyncio.sleep(.02)
@@ -586,6 +674,8 @@ async def fight(
                 elif decision.cause == "switch_deferred":
                     event("switch_deferred", decision.reason, active_slot=decision.slot)
                 input_at = time.monotonic()
+                if trace:
+                    trace.mark("input_" + decision.kind)
                 input_ages.append((input_at - tiles.captured_at) * 1000)
                 if decision.kind in {"attack", "jump_attack", "heavy_attack"}:
                     if last_attack is not None:
@@ -616,6 +706,11 @@ async def fight(
                 if await execute_input(game, decision) is False:
                     continue
                 t_input_sent = time.monotonic()
+                if trace:
+                    if decision.kind == "switch":
+                        trace.switch(decision.slot, input_at, decision.cause)
+                    elif decision.kind == "skill":
+                        trace.skill(decision.slot, decision.key, input_at)
                 latency.record_cycle(
                     t_frame=t_frame,
                     t_detect=t_detect,

@@ -290,6 +290,9 @@ class CombatObserver:
         self.first_at = self.last_at = None
         self.missing_since = None
         self.health_cache = None
+        self.critical_task = self.critical_frame = self.critical_health = None
+        self.next_critical_read = 0.
+        self.critical_reads = self.critical_confirmed = 0
         self.ocr_task = None
         self.signals = SignalWatch()
         self.recognition_ms = []
@@ -326,6 +329,8 @@ class CombatObserver:
         await asyncio.gather(*self.tasks, return_exceptions=True)
         if self.ocr_task is not None:
             await asyncio.gather(self.ocr_task, return_exceptions=True)
+        if self.critical_task is not None:
+            await asyncio.gather(self.critical_task, return_exceptions=True)
         await self.source.close()
 
     def check(self):
@@ -351,6 +356,44 @@ class CombatObserver:
                 return False
         return True
 
+    def refine_critical_health(self, tiles, reading):
+        # 34/21918 HP on the Inquisitor renders less than one pixel of fill.
+        # Never infer health from an empty bar. Read its number only when the
+        # same known portrait also lacks its HP arc on consecutive frames.
+        slot, now = reading.active_slot, tiles.captured_at
+        if self.critical_task is not None and self.critical_task.done():
+            self.critical_task.result()
+            self.critical_task = None
+        if (reading.health_ratio is not None or slot is None
+                or reading.party_usable[slot - 1] is not False):
+            self.critical_frame = self.critical_health = None
+            return reading
+        if self.critical_frame is None or self.critical_frame[0] != slot:
+            self.critical_frame = (slot, now)
+            self.critical_health = None
+            return reading
+        if (self.critical_task is None and now >= self.next_critical_read
+                and now - self.critical_frame[1] >= .08):
+            self.next_critical_read = now + .8
+            self.critical_task = asyncio.create_task(self._read_critical(tiles, self.critical_frame))
+        if self.critical_health is not None:
+            hp, maximum, at = self.critical_health
+            if 0 < now - at <= .9:
+                return replace(reading, hp=hp, hp_max=maximum)
+        return reading
+
+    async def _read_critical(self, tiles, key):
+        self.ocr_calls += 1
+        self.critical_reads += 1
+        result = await asyncio.to_thread(self.game.vision.text, tiles.tile("health"))
+        if key != self.critical_frame:
+            return
+        hits = text_hits(result, "health")
+        hp, maximum = parse_health([hit for hit in hits if hit.score >= .9])
+        if hp is not None and 0 < hp <= maximum * .03:
+            self.critical_confirmed += 1
+            self.critical_health = (hp, maximum, tiles.captured_at)
+
     async def _produce(self):
         next_guard, last_new = 0.0, time.monotonic()
         try:
@@ -365,6 +408,7 @@ class CombatObserver:
                     self.latest = tiles
                     recognition_at = time.perf_counter()
                     reading = self.signals.update(tiles, observe_fast(tiles))
+                    reading = self.refine_critical_health(tiles, reading)
                     if self.mechanic_adapter:
                         self.mechanic_reading = self.mechanic_adapter.observe(tiles, reading)
                     if reading.health_approximate and self.health_cache:
