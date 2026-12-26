@@ -24,7 +24,7 @@ export function frequencyHint(kind: string, group: ModuleFrequency) {
   if (kind === 'pearls') return '建议周三、周六收取'
   if (kind === 'auction') return '无本分红、盈利优先或红品优先'
   if (kind === 'anomaly_chess') return '分解者最强之盾或棉绒绒最强之矛蓝图'
-  if (kind === 'trackless_realm') return '特别路线查漏补星 · 原队或自定义 · 默认只读预演'
+  if (kind === 'trackless_realm') return '特别路线自动补星 · 跳过满星 · 默认沿用原队、不加 Buff'
   return ''
 }
 

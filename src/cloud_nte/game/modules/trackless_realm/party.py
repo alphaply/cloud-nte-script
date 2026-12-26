@@ -1,7 +1,7 @@
 """Allocate complete teams jointly, then resolve rotations for the chosen four slots."""
 
 from dataclasses import dataclass
-from itertools import combinations, permutations
+from itertools import combinations, permutations, zip_longest
 from typing import Literal
 
 from pydantic import Field
@@ -11,7 +11,7 @@ from cloud_nte.planning.auto_rotation import AutoTeamScheduler, TeamPlan, team_a
 from cloud_nte.planning.combat_profiles import CharacterProfile, ProfilePack, builtin_profiles
 
 from .config import LANE_LABELS, Lane, RealmModel, RosterMember, TracklessRealmConfig
-from .snapshot import Members, RealmSnapshot
+from .snapshot import Lineup, RealmSnapshot
 
 
 @dataclass(frozen=True)
@@ -57,7 +57,7 @@ class Strategy:
 
 
 class LaneParty(RealmModel):
-    members: Members
+    members: Lineup
     preset: int | None
     unchanged: bool
     main: str | None
@@ -164,7 +164,9 @@ def _allocate(candidates: dict[Lane, list[_Candidate]]) -> dict[Lane, _Candidate
     options = [_Options(candidates[lane]) for lane in lanes]
     for count in range(2, len(lanes) + 1):
         for group in combinations(options, count):
-            if len(set().union(*(opt.by_name for opt in group))) < 4 * count:
+            if len(set().union(*(opt.by_name for opt in group))) < sum(
+                len(opt.ranked[0].members) for opt in group
+            ):
                 return {}
     names = {n: 1 << i for i, n in enumerate(sorted(set().union(*(o.by_name for o in options))))}
     seen = set()
@@ -251,6 +253,33 @@ def solve_parties(
     current = {
         lane: tuple(map(canonical, view.lane_info(lane).current or ())) for lane in view.lanes
     }
+    if config.team_mode == "game":
+        # Never choose, reorder or fill an original team. A missing portrait only
+        # affects the corresponding skill profile, not access to the challenge.
+        for lane, lineup in current.items():
+            members = list(lineup) or [
+                f"未知槽位{slot}·{lane}" for slot in view.lane_info(lane).occupied_slots
+            ]
+            if not members:
+                result.conflicts.append(f"{LANE_LABELS[lane]}尚未读取到原队，请在游戏内配队")
+                continue
+            message = f"直接沿用原队 {len(members)} 人"
+            unknown = sum(name.startswith("未知槽位") for name in members)
+            if unknown:
+                message += f"，{unknown} 个未识别槽位使用通用轮转"
+            result.teams[lane] = LaneParty(
+                members=members,
+                preset=next((n for n, row in presets.items() if row == lineup), None),
+                unchanged=True,
+                main=None,
+                score=0,
+                breakdown={},
+                rotation=strategy.plan(members, None),
+                elements=[elements[n] for n in members if n in elements],
+                verification="current",
+                verification_message=message,
+            )
+        return result
     unresolved = {
         lane for lane in view.lanes if not current[lane] and view.lane_info(lane).occupied_slots
     }
@@ -278,13 +307,19 @@ def solve_parties(
             fixed[lane] = presets.get(team.preset, ())
         if lane in fixed:
             members = fixed[lane]
-            if len(members) != 4:
+            if not members or (
+                len(members) != 4
+                and (
+                    team.mode != "keep"
+                    or view.lane_info(lane).occupied_slots != list(range(1, len(members) + 1))
+                )
+            ):
                 result.conflicts.append(
                     f"{label}未读清第 {team.preset} 队的四人"
                     if team.preset
-                    else f"{label}未确认当前四人，请核对原队是否配满且角色可在第 1–6 队预设中识别"
+                    else f"{label}未确认当前出战成员，请核对原队槽位与角色列表"
                 )
-            elif len(set(members)) != 4:
+            elif len(set(members)) != len(members):
                 result.conflicts.append(f"{label}队内有重复角色或别名")
             elif team.preferred_main_dps and canonical(team.preferred_main_dps) not in members:
                 result.conflicts.append(f"{label}指定主输出不属于本队")
@@ -333,7 +368,7 @@ def solve_parties(
         def consider(row, slot=None):
             names = set(row)
             if (
-                len(names) != 4
+                len(names) != (len(current[lane]) if team.mode == "keep" else 4)
                 or names & (excluded | reserved)
                 or not names.issuperset(locks[lane])
                 or any(n and n != row[i] for i, n in enumerate(slots))
@@ -417,10 +452,12 @@ def solve_parties(
         if missing := set(item.members) - owned:
             result.warnings.append(f"{LANE_LABELS[lane]}待核实拥有{'、'.join(sorted(missing))}")
         differences = [
-            i for i, (old, new) in enumerate(zip(current[lane], item.members), 1) if old != new
+            i
+            for i, (old, new) in enumerate(zip_longest(current[lane], item.members), 1)
+            if current[lane] and old != new
         ]
         if item.unchanged:
-            status, message = "current", "原队四槽顺序一致，直接沿用"
+            status, message = "current", f"原队 {len(item.members)} 人与槽位顺序一致，直接沿用"
         elif not item.preset:
             status, message = "manual", "没有同序满员预设，请先在游戏内配好同序四人队"
             result.warnings.append(LANE_LABELS[lane] + message)

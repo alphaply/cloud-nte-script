@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from cloud_nte.game.common.visual import FULL, GameFrame, TextHit
-from cloud_nte.game.modules.trackless_realm import navigation, picker, task, vision
+from cloud_nte.game.modules.trackless_realm import encounter, navigation, picker, task, vision
 from cloud_nte.game.modules.trackless_realm.config import LAYOUTS
 from cloud_nte.planning.plans import ModuleInstance, module_config
 from cloud_nte.planning.routine import RoutineConfig
@@ -74,7 +74,7 @@ def test_guide_pairs_route_station_and_ticket_with_exactly_its_own_button():
     screen.hits.remove(label("前往", 1727, 326))
     assert navigation.guide_card(screen, "permanent", now=MOMENT).button is None
     screen.hits.append(label("印鉴收集27/30", 1718, 268))
-    assert navigation.guide_card(screen, "permanent", now=MOMENT) is None
+    assert navigation.guide_card(screen, "permanent", now=MOMENT).total is None
 
 
 @pytest.mark.parametrize(
@@ -88,9 +88,15 @@ def test_guide_pairs_route_station_and_ticket_with_exactly_its_own_button():
         ("探索指南", "其他页面"),
     ],
 )
-def test_guide_never_uses_foreign_ordinal_or_unreadable_stamp(old, new):
+def test_guide_tolerates_noisy_subtitles_and_does_not_select_foreign_route(old, new):
     hits = [label(new, h.x * 1920, h.y * 1080) if h.text == old else h for h in cards()]
-    assert navigation.guide_card(vision.Scan(None, hits), "permanent", now=MOMENT) is None
+    card = navigation.guide_card(vision.Scan(None, hits), "permanent", now=MOMENT)
+    if old in {"节理环线", "探索指南"}:
+        assert card is None
+    else:
+        assert card.button == (1727 / 1920, 326 / 1080)
+        if "印鉴" in old:
+            assert card.total is None
 
 
 def test_countdown_date_must_be_stable_across_the_uncertainty_window():
@@ -105,8 +111,7 @@ def test_countdown_date_must_be_stable_across_the_uncertainty_window():
         "当前站序1/12印鉴收集3/36",
         "0分0秒",
     ):
-        with pytest.raises(TaskError, match="结束日期"):
-            vision.route_period("缄默环线", text, MOMENT)
+        assert vision.route_period("缄默环线", text, MOMENT) == ("缄默环线", None)
 
 
 PICKER_TABS = [label("角色列表", 156, 153), label("预设编队", 440, 153)]
@@ -175,6 +180,8 @@ def test_picker_aliases_and_order_are_cross_checked_across_presets():
     rows = picker.read_rows(as_picker(picker_frame()), set(range(1, 7)))
     teams = [SimpleNamespace(slot=i, members=[f"{i}{j}" for j in range(4)]) for i in (1, 2)]
     picker.verify_catalog(teams, {n: r.faces for n, r in rows.items()})
+    assert not picker.ambiguous_slots(teams, {n: r.faces for n, r in rows.items()})
+    assert picker.ambiguous_slots(teams, {1: rows[1].faces, 2: rows[1].faces}) == {1, 2}
     with pytest.raises(TaskError, match="无法区分"):
         picker.verify_catalog(teams, {1: rows[1].faces, 2: rows[1].faces})
     teams[1].members[0] = teams[0].members[1]
@@ -312,7 +319,9 @@ async def test_preflight_replay_reaches_preparation_with_no_team_change(tmp_path
     game = Replay(tmp_path, opened=opened)
     result = await task.trackless_realm(
         game,
-        RoutineConfig(trackless_realm={"route": "permanent", "team_mode": "custom"}),
+        RoutineConfig(
+            trackless_realm={"route": "permanent", "team_mode": "custom", "stop_after": "preview"}
+        ),
         collect_samples=True,
     )
     assert result.verified and game.page == "preparation"
@@ -394,7 +403,7 @@ async def test_station_replay_applies_real_picker_and_verifies_return_without_re
         game.events.append(("battle", lane))
         if not following:
             game.page = "return"
-        return 1
+        return encounter.LaneResult(1, 320, 10.5)
 
     monkeypatch.setattr(task, "fight_lane", fight)
     config = RoutineConfig(
@@ -492,7 +501,7 @@ async def test_webui_module_to_timed_two_team_challenge_and_fresh_return_ticket(
             "trackless_realm": {
                 "team_mode": "custom",
                 "buff_mode": "skip",
-                "max_attempts": 2,
+                "max_attempts": 1,
                 "stop_after": "station",
                 "lanes": {
                     "up": {"team": {"mode": "manual", "members": up, "preferred_main_dps": up[2]}},
@@ -512,7 +521,7 @@ async def test_webui_module_to_timed_two_team_challenge_and_fresh_return_ticket(
         confirmed.append((lane, team.members, team.main, following))
         if not following:
             game.page = "return"
-        return 2
+        return encounter.LaneResult(2, 298, 62.1)
 
     monkeypatch.setattr(task, "fight_lane", fight)
     result = await task.trackless_realm(game, routine)
@@ -532,6 +541,7 @@ async def test_existing_team_six_is_verified_and_kept_without_a_selection(tmp_pa
         trackless_realm={
             "route": "permanent",
             "team_mode": "custom",
+            "stop_after": "preview",
             "lanes": {"up": {"team": {"mode": "keep"}}},
         }
     )
@@ -584,6 +594,7 @@ async def test_custom_mode_reads_all_six_presets_even_on_empty_preparation(tmp_p
             trackless_realm={
                 "route": "permanent",
                 "team_mode": "custom",
+                "stop_after": "preview",
                 "lanes": {
                     "up": {"team": {"mode": "manual", "members": [f"队员6{j}" for j in range(4)]}}
                 },
@@ -604,6 +615,7 @@ async def test_explicit_station_still_previews_full_route_without_overwriting(tm
             "route": "permanent",
             "team_mode": "custom",
             "start": {"mode": "station", "station": 1},
+            "stop_after": "preview",
         }
     )
     result = await task.trackless_realm(game, config)
@@ -612,7 +624,7 @@ async def test_explicit_station_still_previews_full_route_without_overwriting(tm
 
 
 @pytest.mark.parametrize("total,full", [(30, False), (2, True)])
-async def test_station_marks_cannot_contradict_header_even_when_explicit(
+async def test_explicit_station_uses_visible_stamps_when_header_is_noisy(
     tmp_path, whitebox, total, full
 ):
     game = Replay(tmp_path, full=full)
@@ -626,9 +638,14 @@ async def test_station_marks_cannot_contradict_header_even_when_explicit(
             "stop_after": "station",
         }
     )
-    with pytest.raises(TaskError, match="与全线票头矛盾"):
-        await task.trackless_realm(game, config)
-    assert game.page == "route" and not game.events
+    nav = navigation.RealmNavigator(game, config.trackless_realm)
+    nav.total = (total, 30)
+    nav.route_name = nav.season = "节理环线"
+    ticket = await nav.select(1)
+    if full:
+        assert ticket is None and not game.events and nav.protected[1] == 3
+    else:
+        assert ticket.number == 1 and ticket.stars == 0 and game.page == "preparation"
 
 
 async def test_forced_logout_after_travel_disarms_without_another_input(tmp_path, whitebox):
@@ -640,3 +657,40 @@ async def test_forced_logout_after_travel_disarms_without_another_input(tmp_path
     assert err.value.code == "account_in_use" and err.value.status == "waiting_login"
     assert game.events[-1] == ("guide", "tap") and game.page == "interrupted"
     game.browser.input.release.assert_awaited()
+
+
+@pytest.mark.parametrize("unchanged,presses", [(0, 1), (1, 1), (2, 2), (4, 2)])
+async def test_guide_reselects_only_the_left_activity_tab_once_after_defeat(
+    monkeypatch, unchanged, presses
+):
+    game = SimpleNamespace(tap=AsyncMock(), press=AsyncMock())
+    nav = navigation.RealmNavigator(game, RoutineConfig().trackless_realm)
+    monkeypatch.setattr(navigation.asyncio, "sleep", AsyncMock())
+    nav.observe = AsyncMock(
+        side_effect=[
+            *(vision.Scan(None, DAILY) for _ in range(unchanged)),
+            vision.Scan(None, TABS),
+            vision.Scan(None, cards()),
+            vision.Scan(None, cards()),
+        ]
+    )
+    _, guide = await nav._guide(vision.Scan(None, DAILY))
+    assert guide.total == (36, 36)
+    assert [c.args for c in game.tap.await_args_list] == [
+        *[(0.055, 0.564)] * presses,
+        (1514 / 1920, 163 / 1080),
+    ]
+    game.press.assert_not_awaited()
+
+
+def test_lane_badge_can_cover_preset_corner_but_not_change_identity():
+    rng = np.random.default_rng(712)
+    portrait = rng.integers(45, 210, (70, 70, 3), dtype=np.uint8)
+    assigned = portrait.copy()
+    assigned[:17, :36] = (220, 10, 180)
+    assert picker.same_face(portrait, assigned) and picker.same_face(assigned, portrait)
+    assigned[22:46, 22:46] = (220, 10, 180)
+    assert not picker.same_face(portrait, assigned)
+    assigned = rng.integers(45, 210, portrait.shape, dtype=np.uint8)
+    assigned[17:53, 17:53] = portrait[17:53, 17:53]
+    assert not picker.same_face(portrait, assigned)

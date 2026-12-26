@@ -105,7 +105,7 @@ def page_bottom(screen: Scan):
             and 0.055 < h.x < 0.651
             and abs(h.y * 1080 - price_y) < 9
             and re.fullmatch(
-                r"(?:50|100|200|当前|已拥有|终点站|第.{1,3}站)", normalized_text(h.text)
+                r"(?:50|100|200|当前|已拥有|未使用|终点站|第.{1,3}站)", normalized_text(h.text)
             )
             is not None
             for h in screen.hits
@@ -137,11 +137,17 @@ def gallery_items(screen: Scan, bottom: bool) -> list[SupplyItem]:
             owner = _badge_owner(image, x + 51, y + 55)
             if owner or not tabs(screen):
                 result.append(SupplyItem(**base, owned=True, equipped=owner or "up"))
-        elif state == "已拥有":
+        elif state in ("已拥有", "未使用"):
             result.append(SupplyItem(**base, owned=True))
         elif re.fullmatch(r"(?:终点站|始发站|第.{1,3}站)", state):
             result.append(SupplyItem(**base, owned=True, locked=True, used_at=state))
     return result
+
+
+def matches_card(screen: Scan, bottom: bool, expected: SupplyItem) -> bool:
+    # The diagnostic console reloads code at safe read boundaries. Match all
+    # fields, even when the verified card was read by the previous model class.
+    return any(card.model_dump() == expected.model_dump() for card in gallery_items(screen, bottom))
 
 
 def combine_items(*pages):
@@ -188,13 +194,22 @@ def detail(screen: Scan, view, lane: Lane, name: SupplyId) -> SupplyDetail | Non
             if 0.7 < h.x < 0.95
             and 0.91 < h.y < 0.965
             and h.score >= 0.93
-            and normalized_text(h.text) in ("兑换", "装备", "卸下")
+            and normalized_text(h.text) in ("兑换", "装备", "卸下", "使用")
         ),
         None,
     )
-    if not button or screen.text(ACTION) != normalized_text(button.text):
+    if not button:
         return None
     action = normalized_text(button.text)
+    if action == "使用" or (action == "卸下" and screen.text(ACTION) == "回收卸下"):
+        # After exchange the left button is 回收 (refund). Its amount is
+        # not a second price. Only the right-hand 使用 equips this card.
+        if button.x < 0.845 or screen.text(ACTION) != "回收" + action:
+            return None
+        if action == "使用":
+            action = "装备"
+    elif screen.text(ACTION) != action:
+        return None
     value = screen.text(COST)
     if action == "兑换":
         icon = reference_pixels(screen.frame)[935:977, 1520:1584, :3]

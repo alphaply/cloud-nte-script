@@ -202,21 +202,16 @@ async def test_bounded_equipment_requires_receipt_balance_and_fresh_badge(
 
     def before_submit():
         assert game.tap.await_count == 1
-        journal.begin("supply", lane="up", buff_id=pick.selected, cost=pick.cost)
+        journal.record("supply", lane="up", buff_id=pick.selected, planned_cost=pick.cost)
 
     verified = await nav.apply_supply(view, "up", pick, spent=0, before_submit=before_submit)
     assert game.tap.await_count == 2 and verified.feathers == 1000 - cost
-    assert verified.supplies[0].equipped == "up" and journal.period.pending
-    # Loss of the process after the input cannot replay the exchange.
-    assert not RealmJournal(path, cfg, view).reconcile()
-    wrong = verified.model_copy(update={"feathers": 999 - cost})
-    interrupted = RealmJournal(path, cfg, wrong)
-    assert not interrupted.reconcile()
-    with pytest.raises(TaskError, match="待核对"):
-        interrupted.begin("challenge")
+    assert verified.supplies[0].equipped == "up"
+    # A restarted run plans from the game, not an interrupted log entry.
     resumed = RealmJournal(path, cfg, verified)
-    assert resumed.reconcile() and resumed.period.pending is None
-    assert resumed.period.history[-1].planned_cost == cost
+    assert resumed.period.history[-2].planned_cost == cost
+    after_pick = solve_supplies(cfg, resumed.period.snapshot, PartySolution()).picks["up"]
+    assert after_pick.previous == pick.selected and not after_pick.cost
 
 
 @pytest.mark.parametrize(
@@ -279,3 +274,202 @@ async def test_supply_limits_never_submit_on_stale_or_unauthorized_selection(tmp
         )
     submit.assert_not_called()
     assert game.tap.await_count == int(issue in {"stale", "after_selection"})
+
+
+@pytest.mark.parametrize("stage", ["auto", "inventory"])
+async def test_rechecking_a_submitted_exchange_never_resends_it(tmp_path, monkeypatch, stage):
+    before = panel()
+    cfg = config()
+    game = game_stub(tmp_path)
+    nav = navigation.RealmNavigator(game, cfg)
+    monkeypatch.setattr(navigation.asyncio, "sleep", AsyncMock())
+    view = view_of(before)
+    pick = solve_supplies(cfg, view, PartySolution()).picks["up"]
+    nav._open_supplies = AsyncMock(return_value=before)
+    bought = panel(states={0: "已拥有"}, action="装备", balance=800)
+    equipped = panel(states={0: "up"}, action="卸下", balance=800)
+    wait_reads = [before, before, TaskError("trackless_stale", "短时画面遮挡")]
+    if stage == "inventory":
+        wait_reads.extend([bought, bought])
+    nav.observe = AsyncMock(side_effect=[*wait_reads, equipped, equipped])
+    nav._leave_supplies = AsyncMock(return_value=view_of(equipped, slot="occupied"))
+    submit = Mock()
+    with pytest.raises(TaskError, match="遮挡"):
+        await nav.apply_supply(view, "up", pick, spent=0, before_submit=submit)
+    assert nav.submitted_supply and game.tap.await_count == 2
+    changed = view.model_copy(update={"station": 2})
+    with pytest.raises(TaskError, match="当前页面与刚提交的补给不同"):
+        await nav.apply_supply(changed, "up", pick, spent=0, before_submit=submit)
+    assert game.tap.await_count == 2
+    verified = await nav.apply_supply(view, "up", pick, spent=0, before_submit=submit)
+    submit.assert_called_once_with()
+    nav._open_supplies.assert_awaited_once()
+    assert game.tap.await_count == (3 if stage == "inventory" else 2)
+    assert nav.submitted_supply is None and verified.feathers == 800
+    assert verified.supplies[0].equipped == "up"
+
+
+def test_two_explicit_passives_share_one_budget_and_keep_all_terminal_badges():
+    top = panel(special=True, balance=700, states={9: "终点站", 10: "终点站", 11: "终点站"})
+    bottom = panel(special=True, balance=700, bottom=True)
+    view = snapshot(
+        route="limited",
+        season="缄默环线@20270108",
+        station=8,
+        stars=3,
+        feathers=700,
+        supply_station=True,
+        info={
+            lane: {"current": PRESETS[i]["members"], "supply_slot": "empty"}
+            for i, lane in enumerate(["up", "down"])
+        },
+        supplies=gallery.combine_items(
+            gallery.gallery_items(top, False), gallery.gallery_items(bottom, True)
+        ),
+    )
+    cfg = config(
+        route="limited",
+        policy={"feather_budget": 100, "allow_replace": True, "exchange": True},
+        lanes={
+            "up": {"buff": {"mode": "specific", "selected": "轨外谐音-攻击力", "on_miss": "pause"}},
+            "down": {
+                "buff": {"mode": "specific", "selected": "轨外谐音-暴击率", "on_miss": "pause"}
+            },
+        },
+    )
+    locked = [i for i in view.supplies if i.locked]
+    assert (
+        len(view.supplies) == 29 and len(locked) == 3 and all(i.used_at == "终点站" for i in locked)
+    )
+    solution = solve_supplies(cfg, view, PartySolution())
+    assert not solution.conflicts and solution.reserved_feathers == 100
+    assert [(p.selected, p.cost) for p in solution.picks.values()] == [
+        ("轨外谐音-攻击力", 50),
+        ("轨外谐音-暴击率", 50),
+    ]
+    assert solve_supplies(cfg, view, PartySolution(), spent=50).conflicts
+    cfg.lanes.up.buff.selected = "异能协奏-伤害增加"
+    assert solve_supplies(cfg, view, PartySolution()).picks["up"].pause
+
+
+async def test_diagnostic_supply_comparison_only_uses_empty_slots(tmp_path):
+    cfg = config()
+    view = view_of(panel(states={1: "up"}), slot="occupied")
+    pick = solve_supplies(cfg, view, PartySolution()).picks["up"]
+    game = game_stub(tmp_path)
+    nav = navigation.RealmNavigator(game, cfg)
+    nav.retest_full_star = True
+    submit = Mock()
+    with pytest.raises(TaskError, match="未授权换装"):
+        await nav.apply_supply(view, "up", pick, spent=0, before_submit=submit)
+    game.tap.assert_not_called()
+    submit.assert_not_called()
+
+
+def test_matching_card_compares_every_field_across_a_read_only_hot_reload():
+    from types import SimpleNamespace
+
+    current = panel()
+    card = gallery.gallery_items(current, False)[0]
+    previous = SimpleNamespace(model_dump=card.model_dump)
+    assert gallery.matches_card(current, False, previous)
+    assert not gallery.matches_card(panel(states={0: "已拥有"}), False, previous)
+    assert not gallery.matches_card(current, False, card.model_copy(update={"price": 50}))
+    assert not gallery.matches_card(current, False, card.model_copy(update={"locked": True}))
+
+
+@pytest.mark.parametrize("occupied", [True, False])
+def test_terminal_display_and_solver_never_plan_writes_for_protected_equipment(occupied):
+    view = view_of(
+        panel(states={1: "up"} if occupied else {}), slot="occupied" if occupied else "empty"
+    )
+    view.terminal = True
+    cfg = config()
+    cfg.lanes.up.buff.on_miss = "pause"
+    plan = solve_supplies(cfg, view, PartySolution())
+    pick = plan.picks["up"]
+    assert pick.previous == pick.selected
+    assert bool(pick.selected) is occupied
+    assert not plan.reserved_feathers and pick.pause and plan.conflicts
+    assert "终点站" in pick.reasons[0]
+
+
+def test_read_only_roster_includes_observed_characters_but_not_generic_slots(client):
+    response = client.post(
+        PREVIEW,
+        json={
+            "snapshot": {
+                "route": "limited",
+                "station": 7,
+                "lanes": ["up"],
+                "info": {"up": {"current": ["新角色甲", "未知槽位2·up", "新角色乙", "新角色丙"]}},
+            }
+        },
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert set(result["characters"]) >= {"新角色甲", "新角色乙", "新角色丙"}
+    assert not any(name.startswith("未知槽位") for name in result["characters"])
+    assert result["parties"]["teams"]["up"]["members"][1] == "未知槽位2·up"
+
+
+@pytest.mark.parametrize("bottom", [False, True])
+async def test_partial_supply_scroll_finishes_only_on_current_tab(tmp_path, bottom):
+    game = game_stub(tmp_path)
+    game.scroll = AsyncMock()
+    nav = navigation.RealmNavigator(game, config())
+    start = panel(bottom=not bottom)
+    view = view_of(panel())
+    partial = panel()
+    partial.frame.pixels[202:252, 1300:1306] = 0
+    final = panel(bottom=bottom)
+    nav.observe = AsyncMock(side_effect=[partial, final, final])
+    assert await nav._supply_page(view, "up", start, bottom) == final
+    direction = 1 if bottom else -1
+    assert [call.args[0] for call in game.scroll.await_args_list] == [
+        1440 * direction,
+        600 * direction,
+    ]
+    game.tap.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "state,button,action", [("未使用", "使用", "装备"), ("up", "卸下", "卸下")]
+)
+def test_post_exchange_uses_right_action_and_never_clicks_refund(state, button, action):
+    screen = panel(states={0: state}, action="回收", balance=650)
+    screen.hits[:] = [h for h in screen.hits if h.text != "回收"]
+    screen.hits.extend(
+        [label("50", 1465, 960), label("回收", 1445, 1013), label(button, 1719, 1012)]
+    )
+    detail = gallery.detail(screen, view_of(screen), "up", "原质盈涌")
+    assert detail.action == action and detail.price == 0 and detail.balance == 650
+    assert detail.position == (1719 / 1920, 1012 / 1080)
+    assert gallery.gallery_items(screen, False)[0].owned
+    screen.hits[-1] = label(button, 1445, 1013)
+    assert gallery.detail(screen, view_of(screen), "up", "原质盈涌") is None
+
+
+async def test_lost_free_equip_tap_checks_inventory_again_without_exchanging_twice(
+    tmp_path, monkeypatch
+):
+    before = panel()
+    cfg = config()
+    game = game_stub(tmp_path)
+    nav = navigation.RealmNavigator(game, cfg)
+    monkeypatch.setattr(navigation.asyncio, "sleep", AsyncMock())
+    view = view_of(before)
+    pick = solve_supplies(cfg, view, PartySolution()).picks["up"]
+    nav._open_supplies = AsyncMock(return_value=before)
+    bought = panel(states={0: "未使用"}, action="装备", balance=800)
+    equipped = panel(states={0: "up"}, action="卸下", balance=800)
+    nav.observe = AsyncMock(
+        side_effect=[before, before, bought, bought, bought, bought, equipped, equipped]
+    )
+    nav._leave_supplies = AsyncMock(return_value=view_of(equipped, slot="occupied"))
+    submit = Mock()
+    updated = await nav.apply_supply(view, "up", pick, spent=0, before_submit=submit)
+    assert updated.feathers == 800 and updated.supplies[0].equipped == "up"
+    submit.assert_called_once()
+    assert game.tap.await_count == 4
+    assert sum("settle" in c.kwargs for c in game.tap.await_args_list) == 2

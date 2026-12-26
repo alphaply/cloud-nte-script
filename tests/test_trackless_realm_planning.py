@@ -28,12 +28,10 @@ from cloud_nte.game.modules.trackless_realm.receipts import (
 from cloud_nte.game.modules.trackless_realm.snapshot import RealmSnapshot
 from cloud_nte.game.modules.trackless_realm.supplies import (
     claim_permitted,
-    record_permitted,
     solve_supplies,
 )
 from cloud_nte.planning.plans import ModuleInstance, PlanInput, module_config, preset
 from cloud_nte.planning.routine import RoutineConfig
-from cloud_nte.runtime.browser import TaskError
 
 PREVIEW = "/api/v1/routine/trackless-realm/preview"
 PRESETS = [{"slot": i, "members": [f"角色{i}{j}" for j in range(4)]} for i in range(1, 7)]
@@ -67,7 +65,7 @@ def test_module_is_opt_in_and_strict():
     module = ModuleInstance(kind="trackless_realm", params={"trackless_realm": {"max_minutes": 30}})
     config = module_config(RoutineConfig(), module).trackless_realm
     assert config.max_minutes == 30
-    assert config.max_stations == 1 and config.stop_after == "preview"
+    assert config.max_stations == 12 and config.stop_after == "route"
     assert not any(config.policy.model_dump().values())
     plan = PlanInput(name="测试", modules=[module])
     assert PlanInput.from_stored(plan.model_dump(mode="json")) == plan
@@ -78,6 +76,9 @@ def test_module_is_opt_in_and_strict():
 @pytest.mark.parametrize(
     "bad",
     [
+        {"retest_full_star": True},
+        {"policy": {"retest_full_star": True}},
+        {"policy": {"allow_record_overwrite": 1}},
         {"version": True},
         {"version": 2},
         {"route": "expired"},
@@ -279,6 +280,7 @@ def test_roster_backtracking_handles_slot_locks_role_weakness_ring_and_resonance
 
 def test_zero_budget_falls_back_without_equipping_and_ignores_resonance():
     config = supplies(up={"mode": "priority", "order": ["核心锚定", "顷刻裁决"]})
+    config.policy.allow_replace = True
     view = snapshot(
         1,
         supply_station=True,
@@ -370,36 +372,33 @@ def test_smart_prefers_owned_and_explains_only_higher_ranked_items():
     assert plan.picks["up"].selected == "零点重启" and plan.reserved_feathers == 150
 
 
-def test_overwrite_and_claim_are_independent_fail_closed_guards():
+def test_legacy_overwrite_flag_is_retired_and_cannot_grant_claim():
     for claim, overwrite in product((True, False), repeat=2):
         policy = RealmPolicy(claim=claim, allow_record_overwrite=overwrite)
-        assert record_permitted(policy, has_record=True) == overwrite
-        assert record_permitted(policy, has_record=False)
-        assert not record_permitted(policy, has_record=None)
+        assert "allow_record_overwrite" not in policy.model_dump()
         assert claim_permitted(policy, stars=36, maximum=36) == claim
         assert not claim_permitted(policy, stars=35, maximum=36)
         assert not claim_permitted(policy, stars=None, maximum=None)
 
 
-def test_journal_survives_restart_and_never_replays_an_unsettled_action(tmp_path):
+def test_journal_history_never_blocks_a_new_observation(tmp_path):
     config = TracklessRealmConfig(route="permanent", stop_after="station")
     path = journal_path(tmp_path, "user-a", "permanent")
     journal = RealmJournal(path, config, snapshot())
-    journal.begin("challenge")
-    restarted = RealmJournal(path, config, snapshot())
-    assert not restarted.reconcile()
-    with pytest.raises(TaskError, match="未发送"):
-        restarted.begin("challenge")
-    later = RealmJournal(path, config, snapshot(season="另一赛期"))
-    assert later.reconcile()
+    journal.record("challenge")
+    restarted = RealmJournal(path, config, snapshot(stars=2))
+    restarted.record("challenge")
+    assert [r.stage for r in restarted.period.history] == ["prepared", "challenge"] * 2
+    assert restarted.period.snapshot.stars == 2
+    RealmJournal(path, config, snapshot(season="另一赛期"))
+    assert len(load_ledger(path, config.route).seasons) == 2
     assert latest_snapshot(tmp_path, "user-b", config) is None
     assert latest_snapshot(tmp_path, "user-a", TracklessRealmConfig(route="limited")) is None
-    assert RealmJournal(path, config, snapshot(stars=3)).reconcile()
-    assert not load_ledger(path, config.route).seasons["节理环线"].pending
     path.write_bytes(b"{")
-    with pytest.raises(TaskError, match="回执损坏"):
-        RealmJournal(path, config, snapshot())
-    assert path.read_bytes() == b"{"
+    assert RealmJournal(path, config, snapshot(stars=3)).period.snapshot.stars == 3
+    assert latest_snapshot(tmp_path, "user-a", config).snapshot.stars == 3
+    # Failure to write diagnostic data cannot prevent challenges either.
+    RealmJournal(tmp_path / "missing" / "log.json", config, snapshot()).record("challenge")
 
 
 def test_limited_seasons_require_a_live_deadline_even_if_route_names_repeat(tmp_path, monkeypatch):
@@ -408,8 +407,8 @@ def test_limited_seasons_require_a_live_deadline_even_if_route_names_repeat(tmp_
     path = journal_path(tmp_path, "user-a", "limited")
     view = snapshot(route="limited", season="启程环线@20261201")
     for deadline in (None, 870, 1000):
-        with pytest.raises(TaskError, match="未核对"):
-            RealmJournal(path, config, view.model_copy(update={"expires_at": deadline}))
+        RealmJournal(path, config, view.model_copy(update={"expires_at": deadline}))
+        assert latest_snapshot(tmp_path, "user-a", config) is None
     RealmJournal(path, config, view.model_copy(update={"expires_at": 2000}))
     assert latest_snapshot(tmp_path, "user-a", config).snapshot.season == view.season
     monkeypatch.setattr("cloud_nte.game.modules.trackless_realm.receipts.time.time", lambda: 2001)
@@ -420,19 +419,24 @@ def test_limited_seasons_require_a_live_deadline_even_if_route_names_repeat(tmp_
     assert len(load_ledger(path, "limited").seasons) == 2
 
 
-def test_preview_journal_cannot_submit(tmp_path):
+def test_old_journal_fields_are_harmless_after_hot_reload(tmp_path):
+    from cloud_nte.game.modules.trackless_realm.receipts import Period
+
     journal = RealmJournal(
         tmp_path / "test.json", TracklessRealmConfig(route="permanent"), snapshot()
     )
-    with pytest.raises(TaskError):
-        journal.begin("apply_preset", lane="up", members=PRESETS[0]["members"])
+    journal.record("stopped", pending_action=True)
+    old = journal.period.model_dump()
+    old["pending"] = {"kind": "challenge"}
+    old["history"][0]["pending_action"] = True
+    assert Period.model_validate(old) == journal.period
 
 
 def test_preview_api_is_read_only_and_shares_catalogue_defaults(client, account, settings):
     catalogue = client.get("/api/v1/modules").json()
     entry = next(m for m in catalogue["modules"] if m["kind"] == "trackless_realm")
     assert entry["name"] == "轨外之境" and entry["available"]
-    assert catalogue["defaults"]["trackless_realm"]["stop_after"] == "preview"
+    assert catalogue["defaults"]["trackless_realm"]["stop_after"] == "route"
     body = {
         "account_id": account["id"],
         "config": {"route": "permanent", "team_mode": "custom"},
@@ -477,7 +481,7 @@ def test_preview_preserves_corrupt_account_receipt_and_supports_separate_samples
     response = client.post(
         PREVIEW, json={"account_id": account["id"], "config": {"route": "permanent"}}
     )
-    assert response.status_code == 409 and "回执损坏" in response.json()["detail"]
+    assert response.status_code == 200 and response.json()["source"] == "simulation"
     sample = {
         "account_id": account["id"],
         "config": {"route": "permanent", "team_mode": "custom"},
@@ -497,3 +501,13 @@ def test_preview_scoped_session_never_reads_another_account(client, account):
     assert client.post(path, json={"account_id": account["id"]}).status_code == 200
     assert client.post(path, json={"account_id": other["id"]}).status_code == 403
     assert client.post(path, json={}).status_code == 403
+
+
+def test_hot_reloaded_journal_rebinds_the_observed_snapshot(tmp_path):
+    from types import SimpleNamespace
+
+    config = TracklessRealmConfig(route="permanent")
+    viewed = snapshot(stars=2)
+    previous_class = SimpleNamespace(model_dump=viewed.model_dump)
+    journal = RealmJournal(journal_path(tmp_path, "user-a", "permanent"), config, previous_class)
+    assert journal.period.snapshot == viewed

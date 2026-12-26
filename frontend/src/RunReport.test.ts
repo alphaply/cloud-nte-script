@@ -20,7 +20,7 @@ it('显示清体力结算和回满时间',async()=>{
   expect(html).toContain('预计回满时间')
 })
 
-it('轨外回执区分计划与实耗，显示零印鉴、出招轴和待核对操作', async () => {
+it('轨外回执区分计划与实耗，显示零印鉴和出招轴，旧日志不再提示阻塞', async () => {
   const details = {
     season:'节理环线', station:2, record_before:0, record_after:3, ticket_total:[3,30],
     open_lanes:['up','down'], pending_action:true, verified_presets:[2],
@@ -30,7 +30,7 @@ it('轨外回执区分计划与实耗，显示零印鉴、出招轴和待核对�
   }
   const step = {step:'trackless_realm', name:'轨外之境', status:'partial', details}
   const html = await renderToString(h(RunReport, {runId:'realm', result:{steps:[step]}}))
-  expect(html).toContain('上次操作待核对')
+  expect(html).not.toContain('上次操作待核对')
   expect(html.replace(/<!--.*?-->/g,'')).toContain('印鉴 0 → 3 / 3')
   expect(html).toContain('实耗 0 幽翎羽')
   expect(html).toContain('预计 150 幽翎羽')
@@ -50,6 +50,7 @@ it('轨外跳过保留每次印鉴和落败行，不将未核分结果显示成�
       {station:1,attempt:1,stars:2,retained:2},
       {station:1,attempt:2,stars:1,retained:2},
       {station:2,attempt:1,defeated_lane:'down'},
+      {station:5,attempt:1,stars:null,retained:1},
     ],
   }
   const step = {step:'trackless_realm', name:'轨外之境', status:'skipped', details}
@@ -58,7 +59,9 @@ it('轨外跳过保留每次印鉴和落败行，不将未核分结果显示成�
   expect(html).toContain('本次 1/3 · 保留 2/3')
   expect(html).toContain('下行未通关，已跳过')
   expect(html).toContain('已满星，已跳过')
-  expect(html).toContain('未授权覆盖，已跳过')
+  expect(html).toContain('第 4 站已有 1/3 印鉴，历史回执，已跳过')
+  expect(html).not.toContain('未授权覆盖')
+  expect(html).toContain('本次印鉴未读清，保留原成绩')
   expect(html).not.toContain('本次 0/3')
   expect(html).not.toContain('undefined/3')
 })

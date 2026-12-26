@@ -29,7 +29,14 @@ def test_defaults_and_old_profile_settings_round_trip():
         "game",
         "skip",
     )
-    assert cfg.max_attempts == 1 and cfg.stop_after == "preview" and cfg.prefer_owned
+    assert cfg.max_attempts == 1 and cfg.stop_after == "route" and cfg.prefer_owned
+    assert (
+        cfg.max_stations == 12
+        and cfg.max_minutes == 60
+        and not any(cfg.policy.model_dump().values())
+    )
+    assert "retest_full_star" not in cfg.model_dump()
+    assert TracklessRealmConfig(route="permanent").max_stations == 10
     assert cfg.team("up").mode == "keep"
     old = TracklessRealmConfig.model_validate(
         {
@@ -81,7 +88,7 @@ def map_screen(stars, seq=1):
 
 
 @pytest.mark.parametrize(
-    "mode,opted,target", [("preview", False, 2), ("station", False, 3), ("station", True, 2)]
+    "mode,opted,target", [("preview", False, 2), ("station", False, 2), ("station", True, 2)]
 )
 async def test_special_selects_lowest_eligible_ticket_and_saves_protected_ones(
     tmp_path, monkeypatch, mode, opted, target
@@ -98,9 +105,12 @@ async def test_special_selects_lowest_eligible_ticket_and_saves_protected_ones(
     monkeypatch.setattr(navigation.asyncio, "sleep", AsyncMock())
     ticket = await nav.select()
     assert ticket.number == target
-    assert nav.protected == ({2: 2} if target == 3 else {})
+    assert nav.protected == {1: 3}
     game.tap.assert_awaited_once_with(ticket.x, ticket.y)
     s.hits.pop(4)
+    assert nav._route(s, guided="冬雪环线")[0] == "冬雪环线"
+    with pytest.raises(TaskError, match="目标环线"):
+        nav._route(s, guided="别的环线")
     with pytest.raises(TaskError, match="目标环线"):
         nav._route(s)
 
@@ -204,7 +214,7 @@ def test_unidentified_occupied_slots_are_not_treated_as_an_empty_line():
     for i in (0, 2):
         cv2.circle(image, (picker.PARTY_X[i], 793), 54, (35, 80, 240), 6)
     screen = vision.Scan(frame(image), [label("开始挑战", 1610, 978), label("第1站", 704, 199)])
-    nav = navigation.RealmNavigator(None, TracklessRealmConfig())
+    nav = navigation.RealmNavigator(None, TracklessRealmConfig(team_mode="custom"))
     info = nav._read_rows(screen, navigation.prepared(screen))
     assert info["down"].occupied_slots == [1, 3] and info["down"].current is None
     assert not info["up"].occupied_slots
@@ -245,7 +255,7 @@ async def test_direct_mode_does_not_select_preset_or_enter_supply_station(
             },
         }
     )
-    fight = AsyncMock(return_value=2)
+    fight = AsyncMock(return_value=encounter.LaneResult(2, 305, 15.1))
     monkeypatch.setattr(task, "fight_lane", fight)
     result = await task.RealmTask(
         game_stub(tmp_path), cfg, flow, Strategy(), time.monotonic() + 1500
@@ -253,7 +263,6 @@ async def test_direct_mode_does_not_select_preset_or_enter_supply_station(
     assert result.verified and flow.events == [
         "enter",
         "select",
-        "prepare",
         "prepare",
         "challenge",
         "return",
@@ -329,7 +338,9 @@ async def test_two_complete_attempts_refresh_preparation_before_repeat(
             "policy": {"allow_record_overwrite": True},
         }
     )
-    monkeypatch.setattr(task, "fight_lane", AsyncMock(return_value=2))
+    monkeypatch.setattr(
+        task, "fight_lane", AsyncMock(return_value=encounter.LaneResult(2, 305, 15.1))
+    )
     result = await task.RealmTask(
         game_stub(tmp_path), cfg, flow, Strategy(), time.monotonic() + 2000
     ).run()
@@ -345,31 +356,41 @@ async def test_two_complete_attempts_refresh_preparation_before_repeat(
     )
     assert result.details["record_overwritten"] == (final > lower)
     ledger = load_ledger(journal_path(tmp_path, "known", "limited"), "limited").seasons[flow.season]
-    assert not ledger.pending and ledger.snapshot.stars == max(lower, final)
+    assert ledger.snapshot.stars == max(lower, final)
     assert [e.attempt for e in ledger.history if e.stage == "challenge"] == [1, 2]
 
 
-async def test_no_implicit_overwrite_for_requested_second_attempt(tmp_path, monkeypatch):
+async def test_requested_second_attempt_does_not_need_a_separate_overwrite_switch(
+    tmp_path, monkeypatch
+):
     flow = FakeBrowserFlow(1)
     flow.view.info["up"] = LaneInfo(current=flow.view.presets[0].members)
 
     async def finish():
         flow.world_verified = True
+        if flow.view.stars:
+            flow.comparison = SimpleNamespace(result=1)
+        flow.view.stars = 1
         return 1
 
     flow.finish = finish
     cfg = RoutineConfig(
         trackless_realm={"route": "permanent", "stop_after": "station", "max_attempts": 2}
     )
-    monkeypatch.setattr(task, "fight_lane", AsyncMock(return_value=2))
+    monkeypatch.setattr(
+        task, "fight_lane", AsyncMock(return_value=encounter.LaneResult(2, 305, 15.1))
+    )
     result = await task.RealmTask(
         game_stub(tmp_path), cfg, flow, Strategy(), time.monotonic() + 1400
     ).run()
     assert result.status == "skipped" and result.verified and "已跳过" in result.message
-    assert flow.events.count("challenge") == 1 and not result.details["record_overwritten"]
+    assert flow.events.count("challenge") == 2 and not result.details["record_overwritten"]
 
 
-async def test_verified_defeat_skips_without_retry_click_or_false_stars(tmp_path, monkeypatch):
+@pytest.mark.parametrize("stop", ["station", "route"])
+async def test_verified_defeat_skips_without_retry_click_or_false_stars(
+    tmp_path, monkeypatch, stop
+):
     flow = FakeBrowserFlow(2)
     for i, k in enumerate(flow.view.lanes):
         flow.view.info[k] = LaneInfo(current=flow.view.presets[i].members)
@@ -382,24 +403,34 @@ async def test_verified_defeat_skips_without_retry_click_or_false_stars(tmp_path
         observer.accept(None, exit_text="挑战失败 重新挑战")
     fight = AsyncMock(side_effect=err.value)
     monkeypatch.setattr(task, "fight_lane", fight)
+
+    async def wait_return():
+        flow.world_verified = True
+        flow.events.append("auto_return")
+        flow.select = AsyncMock(return_value=None)
+        flow.leave_map = AsyncMock(side_effect=lambda: setattr(flow, "world_verified", True))
+
+    flow.return_after_defeat = wait_return
     cfg = RoutineConfig(
         trackless_realm={
             "route": "permanent",
-            "stop_after": "station",
+            "stop_after": stop,
             "max_attempts": 2,
             "policy": {"allow_record_overwrite": True},
         }
     )
     result = await task.RealmTask(game, cfg, flow, Strategy(), time.monotonic() + 2000).run()
-    assert result.verified and result.status == "skipped" and not result.details["world_verified"]
+    assert result.verified and result.status == "skipped" and result.details["world_verified"]
+    assert "未通关" in result.message and "全线已满星" not in result.message
     assert result.details["attempts"] == [{"station": 1, "attempt": 1, "defeated_lane": "up"}]
-    assert not result.details["completed_stations"] and result.details["record_after"] is None
+    assert result.details["skipped_stations"] == [1] and flow.events.count("auto_return") == 1
+    assert not result.details["completed_stations"] and result.details["record_after"] == 0
     assert flow.events.count("challenge") == 1 and "return" not in flow.events
     assert fight.await_count == 1 and not game.tap.called and not game.press.called
     period = load_ledger(journal_path(tmp_path, "known", "permanent"), "permanent").seasons[
         flow.season
     ]
-    assert not period.pending and period.history[-2].stage == "challenge_defeated"
+    assert period.history[-2].stage == "challenge_defeated"
     with pytest.raises(TaskError, match="未核实结算"):
         observer.accept(None, exit_text="重新挑战")
 
@@ -427,8 +458,8 @@ def score_screen(old, new):
 @pytest.mark.parametrize(
     "old,new,allowed,action",
     [
-        (3, 3, True, None),
-        (1, 3, False, None),
+        (3, 3, True, "cancel"),
+        (1, 3, False, "confirm"),
         (1, 3, True, "confirm"),
         (2, 1, True, "cancel"),
         (2, 2, True, "cancel"),
@@ -451,9 +482,8 @@ async def test_only_a_verified_improvement_can_be_saved(tmp_path, old, new, allo
     if action:
         await nav.resolve_comparison(prompt)
         game.tap.assert_awaited_once_with(*getattr(prompt, action), settle=0.8)
-    with pytest.raises(TaskError):
-        await nav.resolve_comparison(prompt)
-    assert game.tap.await_count == int(bool(action))
+    await nav.resolve_comparison(prompt)
+    assert game.tap.await_count == 1
     sc.hits.append(label("支付", 980, 550))
     assert not vision.record_prompt(sc)
 
@@ -513,3 +543,17 @@ async def test_resonance_only_dismisses_the_explanation_once(tmp_path, monkeypat
     assert (await encounter.approach(game, 1, "up", solo=True)).seconds == 600
     game.tap.assert_awaited_once_with(1181 / 1920, 853 / 1080, settle=0.5)
     game.press.assert_not_called()
+
+
+def test_white_star_on_crit_card_is_not_an_empty_supply_slot():
+    im = rows_image([793])
+    cv2.circle(im, (1616, 619), 49, (95, 20, 230), -1)
+    cv2.line(im, (1616, 590), (1616, 634), (246, 246, 246), 5)
+    cv2.line(im, (1594, 612), (1638, 612), (246, 246, 246), 5)
+    hits = [
+        label("上行线", 765, 545),
+        label("下行线", 780, 720),
+        label("怪物弱点", 768, 604),
+        label("怪物弱点", 768, 778),
+    ]
+    assert [row.supply_slot for row in vision.formation_rows(im, hits)] == ["occupied", "empty"]

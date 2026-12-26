@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { NButton, NCheckbox, NSelect } from 'naive-ui'
 import { ChevronDown, ChevronUp, GripVertical } from 'lucide-vue-next'
-import { buffModes, changeBuffMode, changeTeamMode, laneNames, movePriority, namesAsOptions, teamModes,
+import { buffModes, changeBuffMode, changeTeamMode, displaySlots, laneNames, movePriority, namesAsOptions, teamModes,
   type Lane, type LaneConfig, type RealmPreview, type SupplyDefinition } from './settings'
 
 const row = defineModel<LaneConfig>({required:true})
@@ -57,11 +57,11 @@ function drop(index: number) {
     </header>
     <template v-if="active || editing">
       <p v-if="info?.resonance?.length" class="note">异境共鸣（只读） · {{ info.resonance.join('、') }}</p>
-      <p v-if="info?.current" class="note">原队 · {{ info.current.join('、') }}</p>
+      <p v-if="info?.current" class="note">原队 · {{ displaySlots(info.current.join('、')) }}</p>
       <p v-else-if="info?.occupied_slots?.length" class="note">
-        原队第 {{ info.occupied_slots.join('、') }} 号位有角色，尚未核实完整四人。请核对游戏内预设和槽位顺序。
+        原队第 {{ info.occupied_slots.join('、') }} 号位有角色。{{ custom ? '套队前需核对原队顺序。' : '未识别的角色将使用通用轮转。' }}
       </p>
-      <p v-else-if="!custom" class="note">沿用游戏内原队，运行时核对四个槽位。</p>
+      <p v-else-if="!custom" class="note">开战时直接沿用游戏内原队，保留空位。</p>
       <p v-if="info?.supply_slot==='occupied' && !preferences" class="note">已装备补给，本次保留。</p>
       <p v-if="info?.boss || info?.enemy_types || info?.record_seconds!=null" class="note">
         <span v-if="info.boss">首领战　</span>
@@ -102,7 +102,7 @@ function drop(index: number) {
         </label>
         <NCheckbox v-model:checked="row.team.require_sustain">必须有生存角色</NCheckbox>
       </div>
-      <p v-if="custom && row.team.mode==='keep'" class="note">保留游戏内本行编队，四人均核实后才会开始。</p>
+      <p v-if="custom && row.team.mode==='keep'" class="note">保留游戏内本行编队，核实全部上阵角色和空槽后开始。</p>
       <template v-if="preferences && row.buff.mode!=='keep'">
         <div class="fields">
           <label v-if="row.buff.mode==='specific'">指定补给

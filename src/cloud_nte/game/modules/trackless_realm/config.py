@@ -194,9 +194,24 @@ class RealmPolicy(RealmModel):
     feather_budget: int = Field(0, ge=0, le=600)
     exchange: bool = False
     allow_replace: bool = False
-    allow_record_overwrite: bool = False
     claim: bool = False
     extra_retries_per_lane: int = Field(0, ge=0, le=3)
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_record_policy(cls, value):
+        # Earlier plans gated all repeat attempts. No setting can authorize
+        # saving an equal or worse result under the current comparison rule.
+        if isinstance(value, dict):
+            value = value.copy()
+            if type(value.get("allow_record_overwrite")) is bool:
+                value.pop("allow_record_overwrite")
+            # One confirmation covers equipping and capped exchange. Respect
+            # an explicit exchange=false in legacy saved plans.
+            limit = value.get("feather_budget")
+            if value.get("allow_replace") is True and type(limit) is int and limit > 0:
+                value.setdefault("exchange", True)
+        return value
 
 
 class TracklessRealmConfig(RealmModel):
@@ -204,10 +219,10 @@ class TracklessRealmConfig(RealmModel):
     route: Route = "limited"
     season: Season | None = None
     start: RealmStart = Field(default_factory=RealmStart)
-    max_stations: int = Field(1, ge=1, le=12)
+    max_stations: int = Field(12, ge=1, le=12)
     max_attempts: int = Field(1, ge=1, le=2)
-    max_minutes: int = Field(20, ge=1, le=240)
-    stop_after: Literal["preview", "station", "route"] = "preview"
+    max_minutes: int = Field(60, ge=1, le=240)
+    stop_after: Literal["preview", "station", "route"] = "route"
     team_mode: Literal["game", "custom"] = "game"
     buff_mode: Literal["skip", "preferences"] = "skip"
     prefer_owned: bool = True
@@ -222,6 +237,8 @@ class TracklessRealmConfig(RealmModel):
         if not isinstance(value, dict):
             return value
         data = dict(value)
+        if data.get("route") == "permanent":
+            data.setdefault("max_stations", STATIONS["permanent"])
         policy = data.get("policy")
         # Old plans exposed a per-lane retry counter. Retrying half a station
         # is unsafe, so only one complete, re-verified repeat is ever allowed.
@@ -239,6 +256,13 @@ class TracklessRealmConfig(RealmModel):
         ):
             data.setdefault("buff_mode", "preferences")
         return data
+
+    def use_supplies(self, lanes: list[Lane]) -> bool:
+        return (
+            self.buff_mode == "preferences"
+            and self.policy.allow_replace
+            and any(self.lanes[lane].buff.mode != "keep" for lane in lanes)
+        )
 
     def team(self, lane: Lane) -> RealmTeam:
         return RealmTeam(mode="keep") if self.team_mode == "game" else self.lanes[lane].team

@@ -1,4 +1,4 @@
-"""T0 read-only preflight and T1 ordinary station execution."""
+"""Read-only preflight, route traversal, lane combat and verified returns."""
 
 import asyncio
 import time
@@ -8,11 +8,12 @@ from cloud_nte.game.common.results import StepResult, complete, skip
 from cloud_nte.runtime.browser import TaskError
 
 from .config import LANE_LABELS, STATIONS, TracklessRealmConfig
-from .encounter import clear_party, fight_lane
+from .encounter import SHARED_CLOCK_ALLOWANCE, clear_party, fight_lane
 from .navigation import RealmNavigator
 from .party import Strategy, solve_parties
 from .receipts import RealmJournal, journal_path, team_hash
-from .supplies import record_permitted, solve_supplies
+from .supplies import solve_supplies
+from .vision import terminal_grade
 
 EXIT_RESERVE = 90
 
@@ -38,21 +39,13 @@ def verify_rows(before, after, teams, lanes):
         raise TaskError("trackless_identity", "套队后预设列表、站点类型或旧成绩变化")
     for lane in lanes:
         if after.lane_info(lane).current != teams[lane].members:
-            raise TaskError("trackless_party", f"{LANE_LABELS[lane]}四槽不符或被其他行抽走，未开战")
+            raise TaskError("trackless_party", f"{LANE_LABELS[lane]}槽位或出战人员不符，未开战")
 
 
 def _blockers(config, view, parties, supplies, combat):
     blockers = parties.conflicts + supplies.conflicts
-    if view.terminal:
-        blockers.append("终点分路和补给仅供预演，未启动挑战")
-    if not record_permitted(
-        config.policy, has_record=None if view.stars is None else view.stars > 0
-    ):
-        blockers.append("已有成绩或成绩未读清，未授权覆盖")
-    elif view.stars == 3 or any(
-        view.lane_info(lane).record_seconds is not None for lane in view.lanes
-    ):
-        blockers.append("满星站与有独立分路成绩的站点不重打")
+    if view.stars is None:
+        blockers.append("未读清入站印鉴，未开始挑战")
     for lane, pick in supplies.picks.items():
         if pick.selected != pick.previous and (
             not view.supply_station
@@ -74,6 +67,7 @@ class RealmTask:
         self.config: TracklessRealmConfig = routine.trackless_realm
         self.combat, self.strategy = routine.combat, strategy
         self.deadline = deadline
+        self.retest_full_star = getattr(navigator, "retest_full_star", False) is True
         self.journal = None
         self.details = {
             "route": self.config.route,
@@ -82,6 +76,9 @@ class RealmTask:
             "buff_mode": self.config.buff_mode,
             "max_attempts": self.config.max_attempts,
             "attempts": [],
+            "lane_results": [],
+            "retest_full_star": self.retest_full_star,
+            "skipped_stations": [],
             "protected_stations": {},
             "completed_stations": [],
             "stations_cleared": 0,
@@ -118,34 +115,42 @@ class RealmTask:
             self.journal.record("skipped", stop_reason=reason, evidence_frame=self.nav.last_frame)
         return skip(reason, verified=True, **self.details)
 
-    def enough_time(self, view) -> bool:
-        duration = (self.combat.timeout_seconds + 30) * len(view.lanes) + EXIT_RESERVE
+    def enough_time(self, view, *, terminal_lanes=None) -> bool:
+        # Ordinary lanes share the ten-minute timer. Count their trigger
+        # walks separately, without multiplying that timer by the lane count.
+        lanes = len(view.lanes)
+        battle = max(SHARED_CLOCK_ALLOWANCE, self.combat.timeout_seconds * lanes)
+        duration = battle + 30 * lanes + EXIT_RESERVE
+        if view.terminal:
+            count = len(self.terminal_lanes(view)) if terminal_lanes is None else terminal_lanes
+            duration = (max(300, self.combat.timeout_seconds) + 30 + EXIT_RESERVE) * count
         if self.deadline - time.monotonic() < duration:
             return False
-        return view.route == "permanent" or bool(
-            view.expires_at and view.expires_at - time.time() > duration
-        )
+        return not view.expires_at or view.expires_at - time.time() > duration
 
     def begin(self, action, view, **details):
         if not self.enough_time(view):
             raise TaskError("trackless_timeout", "提交前已达到时长或赛期边界，未继续")
-        self.journal.begin(action, frame=self.nav.last_frame, **details)
+        self.journal.record(action, evidence_frame=self.nav.last_frame, **details)
 
     async def apply_teams(self, view, parties):
         # Direct mode must never call a selection handler. In mixed mode,
         # verify unchanged rows even if they are listed *after* a changed row.
         verified = [lane for lane in view.lanes if parties.teams[lane].unchanged]
-        if self.config.team_mode == "game" and len(verified) != len(view.lanes):
-            raise TaskError("trackless_party", "沿用原队模式检测到换人计划，未套用")
         for lane in parties.apply_order:
             team = parties.teams[lane]
             observed = await self.nav.apply_preset(
                 lane,
                 team.preset,
                 before_submit=lambda lane=lane, team=team: self.begin(
-                    "apply_preset", view, lane=lane, members=team.members
+                    "apply_preset", view, lane=lane, team_hash=team_hash(team.members)
                 ),
             )
+            for other in verified:
+                if observed.lane_info(other).current != parties.teams[other].members:
+                    raise TaskError(
+                        "trackless_party", f"{LANE_LABELS[other]}成员被抽走或顺序变化，未开战"
+                    )
             verified.append(lane)
             verify_rows(view, observed, parties.teams, verified)
             for other in view.lanes:
@@ -157,13 +162,154 @@ class RealmTask:
             observed = observed.model_copy(
                 update={"supplies": view.supplies, "feathers": view.feathers}
             )
-            self.journal.confirm(
-                "apply_preset",
+            self.journal.observed(
+                observed,
+                "apply_preset_verified",
                 lane=lane,
-                members=observed.lane_info(lane).current,
-                frame=self.nav.last_frame,
-                observed=observed,
+                team_hash=team_hash(team.members),
+                evidence_frame=self.nav.last_frame,
             )
+
+    def terminal_lanes(self, view):
+        return [
+            lane
+            for lane in view.lanes
+            if self.retest_full_star
+            or (seconds := view.lane_info(lane).record_seconds) is None
+            or terminal_grade(seconds) < 3
+        ]
+
+    async def terminal_lane(self, view, team, lane, attempt):
+        """A terminal row is an independent challenge, record and return journey."""
+        old = view.lane_info(lane).record_seconds
+        self.phase("combat", f"终点站 · 选择{LANE_LABELS[lane]}，核对原队与分路记录")
+
+        def submit():
+            if not self.enough_time(view, terminal_lanes=1):
+                raise TaskError("trackless_timeout", "终点站本行余量不足，未开战")
+            self.journal.record(
+                "challenge",
+                lane=lane,
+                team_hash=team_hash(team.members),
+                evidence_frame=self.nav.last_frame,
+                attempt=attempt,
+            )
+
+        await self.nav.start(view, lane=lane, before_submit=submit)
+        self.journal.record("combat", attempt=attempt, lane=lane, team_hash=team_hash(team.members))
+        try:
+            result = await fight_lane(
+                self.game,
+                self.combat,
+                self.strategy,
+                view.station,
+                lane,
+                team,
+                solo=False,
+                following=None,
+                terminal=True,
+            )
+        except TaskError as exc:
+            if exc.code != "trackless_defeat":
+                raise
+            await self.nav.return_after_defeat()
+            if not self.nav.world_verified:
+                raise TaskError("trackless_exit", "终点站战败后尚未返程")
+            self.journal.record("challenge_defeated", lane=lane, attempt=attempt)
+            self.details["attempts"].append(
+                {"station": view.station, "attempt": attempt, "defeated_lane": lane}
+            )
+            return view, 0, False
+
+        self.journal.record("lane_cleared", attempt=attempt, lane=lane, wave=result.waves)
+        self.phase("score", f"终点站 · 核对{LANE_LABELS[lane]}记录与返程")
+        retained = await self.nav.finish()
+        if not self.nav.world_verified:
+            raise TaskError("trackless_exit", "终点站本行返程尚未确认")
+        prompt = self.nav.comparison
+        seconds = grade = None
+        if prompt and prompt.lane == lane:
+            seconds, grade = prompt.result_seconds, prompt.result
+        elif not prompt and old is None and self.nav.settlement_seconds is not None:
+            seconds = 300 - self.nav.settlement_seconds
+            if 0 <= seconds < 300:
+                grade = terminal_grade(seconds)
+        after = view.model_copy(deep=True, update={"stars": retained})
+        if grade and (not prompt or self.nav.comparison_saved):
+            after.info[lane].record_seconds = seconds
+            self.details["record_overwritten"] |= bool(prompt)
+        self.journal.observed(
+            after,
+            "terminal_verified",
+            lane=lane,
+            attempt=attempt,
+            evidence_frame=self.nav.last_frame,
+        )
+        self.details["lane_results"].append(
+            {
+                "station": view.station,
+                "attempt": attempt,
+                "lane": lane,
+                "members": team.members,
+                "supply_slot": view.lane_info(lane).supply_slot,
+                "waves": result.waves,
+                "seconds_left": 300 - seconds if seconds is not None else None,
+                "elapsed": result.elapsed,
+                "stars": grade,
+                "record_seconds": seconds,
+                "original_seconds": old,
+                "retained_seconds": after.lane_info(lane).record_seconds,
+            }
+        )
+        return after, grade, old is None
+
+    async def run_terminal(self, view, parties):
+        first_clear = None
+        for attempt in range(1, self.config.max_attempts + 1):
+            remaining = self.terminal_lanes(view)
+            if not remaining:
+                return self.pause("分路用时与终点印鉴不符，未选择已满星行")
+            grades = []
+            for index, lane in enumerate(remaining):
+                if attempt > 1 or index > 0:
+                    if not self.enough_time(view, terminal_lanes=len(remaining) - index):
+                        return self.pause("终点站已返程，余量不足以继续下一行")
+                    view = await self.nav.reopen_terminal(view, first_clear=first_clear)
+                    first_clear = None
+                self.journal.period.snapshot = view
+                view, grade, is_new = await self.terminal_lane(
+                    view, parties.teams[lane], lane, attempt
+                )
+                self.details.update(world_verified=True, record_after=view.stars, stars=view.stars)
+                if is_new:
+                    first_clear = lane
+                grades.append(grade)
+            if 0 not in grades:  # Defeats have their own per-lane attempt above.
+                self.details["attempts"].append(
+                    {
+                        "station": view.station,
+                        "attempt": attempt,
+                        "stars": min(grades) if all(grades) else None,
+                        "retained": view.stars,
+                    }
+                )
+            if view.stars == 3 or not self.enough_time(view):
+                break
+        if all(grades):
+            self.details["completed_stations"].append(
+                {"station": view.station, "stars": view.stars}
+            )
+            self.details["stations_cleared"] += 1
+        # A cancelled retest leaves the ticket at 3/3, even if this run
+        # earned fewer marks or could not read the new score.
+        if view.stars < 3 or any(grade != 3 for grade in grades):
+            self.details["skipped_stations"].append(view.station)
+        if skipped := self.details["skipped_stations"]:
+            return self.skip(
+                f"已安全返程，第 {', '.join(map(str, skipped))} 站未满星或未通关已跳过"
+            )
+        self.details["stop_reason"] = "终点站已逐路核分并安全返程"
+        return complete(self.details["stop_reason"], **self.details)
 
     async def run(self):
         config = self.config
@@ -171,11 +317,10 @@ class RealmTask:
         requested = config.start.station
         attempt = 1
         previous = None
-        while self.details["stations_cleared"] < maximum:
+        visited = 0
+        while visited < maximum:
             self.phase("route", "核对站台、环线名称与票头印鉴")
             await self.nav.enter()
-            if self.details.get("season") and self.details["season"] != self.nav.season:
-                return self.pause("赛期已切换，未运行后续站点")
             self.details.update(
                 season=self.nav.season, ticket_total=list(self.nav.total), world_verified=False
             )
@@ -185,40 +330,43 @@ class RealmTask:
             if not ticket:
                 await self.nav.leave_map()
                 self.details["world_verified"] = self.nav.world_verified
-                if requested in protected:
-                    reason = "已满星" if protected[requested] == 3 else "已有印鉴，未授权覆盖"
-                    return self.skip(f"第 {requested} 站{reason}，已跳过")
-                if protected:
-                    return self.skip("其余未满星站已有记录，未授权覆盖，已跳过")
-                if self.details["stations_cleared"]:
+                if previous or self.retest_full_star:
+                    return self.pause("未找到要复核的站票，未重复提交")
+                if requested in protected and config.stop_after == "station":
+                    return self.skip(f"第 {requested} 站已满星，已跳过")
+                if visited:
                     break
+                if requested and not self.nav.guide_only:
+                    return self.skip(f"从第 {requested} 站起已满星，已跳过")
                 return self.skip("全线已满星，未打开领奖面板")
             if previous and (ticket.number, ticket.stars) != previous:
                 return self.pause("再次挑战前站号或上次印鉴发生变化，未重打")
             self.phase("prepare", f"核对第 {ticket.number} 站开放行、预设和补给")
             view = await self.nav.preparation()
-            if (view.season, view.station, view.stars) != (
-                self.nav.season,
+            if (view.station, view.stars) != (
                 ticket.number,
                 ticket.stars,
-            ) or (requested and ticket.number != requested):
-                raise TaskError("trackless_identity", "站票与准备页不一致")
-            if (
-                config.buff_mode == "preferences"
-                and view.supply_station
-                and any(config.lanes[lane].buff.mode != "keep" for lane in view.lanes)
+            ) or (
+                requested
+                and (
+                    ticket.number < requested
+                    or (
+                        (self.retest_full_star or config.stop_after != "route")
+                        and ticket.number != requested
+                    )
+                )
             ):
+                raise TaskError("trackless_identity", "站票与准备页不一致")
+            if view.supply_station and not view.terminal and config.use_supplies(view.lanes):
                 view = await self.nav.inspect_supplies(view)
             path = journal_path(self.game.browser.profile, self.game.ctx.expected_uid, config.route)
             self.journal = RealmJournal(path, config, view)
-            reconciled = self.journal.reconcile()
             self.details.update(
                 station=view.station,
                 stars=view.stars,
                 record_before=view.stars if attempt == 1 else self.details["record_before"],
                 record_after=None,
                 open_lanes=view.lanes,
-                pending_action=not reconciled,
             )
             parties = await asyncio.to_thread(solve_parties, config, view, self.strategy)
             supplies = solve_supplies(config, view, parties, spent=self.details["feathers_spent"])
@@ -240,8 +388,6 @@ class RealmTask:
                     planned_cost=pick.cost,
                     evidence_frame=self.nav.last_frame,
                 )
-            if not reconciled:
-                return self.pause("上次操作结果待核对，未重复提交")
             if config.stop_after == "preview":
                 if reasons := parties.conflicts + supplies.conflicts:
                     return self.pause("预演发现冲突，" + "。".join(reasons))
@@ -249,17 +395,23 @@ class RealmTask:
                     f"第 {view.station} 站已预演 {len(view.lanes)} 路，未套队、开战、消费或领奖",
                     preview=True,
                 )
-            if view.stars == 3 or (view.stars and not config.policy.allow_record_overwrite):
-                return self.skip("本站已满星或未授权覆盖原有印鉴，已跳过")
+            if view.stars == 3 and not self.retest_full_star:
+                return self.skip("本站已满星，已跳过")
+            if self.retest_full_star and view.stars != 3:
+                return self.pause("调试重测仅允许满星站点，未开战")
             if blockers := _blockers(config, view, parties, supplies, self.combat):
                 return self.pause("。".join(blockers))
             if not self.enough_time(view):
                 return self.pause("剩余时长不足以完成挑战和安全退场，未开始本站")
 
-            await self.apply_teams(view, parties)
-            final = await self.nav.preparation()
-            verify_rows(view, final, parties.teams, view.lanes)
-            final = final.model_copy(update={"supplies": view.supplies, "feathers": view.feathers})
+            final = view
+            if config.team_mode == "custom":
+                await self.apply_teams(view, parties)
+                final = await self.nav.preparation()
+                verify_rows(view, final, parties.teams, view.lanes)
+                final = final.model_copy(
+                    update={"supplies": view.supplies, "feathers": view.feathers}
+                )
             for lane, pick in supplies.picks.items():
                 if not pick.selected or pick.previous == pick.selected:
                     continue
@@ -270,24 +422,29 @@ class RealmTask:
                     pick,
                     spent=self.details["feathers_spent"],
                     before_submit=lambda lane=lane, pick=pick, final=final: self.begin(
-                        "supply", final, lane=lane, buff_id=pick.selected, cost=pick.cost
+                        "supply", final, lane=lane, buff_id=pick.selected, planned_cost=pick.cost
                     ),
                 )
-                verify_rows(final, updated, parties.teams, view.lanes)
-                self.journal.confirm(
-                    "supply",
+                if config.team_mode == "custom":
+                    verify_rows(final, updated, parties.teams, view.lanes)
+                self.journal.observed(
+                    updated,
+                    "supply_verified",
                     lane=lane,
-                    members=parties.teams[lane].members,
-                    observed=updated,
-                    frame=self.nav.last_frame,
+                    buff_id=pick.selected,
+                    planned_cost=pick.cost,
+                    evidence_frame=self.nav.last_frame,
                 )
                 self.details["feathers_spent"] += pick.cost
                 final = updated
             if not self.enough_time(view):
                 return self.pause("开战前已达到时长边界，未进入挑战")
+            if final.terminal:
+                return await self.run_terminal(final, parties)
             await self.nav.start(
                 final, before_submit=lambda: self.begin("challenge", final, attempt=attempt)
             )
+            defeated = None
             for index, lane in enumerate(view.lanes):
                 team = parties.teams[lane]
                 following = view.lanes[index + 1] if index + 1 < len(view.lanes) else None
@@ -296,7 +453,7 @@ class RealmTask:
                     "combat", attempt=attempt, lane=lane, team_hash=team_hash(team.members)
                 )
                 try:
-                    wave = await fight_lane(
+                    result = await fight_lane(
                         self.game,
                         self.combat,
                         self.strategy,
@@ -309,31 +466,62 @@ class RealmTask:
                 except TaskError as exc:
                     if exc.code != "trackless_defeat":
                         raise
-                    self.journal.defeat(lane, attempt)
+                    self.journal.record("challenge_defeated", lane=lane, attempt=attempt)
                     self.details["attempts"].append(
                         {"station": view.station, "attempt": attempt, "defeated_lane": lane}
                     )
                     self.nav.world_verified = False
-                    return self.skip(
-                        f"第 {view.station} 站{LANE_LABELS[lane]}未通关，已跳过。停在结算页，未点击重试"
-                    )
+                    defeated = lane
+                    break
+                wave = result.waves
+                self.details["lane_results"].append(
+                    {
+                        "station": view.station,
+                        "attempt": attempt,
+                        "lane": lane,
+                        "members": team.members,
+                        "supply_slot": final.lane_info(lane).supply_slot,
+                        "supply_name": next(
+                            (item.name for item in final.supplies if item.equipped == lane), None
+                        ),
+                        "waves": wave,
+                        "seconds_left": result.seconds_left,
+                        "elapsed": result.elapsed,
+                    }
+                )
                 self.journal.record("lane_cleared", attempt=attempt, lane=lane, wave=wave)
+            if defeated:
+                self.phase(
+                    "skip", f"第 {view.station} 站{LANE_LABELS[defeated]}未通关，等待自动返程"
+                )
+                self.details["skipped_stations"].append(view.station)
+                await self.nav.return_after_defeat()
+                self.details.update(world_verified=self.nav.world_verified, record_after=view.stars)
+                if not self.nav.world_verified:
+                    return self.pause("尚未核对战败后返程，未继续")
+                self.nav.prep = None
+                visited += 1
+                if view.station == STATIONS[config.route] or visited >= maximum:
+                    break
+                requested, attempt, previous = view.station + 1, 1, None
+                continue
             self.phase("score", "核对新印鉴与离站回执")
             stars = await self.nav.finish()
-            if not self.nav.world_verified or self.nav.season != view.season:
-                raise TaskError("trackless_exit", "返程后赛期或大世界未确认")
+            if not self.nav.world_verified:
+                raise TaskError("trackless_exit", "返程尚未确认")
             comparison = getattr(self.nav, "comparison", None)
             result = comparison.result if comparison else stars
-            self.journal.confirm(
-                "challenge",
-                stars=stars,
-                frame=self.nav.last_frame,
+            self.journal.observed(
+                final.model_copy(update={"stars": stars}),
+                "challenge_verified",
                 attempt=attempt,
-                discarded_result=result if comparison and result <= view.stars else None,
+                evidence_frame=self.nav.last_frame,
             )
             self.details["attempts"].append(
                 {"station": view.station, "attempt": attempt, "stars": result, "retained": stars}
             )
+            if (seconds := getattr(self.nav, "settlement_seconds", None)) is not None:
+                self.details["attempts"][-1]["seconds_left"] = seconds
             self.details.update(
                 world_verified=True,
                 record_after=stars,
@@ -342,43 +530,57 @@ class RealmTask:
                 or bool(comparison and stars > view.stars),
             )
             self.nav.prep = None
-            if (
-                stars < 3
-                and attempt < config.max_attempts
-                and config.policy.allow_record_overwrite
-                and self.enough_time(view)
-            ):
+            if stars < 3 and attempt < config.max_attempts and self.enough_time(view):
                 previous = (view.station, stars)
                 requested = view.station
                 attempt += 1
                 continue
             self.details["completed_stations"].append({"station": view.station, "stars": stars})
             self.details["stations_cleared"] += 1
-            if stars < 3:
-                reason = (
-                    f"第 {view.station} 站已尝试 {attempt} 次，保留 {stars}/3 印鉴，未满星已跳过"
-                )
-                if attempt < config.max_attempts:
-                    reason += "。未授权覆盖或剩余时长不足，未再次开战"
-                return self.skip(reason)
-            if (
-                view.station == STATIONS[config.route]
-                or self.details["stations_cleared"] >= maximum
-            ):
+            visited += 1
+            if stars < 3 or result != 3:
+                self.details["skipped_stations"].append(view.station)
+                earned = f"本次 {result}/3" if result is not None else "本次印鉴未读清"
+                reason = f"第 {view.station} 站已尝试 {attempt} 次，{earned}，保留 {stars}/3 印鉴，未满星已跳过"
+                self.phase("skip", reason)
+                if maximum == 1:
+                    return self.skip(reason)
+            if view.station == STATIONS[config.route] or visited >= maximum:
                 break
             if not self.enough_time(view):
                 return self.pause("已安全退场，余量不足以继续下一站")
-            requested = view.station + 1 if config.start.station else None
+            requested = view.station + 1
             previous = None
             attempt = 1
+        if skipped := self.details["skipped_stations"]:
+            return self.skip(
+                f"已安全退场，第 {', '.join(map(str, skipped))} 站未满星或未通关已跳过"
+            )
         self.details.update(stop_reason="已核分并安全退场")
         return complete(
             f"轨外之境已完成 {self.details['stations_cleared']} 站并返回大世界", **self.details
         )
 
 
-async def trackless_realm(game, routine, *, collect_samples=False):
+async def trackless_realm(game, routine, *, collect_samples=False, retest_full_star=False):
     config = routine.trackless_realm
+    if retest_full_star and (
+        retest_full_star is not True
+        or getattr(game.ctx, "run_id", None) != "inspection"
+        or config.route != "limited"
+        or config.start.station is None
+        or config.stop_after == "preview"
+        or config.team_mode != "game"
+        or config.max_attempts != 1
+        or config.policy.claim
+        or config.policy.feather_budget > 200
+        or (
+            config.buff_mode != "skip"
+            and (config.stop_after != "station" or config.start.station == STATIONS[config.route])
+        )
+    ):
+        raise TaskError("trackless_debug", "满星重测仅限诊断台指定特别路线站号，沿用原队并取消保存")
+
     deadline = time.monotonic() + config.max_minutes * 60
     if getattr(game, "session_deadline", None):
         deadline = min(deadline, game.session_deadline - 5)
@@ -389,7 +591,10 @@ async def trackless_realm(game, routine, *, collect_samples=False):
     )
     navigator = RealmNavigator(game, config)
     navigator.aliases = strategy.aliases()
-    navigator.collect_samples = collect_samples and config.stop_after == "preview"
+    navigator.retest_full_star = retest_full_star
+    navigator.collect_samples = collect_samples and (
+        config.stop_after == "preview" or retest_full_star
+    )
     task = RealmTask(game, routine, navigator, strategy, deadline)
     try:
         async with asyncio.timeout_at(deadline):
@@ -399,16 +604,12 @@ async def trackless_realm(game, routine, *, collect_samples=False):
             task.journal.record(
                 "stopped", stop_reason="trackless_timeout", evidence_frame=navigator.last_frame
             )
-            task.details["pending_action"] = bool(task.journal.period.pending)
         raise TaskError(
             "trackless_timeout", "轨外之境达到时长上限，停止后续操作", details=task.details
         ) from exc
     except TaskError as exc:
         if task.journal and exc.code != "state_unconfirmed":
             task.journal.record("stopped", stop_reason=exc.code, evidence_frame=task.nav.last_frame)
-            task.details["pending_action"] = bool(task.journal.period.pending)
-            if task.journal.period.pending and task.journal.period.pending.kind == "supply":
-                task.details["feathers_pending"] = task.journal.period.pending.cost
         exc.details = {**task.details, **exc.details}
         raise
     finally:

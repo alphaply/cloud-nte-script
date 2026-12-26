@@ -171,6 +171,11 @@ def merge_fields(base, updates):
     result = deepcopy(base)
     for key, value in updates.items():
         if isinstance(value, dict) and isinstance(result.get(key), dict):
+            if key == "trackless_realm" and "route" in value and value["route"] != result[key].get("route", "limited"):
+                # A new route has a different ticket cap, season and supply inventory.
+                # Never inherit an unrelated route's spend/replace consent.
+                result[key] = deepcopy(value)
+                continue
             result[key] = {**result[key], **value}
         else:
             result[key] = value

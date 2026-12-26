@@ -2645,7 +2645,7 @@ export interface components {
         /** LaneInfo */
         LaneInfo: {
             /** Current */
-            current?: string[] | null;
+            current?: (string)[] | null;
             /** Occupied Slots */
             occupied_slots?: (1 | 2 | 3 | 4)[];
             /** Weaknesses */
@@ -2679,7 +2679,7 @@ export interface components {
         /** LaneParty */
         LaneParty: {
             /** Members */
-            members: string[];
+            members: (string)[];
             /** Preset */
             preset: number | null;
             /** Unchanged */
@@ -3272,11 +3272,6 @@ export interface components {
              * @default false
              */
             allow_replace: boolean;
-            /**
-             * Allow Record Overwrite
-             * @default false
-             */
-            allow_record_overwrite: boolean;
             /**
              * Claim
              * @default false
@@ -4110,7 +4105,7 @@ export interface components {
             start?: components["schemas"]["RealmStart"];
             /**
              * Max Stations
-             * @default 1
+             * @default 12
              */
             max_stations: number;
             /**
@@ -4120,12 +4115,12 @@ export interface components {
             max_attempts: number;
             /**
              * Max Minutes
-             * @default 20
+             * @default 60
              */
             max_minutes: number;
             /**
              * Stop After
-             * @default preview
+             * @default route
              * @enum {string}
              */
             stop_after: "preview" | "station" | "route";

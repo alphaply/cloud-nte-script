@@ -1,5 +1,6 @@
 """Read-only 16:9 observations. Coordinates are normalized outside of pixel tests."""
 
+import asyncio
 import re
 import time
 from dataclasses import dataclass, replace
@@ -15,6 +16,7 @@ from .snapshot import LaneInfo, SupplyItem
 
 GUIDE = (0.015, 0, 0.36, 0.13)
 GUIDE_CARDS = (205 / 1920, 230 / 1080, 445 / 1920, 310 / 1080)
+PROFILE_NAME = (1290 / 1920, 180 / 1080, 220 / 1920, 65 / 1080)
 ROUTE_CARDS = (0.02, 0.11, 0.29, 0.49)
 RAIL_TAB = (0.64, 0.075, 0.32, 0.15)
 TRAVEL = (0.72, 0.19, 0.275, 0.36)
@@ -37,7 +39,7 @@ def inside(hit, region):
 
 def guide_label(frame: GameFrame, hit: TextHit) -> TextHit | None:
     """Confirm the ambiguous first glyph on the guide, without guessing a season from a suffix."""
-    if normalized_text(hit.text) not in {"默环线", "绒默环线"}:
+    if normalized_text(hit.text) not in {"默环线", "绒默环线", "纸默环线"}:
         return hit
     if abs(hit.x * 1920 - 301) > 5 or not 250 <= hit.y * 1080 <= 470:
         return None
@@ -65,7 +67,7 @@ def route_label(frame: GameFrame, hit: TextHit) -> str | None:
     import cv2
 
     raw = normalized_text(hit.text)
-    if raw not in {"默环线", "绒默环线"}:
+    if raw not in {"默环线", "绒默环线", "纸默环线"}:
         match = ROUTE_RE.fullmatch(raw)
         return match[0] if match else None
     if frame is None or hit.score < 0.78:
@@ -170,7 +172,8 @@ def route_period(name: str, text: str, now: float | None = None) -> tuple[str, i
         ):
             return f"{name}@{lower:%Y%m%d}", int(lower.timestamp())
         break
-    raise TaskError("trackless_season", "未核对本期结束日期，不沿用同名环线记录")
+    # A partial countdown still identifies the timed route. Do not cache it across seasons.
+    return name, None
 
 
 @dataclass(frozen=True)
@@ -253,6 +256,17 @@ def visible_tickets(image, hits: list[TextHit], route: Route) -> dict[int, Ticke
     return found
 
 
+def ticket_thumb(image):
+    """The ticket rail ignores wheel events on some cloud clients."""
+    import numpy as np
+
+    strip = image[254:902, 1846:1854, :3]
+    rows = np.flatnonzero((strip.min(axis=2) > 145).sum(axis=1) >= 4)
+    if not 165 <= len(rows) <= 315 or rows[-1] - rows[0] > len(rows) + 4:
+        return None
+    return (rows[0] + rows[-1]) / 2 + 254
+
+
 def choose_station(
     tickets: dict[int, Ticket], route: Route, requested: int | None
 ) -> Ticket | None:
@@ -276,6 +290,12 @@ def _empty_slots(image) -> list[float]:
     for contour in contours:
         x, y, w, h = cv2.boundingRect(contour)
         if not (34 <= w <= 82 and 0.93 < w / h < 1.07 and 78 < x + w / 2 < 132):
+            continue
+        # 暴击率 contains a white four-point star. Empty slots are neutral
+        # grey around the plus, unlike the saturated icon behind that star.
+        cy, cx = y + h // 2, x + w // 2
+        patch = strip[max(0, cy - 40) : cy + 40, cx - 40 : cx + 40]
+        if (cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)[:, :, 1] > 85).mean() > 0.25:
             continue
         mask = light[y : y + h, x : x + w] > 0
         if not 0.11 < mask.mean() < 0.46:
@@ -351,6 +371,21 @@ def formation_rows(image, hits=()) -> list[Row]:
     if len(centers) == 2 and not labels and abs(centers[0] - 0.575) > 0.04:
         return []
     return [Row(lane, y, "empty") for lane, y in zip(layout, centers)]
+
+
+def focused_terminal_lane(image, rows: list[Row]) -> Lane | None:
+    """The active strip turns silver. Pink outlines indicate mouse hover only."""
+    selected = []
+    for row in rows:
+        if not row.terminal:
+            return None
+        y = round(row.y * 1080)
+        if not 110 < y < 980:
+            return None
+        # Clear space between the ticket edge, resonance icon and portraits.
+        if all(image[y - 45 : y + 45, x - 3 : x + 3, :3].mean() > 148 for x in (677, 838)):
+            selected.append(row.lane)
+    return selected[0] if len(selected) == 1 else None
 
 
 def lane_info(row: Row, hits: list[TextHit], image=None) -> LaneInfo:
@@ -491,6 +526,13 @@ class Scan:
             normalized_text(h.text)
             for h in self.hits
             if inside(h, CENTER)
+            # A failed swap can briefly show this non-interactive arena toast.
+            and not (
+                0.20 < h.y < 0.28
+                and re.fullmatch(
+                    r"(?:由于挑战限制)?[目自]?前?无法使用复活道具", normalized_text(h.text)
+                )
+            )
             and not (
                 activity
                 and 0.58 < h.y < 0.64
@@ -536,10 +578,68 @@ class Scan:
 class RecordPrompt:
     route: str
     station: int
-    original: int
-    result: int
+    original: int | None
+    result: int | None
     cancel: tuple[float, float]
-    confirm: tuple[float, float]
+    confirm: tuple[float, float] | None
+    lane: Lane | None = None
+    original_seconds: int | None = None
+    result_seconds: int | None = None
+
+
+def terminal_grade(seconds: int) -> int:
+    """Each of the independently timed final lanes starts with 05:00."""
+    return 1 + int(300 - seconds > 90) + int(300 - seconds > 150)
+
+
+def _terminal_record(screen: Scan):
+    lanes = [
+        key
+        for key, label in LANE_LABELS.items()
+        if screen.one(label + "线", (0.112, 0.398, 0.088, 0.07))
+        and screen.one(label + "线", (0.61, 0.398, 0.088, 0.07))
+    ]
+    if len(lanes) != 1:
+        return None
+    times = []
+    for label, x in (("原", 0.225), ("新", 0.725)):
+        text = screen.text((x, 0.398, 0.116, 0.07))
+        match = re.fullmatch(rf"{label}[纪记]录(0[0-4]):([0-5]\d)", text)
+        if not match:
+            return None
+        times.append(int(match[1]) * 60 + int(match[2]))
+    return lanes[0], *times
+
+
+def _comparison_route(frame: GameFrame, route: str) -> str | None:
+    """Check the first amber glyph when OCR drops 缄 in the comparison question."""
+    if route not in {"默环线", "绒默环线", "纸默环线"}:
+        return route if ROUTE_RE.fullmatch(route) else None
+    import cv2
+    import numpy as np
+
+    line = reference_pixels(frame)[228:260, 826:900, :3]
+    amber = cv2.inRange(cv2.cvtColor(line, cv2.COLOR_BGR2HSV), (4, 147, 143), (22, 255, 255))
+    columns = np.flatnonzero((amber > 0).sum(axis=0) >= 8)
+    if not columns.size:
+        return None
+    # Two-digit station numbers shift the whole question left. Locate the
+    # first colored stroke before checking the four bars and enclosed 口.
+    x = int(columns[0])
+    if not 16 <= x <= 34:
+        return None
+    for dx in (-1, 0, 1):
+        stripe = line[:, x + dx + 12 : x + dx + 16, 2].mean(axis=1)
+        for offset in (-1, 0, 1):
+            bars = stripe[np.array([8, 13, 18, 24]) + offset]
+            gaps = stripe[np.array([11, 15]) + offset]
+            if (
+                min(bars) - max(gaps) >= 55
+                and min(bars[2:]) - stripe[21 + offset] >= 22
+                and (amber[5:28, x : x + 23] > 0).mean() > 0.5
+            ):
+                return "缄默环线"
+    return None
 
 
 def record_prompt(screen: Scan) -> RecordPrompt | None:
@@ -550,19 +650,12 @@ def record_prompt(screen: Scan) -> RecordPrompt | None:
     if not request or request.score < 0.92:
         return None
     match = re.fullmatch(
-        r"是否覆盖([\u4e00-\u9fff]{2,6}环线)第0?([1-9]|1[0-2])站的挑战成绩",
+        r"是否覆盖([\u4e00-\u9fff]{1,6}环线)第0?([1-9]|1[0-2])站的挑战成绩",
         normalized_text(request.text),
     )
     cancel = screen.one("取消", (0.36, 0.764, 0.11, 0.065))
     confirm = screen.one("确认", (0.53, 0.764, 0.11, 0.065))
-    if (
-        not match
-        or not cancel
-        or not confirm
-        or min(cancel.score, confirm.score) < 0.92
-        or not re.fullmatch(r"原[纪记]录", screen.text((0.269, 0.33, 0.068, 0.055)))
-        or not re.fullmatch(r"新[纪记]录", screen.text((0.769, 0.33, 0.065, 0.055)))
-    ):
+    if not match or not cancel or not confirm or min(cancel.score, confirm.score) < 0.92:
         return None
     if any(
         any(
@@ -573,16 +666,43 @@ def record_prompt(screen: Scan) -> RecordPrompt | None:
     ):
         return None
     image = reference_pixels(screen.frame)
-    old = _marks(image, (676, 730, 783), 387)
-    new = _marks(image, (1639, 1694, 1748), 387)
-    if old is None or new is None:
+    times = _terminal_record(screen)
+    ordinary = bool(
+        re.fullmatch(r"原[纪记]录", screen.text((0.269, 0.33, 0.068, 0.055)))
+        and re.fullmatch(r"新[纪记]录", screen.text((0.769, 0.33, 0.065, 0.055)))
+    )
+    if bool(times) == ordinary:
+        return None
+    y = 467 if times else 387
+    old = _marks(image, (676, 730, 783), y)
+    new = _marks(image, (1639, 1694, 1748), y)
+    route = _comparison_route(screen.frame, match[1])
+    if old is None or new is None or not route:
+        return None
+    if times and (terminal_grade(times[1]), terminal_grade(times[2])) != (old, new):
         return None
     return RecordPrompt(
-        match[1], int(match[2]), old, new, (cancel.x, cancel.y), (confirm.x, confirm.y)
+        route, int(match[2]), old, new, (cancel.x, cancel.y), (confirm.x, confirm.y), *(times or ())
     )
 
 
-async def scan(game, *, result=False) -> Scan:
+def comparison_dialog(screen: Scan) -> RecordPrompt | None:
+    """An unreadable comparison still has a safe exit at its own cancel button."""
+    if prompt := record_prompt(screen):
+        return prompt
+    question = screen.text((0.26, 0.19, 0.48, 0.08))
+    if not (
+        screen.one("确认记录", (0.42, 0.09, 0.16, 0.07))
+        or ("是否覆盖" in question and "挑战成绩" in question)
+    ):
+        return None
+    cancel = screen.one("取消", (0.36, 0.764, 0.11, 0.065))
+    if not cancel or any(word in question for word in ("重置", "兑换", "支付", "购买", "领取")):
+        return None
+    return RecordPrompt("", 0, None, None, (cancel.x, cancel.y), None)
+
+
+async def scan(game, *, result=False, retries=2) -> Scan:
     if getattr(game.ctx, "cancel_requested", None) and game.ctx.cancel_requested():
         raise TaskError("trackless_cancelled", "收到停止信号")
     frame = await game.frame(fresh=True)
@@ -591,9 +711,17 @@ async def scan(game, *, result=False) -> Scan:
     hits = await game.texts(FULL)
     await stop_if_account_in_use(game, hits)
     screen = Scan(frame, [h for h in hits if h.score >= 0.78])
-    if result and record_prompt(screen):
+    if result and comparison_dialog(screen):
         return screen
-    screen.guard()
+    try:
+        screen.guard()
+    except TaskError as exc:
+        # While the record panel slides in, the title can precede its
+        # buttons by a frame or two. Do not feed any input through the fade.
+        if not result or not retries or exc.code != "trackless_dialog":
+            raise
+        await asyncio.sleep(0.24)
+        return await scan(game, result=True, retries=retries - 1)
     if (
         screen.one("探索指南", GUIDE)
         and screen.one("轨外之境", RAIL_TAB)
@@ -607,4 +735,13 @@ async def scan(game, *, result=False) -> Scan:
             label for hit in cards if hit.score >= 0.78 and (label := guide_label(frame, hit))
         )
         screen.guard()
+    if screen.one("养成指南", (0.77, 0.02, 0.14, 0.08)) and screen.one(
+        "角色列表", (0.17, 0.78, 0.13, 0.1)
+    ):
+        # A tight nameplate crop resolves rare glyphs such as 曳. Do not
+        # replace names by a guessed alias or lower the acceptance threshold.
+        names = [h for h in await game.texts(PROFILE_NAME) if h.score >= 0.9]
+        if len(names) == 1:
+            screen.hits = [h for h in screen.hits if not inside(h, PROFILE_NAME)]
+            screen.hits.extend(names)
     return screen

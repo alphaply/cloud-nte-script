@@ -74,17 +74,23 @@ def preview(
             roster=period.snapshot.roster if period else [],
         )
         warnings.append("模拟行数仅用于试排，尚未核对该站增益、队伍与补给")
-    if period and period.pending:
-        warnings.append("上次操作结果待核对，未确认前不会重复提交")
     result = solve_parties(config, view, strategy)
     if source == "simulation" and config.team_mode == "game":
         # A simulation has no current lineup to compare. Keep missing players
         # as conflicts when reading a real preparation snapshot.
         result = PartySolution()
-        warnings.append("沿用游戏内原队。首次只读预演将逐行读取实际四人，模拟时不替你选预设。")
+        warnings.append("沿用游戏内原队。首次只读预演将逐行读取实际阵容，模拟时不替你选预设。")
     supplies = solve_supplies(config, view, result)
     characters = {item.name for item in [*config.team_pool.roster, *view.roster]}
     characters.update(name for p in view.presets for name in p.members)
+    # Direct mode reads the preparation screen without paging through the
+    # roster. Keep recognized members available when switching to custom.
+    characters.update(
+        name
+        for lane in view.lanes
+        for name in view.lane_info(lane).current or ()
+        if not name.startswith("未知槽位")
+    )
     characters.update(p.character for p in builtin_profiles().profiles)
     if strategy.pack:
         characters.update(p.character for p in strategy.pack.profiles)

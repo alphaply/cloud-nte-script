@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, Field, model_validator
+from pydantic import AfterValidator, Field, StringConstraints, model_validator
 
 from cloud_nte.core.catalog_schema import Element
 
@@ -26,6 +26,12 @@ Members = Annotated[
     list[Character], Field(min_length=4, max_length=4), AfterValidator(unique_names)
 ]
 
+# Saved station lineups may intentionally use fewer slots than a world preset.
+GenericSlot = Annotated[str, StringConstraints(pattern=r"^未知槽位[1-4]·(up|middle|down)$")]
+Lineup = Annotated[
+    list[Character | GenericSlot], Field(min_length=1, max_length=4), AfterValidator(unique_names)
+]
+
 
 class Preset(RealmModel):
     slot: PresetSlot
@@ -33,7 +39,7 @@ class Preset(RealmModel):
 
 
 class LaneInfo(RealmModel):
-    current: Members | None = None
+    current: Lineup | None = None
     # Individual occupied slots may be visible even without four known identities.
     occupied_slots: list[Literal[1, 2, 3, 4]] = Field(default_factory=list, max_length=4)
     weaknesses: list[Element] = Field(default_factory=list, max_length=6)
@@ -50,8 +56,9 @@ class LaneInfo(RealmModel):
     def validate_slots(self):
         if self.occupied_slots != sorted(set(self.occupied_slots)):
             raise ValueError("已占用的槽位必须有序且不能重复")
-        if self.current and self.occupied_slots and len(self.occupied_slots) != 4:
-            raise ValueError("已核实四人的队伍不能包含空槽")
+        if self.current and (self.occupied_slots or len(self.current) < 4):
+            if self.occupied_slots != list(range(1, len(self.current) + 1)):
+                raise ValueError("原队人数与已核实的连续槽位不符")
         return self
 
 

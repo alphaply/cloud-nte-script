@@ -202,25 +202,49 @@ async def auction_lobby(game, command):
     return asdict(await reload_auction().auction(game, RoutineConfig()))
 
 
+def reload_trackless_realm():
+    from importlib import import_module, reload
+
+    preflight_reload()
+    prefix = "cloud_nte.game.modules.trackless_realm."
+    for name in (
+        "snapshot", "vision", "party", "supplies", "receipts", "picker", "gallery", "encounter", "navigation", "task",
+    ):
+        reload(import_module(prefix + name))
+    return import_module(prefix + "task")
+
+
 async def trackless_realm_preview(game, command):
     """This console action never accepts challenge or spending authorization."""
     from dataclasses import asdict
-    from importlib import import_module, reload
 
     from cloud_nte.game.modules.trackless_realm.config import LANE_LABELS
     from cloud_nte.planning.routine import RoutineConfig
 
-    preflight_reload()
-    prefix = "cloud_nte.game.modules.trackless_realm."
-    for name in ("vision", "party", "supplies", "receipts", "picker", "encounter", "navigation", "task"):
-        reload(import_module(prefix + name))
+    task = reload_trackless_realm()
     settings = {**command.get("trackless_realm", {}), "stop_after": "preview", "policy": {}}
     routine = RoutineConfig(trackless_realm=settings)
     for lane in LANE_LABELS:
         routine.trackless_realm.lanes[lane].buff.activate = False
-    task = import_module(prefix + "task")
     return asdict(await task.trackless_realm(
         game, routine, collect_samples=command.get("collect_samples") is True,
+    ))
+
+
+async def trackless_realm_retest(game, command):
+    """Diagnostic-only, explicit opt-in. Never exposed on routine plans."""
+    from dataclasses import asdict
+
+    from cloud_nte.planning.routine import RoutineConfig
+    from cloud_nte.runtime.browser import TaskError
+
+    if command.get("retest_full_star") is not True or game.ctx.run_id != "inspection":
+        raise TaskError("trackless_debug", "仅诊断台显式开启满星重测才可执行")
+    routine = RoutineConfig(trackless_realm=command.get("trackless_realm", {}))
+    task = reload_trackless_realm()
+    return asdict(await task.trackless_realm(
+        game, routine, retest_full_star=True,
+        collect_samples=command.get("collect_samples") is True,
     ))
 
 
@@ -1576,6 +1600,7 @@ async def mammon_probe(game, command):
 
 HANDLERS = {
     "trackless_realm_preview": trackless_realm_preview,
+    "trackless_realm_retest": trackless_realm_retest,
     "mammon_probe": mammon_probe,
     "furniture_panel": furniture_panel,
     "volleyball_weekly_one": volleyball_weekly_one,

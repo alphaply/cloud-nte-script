@@ -34,7 +34,9 @@ export const roles = [
   { label: '增益', value: 'buffer' }, { label: '均衡', value: 'balanced' },
   { label: '主输出', value: 'main_dps' }, { label: '副输出', value: 'sub_dps' },
 ]
-export const namesAsOptions = (names: readonly string[]) => names.map(name => ({label:name, value:name}))
+export const displaySlots = (text: string) => text.replace(/未知槽位([1-4])·(?:up|middle|down)/g, '$1 号位（通用轮转）')
+export const namesAsOptions = (names: readonly string[]) => names
+  .filter(name => !name.startsWith('未知槽位')).map(name => ({label:name, value:name}))
 
 function newTeam(): Team {
   return { mode:'auto', pool:'presets', preset:null, members:[null,null,null,null],
@@ -49,7 +51,7 @@ export function newRealmSettings(input: Initial = {}): RealmSettings {
     buff: { ...newBuff(), ...input.lanes?.[lane]?.buff },
   })
   const initial: RealmSettings = {
-    version:1, route:'limited', season:null, max_stations:1, max_minutes:20, stop_after:'preview',
+    version:1, route:'limited', season:null, max_stations:input.route==='permanent'?10:12, max_minutes:60, stop_after:'route',
     max_attempts: input.policy?.extra_retries_per_lane ? 2 : 1,
     team_mode: input.team_pool || lanes.some(k => input.lanes?.[k]?.team) ? 'custom' : 'game',
     buff_mode: lanes.some(k => (input.lanes?.[k]?.buff?.mode ?? 'keep') !== 'keep') ? 'preferences' : 'skip',
@@ -58,9 +60,14 @@ export function newRealmSettings(input: Initial = {}): RealmSettings {
     start: { mode:'first_incomplete', station:null, ...input.start },
     team_pool: { presets:[1,2,3,4,5,6], exclude:[], roster:[], ...input.team_pool },
     lanes: { up:row('up'), middle:row('middle'), down:row('down') },
-    policy: { feather_budget:0, exchange:false, allow_replace:false, allow_record_overwrite:false,
-      claim:false, extra_retries_per_lane:0, ...input.policy },
+    policy: { feather_budget:0, allow_replace:false, claim:false, extra_retries_per_lane:0,
+      // A saved explicit refusal still applies. A single confirmation with a
+      // positive limit authorizes exchange when the optional flag is absent.
+      exchange: input.policy?.allow_replace === true && (input.policy.feather_budget ?? 0)>0,
+      ...input.policy },
   }
+  // Older v1 plans included an overwrite switch. Score comparison is now unconditional.
+  if ('allow_record_overwrite' in initial.policy) delete initial.policy.allow_record_overwrite
   return JSON.parse(JSON.stringify(initial))
 }
 
@@ -69,6 +76,14 @@ export function changeTeamMode(team: Team, mode: Team['mode']) {
   const keepsSlots = ['auto','manual'].includes(mode) && ['auto','manual'].includes(team.mode)
   Object.assign(team, { ...newTeam(), mode, preset:mode==='preset' ? 1 : null,
     ...(keepsSlots ? { members:team.members, preferred_main_dps:team.preferred_main_dps, pool:team.pool } : {}) })
+}
+export function hasSupplyPreference(config: RealmSettings) {
+  return lanes.some(lane => {
+    const buff = config.lanes[lane].buff
+    return buff.mode === 'smart'
+      || (buff.mode === 'specific' && !!buff.selected)
+      || (buff.mode === 'priority' && buff.order.length > 0)
+  })
 }
 export function changeBuffMode(buff: Buff, mode: Buff['mode']) {
   if (mode === buff.mode) return
@@ -114,15 +129,27 @@ export function realmModeControls() {
         row.buff = newBuff()
       }
     }
+    // Carry the draft preferences across switches, never a stale consent.
+    clearSupplyConsent(config)
     config.buff_mode=mode
   }
   return {teamSource,buffSource}
 }
+export function confirmSupplies(config: RealmSettings, checked: boolean) {
+  const confirmed = checked && config.buff_mode === 'preferences' && hasSupplyPreference(config)
+  config.policy.allow_replace = confirmed
+  config.policy.exchange = confirmed && config.policy.feather_budget > 0
+}
+function clearSupplyConsent(config: RealmSettings) {
+  Object.assign(config.policy, { allow_replace:false, exchange:false, feather_budget:0 })
+}
 export function changeRoute(config: RealmSettings, route: RealmSettings['route']) {
+  const wholeRoute = config.max_stations === (config.route === 'limited' ? 12 : 10)
   config.route = route
   config.season = null
   const limit = route === 'limited' ? 12 : 10
-  config.max_stations = Math.min(config.max_stations, limit)
+  config.max_stations = wholeRoute ? limit : Math.min(config.max_stations, limit)
+  clearSupplyConsent(config)
   if (config.start.station && config.start.station > limit) config.start.station = limit
 }
 export function movePriority(buff: Buff, from: number, to: number) {
@@ -201,6 +228,6 @@ export function describeRealm(raw: Initial = {}) {
     config.start.mode==='station' ? '第 '+config.start.station+' 站起' : '最低未满星',
     stop, config.stop_after!=='preview' ? '每站最多 '+config.max_attempts+' 次' : null,
     config.team_mode==='game'?'沿用原队':'WebUI 自定义配队',
-    config.buff_mode==='skip'?'不加 Buff':'按偏好选 Buff',
+    config.buff_mode==='skip'?'不加 Buff':config.policy.allow_replace?'按偏好选 Buff':'未确认补给 · 跳过',
     config.max_minutes+' 分钟'].filter(Boolean).join(' · ')
 }

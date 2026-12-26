@@ -32,16 +32,11 @@ class SupplySolution(RealmModel):
     reserved_feathers: int = 0
 
 
-def record_permitted(policy: RealmPolicy, *, has_record: bool | None) -> bool:
-    # Unknown is never evidence of an empty record, even with an overwrite opt-in.
-    return has_record is False or (has_record is True and policy.allow_record_overwrite)
-
-
 def claim_permitted(policy: RealmPolicy, *, stars: int | None, maximum: int | None) -> bool:
     return bool(policy.claim and maximum and maximum > 0 and stars == maximum)
 
 
-def _refusal(
+def supply_refusal(
     item: SupplyItem, lane: Lane, policy: RealmPolicy, balance: int | None, remaining: int
 ) -> str | None:
     if item.equipped == lane:
@@ -64,7 +59,7 @@ def _refusal(
         if balance is None or balance < item.price:
             return "余额不足或未确认"
     if not policy.allow_replace:
-        return "未授权换装"
+        return "尚未确认使用补给"
     return None
 
 
@@ -87,14 +82,16 @@ def solve_supplies(
     cap = min(remaining, view.feathers or 0)
     items = {item.name: item for item in view.supplies}
     equipment = {i.equipped: i.name for i in view.supplies if i.equipped}
-    if config.buff_mode == "skip":
+    if config.buff_mode == "skip" or not policy.allow_replace:
         return SupplySolution(
             picks={
                 lane: SupplyPick(
                     previous=equipment.get(lane),
                     selected=equipment.get(lane),
                     reasons=[
-                        "跳过补给站，沿用已装备补给，不卸下"
+                        "未确认使用补给，跳过补给站，保留已有装备"
+                        if config.buff_mode == "preferences"
+                        else "跳过补给站，沿用已装备补给，不卸下"
                         if lane in equipment or view.lane_info(lane).supply_slot == "occupied"
                         else "不加 Buff，跳过补给站"
                     ],
@@ -116,16 +113,21 @@ def solve_supplies(
             if not view.supply_station:
                 reason = "未读取本期补给站，异境共鸣只读"
             options.append(_Choice(old, 0, 0, pref.mode == "keep", reason))
-        elif old and items[old].locked:
+        elif view.terminal or (old and items[old].locked):
             options.append(
                 _Choice(
                     old,
                     0,
                     0,
-                    old == pref.selected
-                    or (pref.mode == "smart" and old not in pref.exclude)
-                    or old in pref.order,
-                    "当前补给已锁定，保留",
+                    old is not None
+                    and (
+                        old == pref.selected
+                        or (pref.mode == "smart" and old not in pref.exclude)
+                        or old in pref.order
+                    ),
+                    "终点站只核对原有补给，未兑换或换装"
+                    if view.terminal
+                    else "当前补给已锁定，保留",
                 )
             )
         else:
@@ -162,7 +164,7 @@ def solve_supplies(
                 if name in pref.exclude:
                     blocked[name] = (index, "已禁用")
                     continue
-                if reason := _refusal(item, lane, policy, view.feathers, remaining):
+                if reason := supply_refusal(item, lane, policy, view.feathers, remaining):
                     blocked[name] = (index, reason)
                     continue
                 reason = "按敌情与队伍推荐" if pref.mode == "smart" else "按指定偏好选择"
