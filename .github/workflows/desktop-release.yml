@@ -11,6 +11,10 @@ on:
         description: 'Attach installers to an existing Release (select its v* tag as the workflow ref)'
         type: boolean
         default: false
+      preview_tag:
+        description: 'Optional desktop-vX.Y.Z-preview.N metadata for an artifact-only test build'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -116,9 +120,15 @@ jobs:
           merge-multiple: true
           path: installers
       - name: Verify all four platforms and build independent checksums
+        env:
+          PREVIEW_TAG: ${{ inputs.preview_tag }}
+          PUBLISH: ${{ inputs.publish }}
         run: |
           TAG="$GITHUB_REF_NAME"
-          if [[ "$GITHUB_REF_TYPE" != tag ]]; then
+          if [[ -n "$PREVIEW_TAG" ]]; then
+            [[ "$PUBLISH" != true && "$GITHUB_REF_TYPE" == branch && "$PREVIEW_TAG" =~ ^desktop-v[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+$ ]] || exit 1
+            TAG="$PREVIEW_TAG"
+          elif [[ "$GITHUB_REF_TYPE" != tag ]]; then
             TAG="v$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
           fi
           python desktop/release_assets.py --output installers index --tag "$TAG" --commit "$(git rev-parse HEAD)"
@@ -130,7 +140,7 @@ jobs:
             installers/desktop-latest.json
             installers/desktop-SHA256SUMS.txt
       - name: Attach only desktop assets to the tagged release
-        if: github.event_name != 'workflow_dispatch' || inputs.publish
+        if: github.event_name != 'workflow_dispatch' || (inputs.publish && !inputs.preview_tag)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

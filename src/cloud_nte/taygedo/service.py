@@ -106,11 +106,12 @@ class Service:
         self.sessions = sessions
         self.key_path = data_dir / "taygedo-secret.key"
         self.active = set()
+        self.maintenance = False
         self.transport = None
 
     @contextmanager
     def reserve(self, account_id):
-        if account_id in self.active:
+        if self.maintenance or account_id in self.active:
             raise Busy
         self.active.add(account_id)
         try:

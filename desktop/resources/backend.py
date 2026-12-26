@@ -2,19 +2,22 @@
 
 import asyncio
 import contextlib
+import json
 import os
 import queue
 import socket
 import sys
 import threading
 import time
+from pathlib import Path
 
 import httpx
 import psutil
 import uvicorn
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
-from launcher import UPDATE, emit
+from launcher import IMPORT, UPDATE, emit
+from migration import activate, stage
 from updates import shell_update
 
 from cloud_nte import __version__
@@ -60,9 +63,9 @@ def read_controls(commands):
     try:
         while chunk := os.read(sys.stdin.fileno(), 1024):
             lines = (pending + chunk).split(b"\n")
-            pending = lines.pop()[:80]
+            pending = lines.pop()[:131072]
             for line in lines:
-                commands.put(line.strip().decode("ascii", "ignore"))
+                commands.put(line.strip().decode("utf-8", "replace"))
     except OSError:
         pass
     commands.put("parent-gone")
@@ -87,11 +90,19 @@ class DesktopSession:
         self.commands = queue.SimpleQueue()
         self.writes = asyncio.Lock()
         self.intent = None
+        self.import_source = None
         self.checking = None
         self.draining = False
         self.children = []
         self.last_status = ""
+        self.pending = os.getenv("CLOUD_NTE_DESKTOP_PENDING")
+        self.start_scheduler = self.pending and app.state.settings.scheduler_enabled
+        if self.start_scheduler:
+            # Don't run an imported schedule until the copy passes the service health check.
+            app.state.settings.scheduler_enabled = False
         self.updater = UpdaterService(runtime.app, app.state.settings.data_dir)
+        if not runtime.dev:
+            app.state.desktop_runtime = getattr(runtime, "work", None)
         app.state.updater_service = self.updater
         app.state.request_desktop_update = self.queue_update
         app.middleware("http")(self.guard)
@@ -100,7 +111,7 @@ class DesktopSession:
         if request.method in ("GET", "HEAD", "OPTIONS"):
             return await call_next(request)
         async with self.writes:
-            if self.draining:
+            if self.draining or self.pending:
                 return JSONResponse({"detail": "正在退出或升级，暂不接受新任务"}, status_code=503)
             return await call_next(request)
 
@@ -144,7 +155,12 @@ class DesktopSession:
             emit("problem", message="检查更新失败，请稍后重试。")
 
     def command(self, action):
-        if action == "check" and not self.intent:
+        if action.startswith("import ") and self.intent is None:
+            try:
+                self.import_source = Path(json.loads(action[7:]))
+            except (ValueError, TypeError):
+                emit("problem", message="导入目录无效，请重新选择。")
+        elif action == "check" and not self.intent:
             if not self.checking or self.checking.done():
                 self.checking = asyncio.create_task(self.check())
         elif action == "apply" and not self.runtime.dev and not self.intent:
@@ -164,16 +180,55 @@ class DesktopSession:
         if scheduler.running:
             scheduler.pause()
         self.children = psutil.Process().children(recursive=True)
-        emit(
-            "updating" if self.intent == UPDATE else "closing",
-            message="正在等待服务安全退出" if self.intent == 0 else "正在准备轻量更新",
-        )
+        if self.intent == IMPORT:
+            emit("importing", percent=82, message="正在用副本重新启动服务")
+        elif self.intent == UPDATE:
+            emit("updating", message="正在准备轻量更新")
+        else:
+            emit("closing", message="正在等待服务安全退出")
         self.server.should_exit = True
+
+    async def import_data(self, source):
+        home = os.getenv("CLOUD_NTE_DESKTOP_IMPORT_HOME")
+        if not home:
+            emit("problem", message="请先取消 CLOUD_NTE_DATA_DIR 覆写，再导入本地数据。")
+            return
+        controller = self.app.state.controller
+        async with self.writes, controller.tick_lock, controller.maintenance_lock:
+            if self.busy():
+                emit("problem", message="有任务、诊断或签到正在进行，请空闲后再导入。")
+                return
+            controller.taygedo.maintenance = True
+            emit("importing", message="正在核对旧目录并创建安全副本")
+            try:
+                await asyncio.to_thread(
+                    stage,
+                    source,
+                    Path(home),
+                    self.runtime.work,
+                    self.runtime.assets,
+                )
+            except Exception as exc:
+                controller.taygedo.maintenance = False
+                message = (
+                    str(exc)
+                    if type(exc) is ValueError
+                    else "无法创建副本，请检查旧目录、权限和磁盘空间。"
+                )
+                self.ready()
+                emit("problem", message=message)
+                return
+            self.intent = IMPORT
+            self.drain()
 
     async def tick(self):
         while not self.commands.empty():
             self.command(self.commands.get_nowait())
         if self.draining:
+            return
+        if self.import_source and self.intent is None:
+            source, self.import_source = self.import_source, None
+            await self.import_data(source)
             return
         busy = self.busy()
         if self.intent is not None and not busy:
@@ -192,6 +247,14 @@ class DesktopSession:
         if status != self.last_status:
             self.last_status = status
             emit(status)
+
+    def ready(self):
+        emit(
+            "ready",
+            port=self.app.state.settings.port,
+            message=f"服务已就绪 · v{__version__}",
+            pid=os.getpid(),
+        )
 
     async def supervise(self, task):
         deadline = time.monotonic() + 75
@@ -214,7 +277,18 @@ class DesktopSession:
             )
             if result.rolled_back:
                 raise RuntimeError("上次启动未完成，已回滚")
-        emit("ready", port=settings.port, message=f"服务已就绪 · v{__version__}", pid=os.getpid())
+        if self.pending:
+            if self.pending != settings.data_dir.name:
+                raise ValueError("待导入的目录已变化。")
+            activate(Path(os.environ["CLOUD_NTE_DESKTOP_IMPORT_HOME"]), settings.data_dir)
+            if self.start_scheduler:
+                settings.scheduler_enabled = True
+                self.app.state.controller.start()
+            self.pending = None
+            self.ready()
+            emit("info", message="已切换到导入的副本。旧目录和原桌面数据均已保留。")
+        else:
+            self.ready()
         while not task.done() and not self.draining:
             await self.tick()
             await asyncio.sleep(0.55)

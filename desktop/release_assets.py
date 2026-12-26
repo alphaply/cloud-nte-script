@@ -44,8 +44,10 @@ def collect(bundle, target, output):
 
 
 def index(output, tag, commit):
-    if not re.fullmatch(r"v[0-9]+(\.[0-9]+){2,3}", tag):
-        raise ValueError("版本标签须为 v 加三段或四段版本号")
+    stable = re.fullmatch(r"v[0-9]+(\.[0-9]+){2,3}", tag)
+    preview = re.fullmatch(rf"desktop-v{re.escape(SHELL_VERSION)}-preview\.[1-9][0-9]*", tag)
+    if not (stable or preview):
+        raise ValueError("需要正式脚本版本标签或当前桌面壳的独立预发布标签")
     if not re.fullmatch("[0-9a-f]{40}", commit):
         raise ValueError("需要完整构建提交 SHA")
     assets = sorted(output.glob(f"Cloud-NTE-{SHELL_VERSION}-*"))

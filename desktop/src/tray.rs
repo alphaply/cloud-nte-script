@@ -13,6 +13,7 @@ pub struct Items {
     status: MenuItem<Wry>,
     browser: MenuItem<Wry>,
     updates: MenuItem<Wry>,
+    import: MenuItem<Wry>,
     autostart: CheckMenuItem<Wry>,
     hide: CheckMenuItem<Wry>,
 }
@@ -22,6 +23,7 @@ impl Items {
         let _ = self.status.set_text(format!("Cloud NTE · {label}"));
         let _ = self.browser.set_enabled(ready);
         let _ = self.updates.set_enabled(ready);
+        let _ = self.import.set_enabled(ready);
     }
 
     pub fn hide_on_close(&self) -> bool {
@@ -55,7 +57,8 @@ pub fn build(app: &AppHandle, paths: &Paths) -> tauri::Result<Items> {
         None::<&str>,
     )?;
     let log = item("log", "查看启动日志", true)?;
-    let settings = Submenu::with_items(app, "设置", true, &[&hide, &log])?;
+    let import = item("import", "导入已有 .data…", false)?;
+    let settings = Submenu::with_items(app, "设置", true, &[&hide, &import, &log])?;
     let menu = Menu::with_items(
         app,
         &[
@@ -85,6 +88,7 @@ pub fn build(app: &AppHandle, paths: &Paths) -> tauri::Result<Items> {
         status,
         browser,
         updates,
+        import,
         autostart,
         hide,
     })
@@ -132,6 +136,23 @@ fn dispatch(app: &AppHandle, id: &str) {
         }
         "log" => {
             let _ = open::that_detached(shell.paths.log());
+        }
+        "import" if shell.port().is_some() => {
+            restore(app);
+            let handle = app.clone();
+            app.dialog().file().set_title("选择已退出服务的 .data 目录").pick_folder(move |selected| {
+                if let Some(path) = selected.and_then(|file| file.into_path().ok()) {
+                    crate::ask(
+                        &handle,
+                        &format!(
+                            "从以下目录复制账号、登录状态和排班？\n{}\n\n请先退出旧服务，仅选择自己信任的本机目录。副本验证通过后将恢复原有排班。旧目录和当前桌面数据均会保留。",
+                            path.display()
+                        ),
+                        "复制并切换",
+                        Action::Import(path),
+                    );
+                }
+            });
         }
         "updates" => shell.send(Action::Check),
         "quit" => shell.send(Action::Quit),

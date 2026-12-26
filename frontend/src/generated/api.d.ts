@@ -491,6 +491,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/storage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Usage */
+        get: operations["usage_api_v1_system_storage_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/storage/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview */
+        post: operations["preview_api_v1_system_storage_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/storage/cleanup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Clear */
+        post: operations["clear_api_v1_system_storage_cleanup_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/update": {
         parameters: {
             query?: never;
@@ -2049,6 +2100,19 @@ export interface components {
              */
             prefer_fast_team: boolean;
         };
+        /** CleanupResult */
+        CleanupResult: {
+            /** Released Bytes */
+            released_bytes: number;
+            /** Removed Files */
+            removed_files: number;
+            /** Skipped Files */
+            skipped_files: number;
+            /** History Count */
+            history_count: number;
+            /** Compacted */
+            compacted: boolean | null;
+        };
         /** CloudBalanceView */
         CloudBalanceView: {
             /** Free Minutes */
@@ -2264,6 +2328,13 @@ export interface components {
              */
             daily_time: string;
             tasks?: components["schemas"]["Tasks"];
+        };
+        /** ConfirmCleanup */
+        ConfirmCleanup: {
+            /** Token */
+            token: string;
+            /** Confirm */
+            confirm: boolean;
         };
         /** DiagnosticPreferences */
         DiagnosticPreferences: {
@@ -3018,6 +3089,19 @@ export interface components {
             /** Presets */
             presets: components["schemas"]["RoutinePreset"][];
         };
+        /** Preview */
+        Preview: {
+            /** Categories */
+            categories: ("diagnostics" | "history" | "downloads")[];
+            /** Token */
+            token: string;
+            /** Estimated Bytes */
+            estimated_bytes: number;
+            /** Files */
+            files: number;
+            /** History Count */
+            history_count: number;
+        };
         /** ProfilePack */
         ProfilePack: {
             /**
@@ -3385,6 +3469,11 @@ export interface components {
             /** Created At */
             created_at: number;
         };
+        /** Selection */
+        Selection: {
+            /** Categories */
+            categories: ("diagnostics" | "history" | "downloads")[];
+        };
         /** ShareLogin */
         ShareLogin: {
             /** Token */
@@ -3562,6 +3651,17 @@ export interface components {
             /** Minutes */
             minutes?: number | null;
         };
+        /** StorageReport */
+        StorageReport: {
+            diagnostics: components["schemas"]["Usage"];
+            history: components["schemas"]["Usage"];
+            downloads: components["schemas"]["Usage"];
+            protected: components["schemas"]["Usage"];
+            /** Managed */
+            managed: boolean;
+            /** Busy Reason */
+            busy_reason: string | null;
+        };
         /** Tasks */
         Tasks: {
             /**
@@ -3712,6 +3812,24 @@ export interface components {
             docs_manifest_url: string;
             /** Env Auto Update Override */
             env_auto_update_override?: boolean | null;
+        };
+        /** Usage */
+        Usage: {
+            /**
+             * Size Bytes
+             * @default 0
+             */
+            size_bytes: number;
+            /**
+             * Reclaimable Bytes
+             * @default 0
+             */
+            reclaimable_bytes: number;
+            /**
+             * Count
+             * @default 0
+             */
+            count: number;
         };
         /** ValidationError */
         ValidationError: {
@@ -5126,6 +5244,92 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VisionLLMView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    usage_api_v1_system_storage_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageReport"];
+                };
+            };
+        };
+    };
+    preview_api_v1_system_storage_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Selection"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Preview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    clear_api_v1_system_storage_cleanup_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmCleanup"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CleanupResult"];
                 };
             };
             /** @description Validation Error */

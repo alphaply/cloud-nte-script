@@ -432,6 +432,12 @@ def test_desktop_resources_and_release_indexes_are_independent(tmp_path):
     for line in (tmp_path / "desktop-SHA256SUMS.txt").read_text().splitlines():
         digest, name = line.split("  ")
         assert hashlib.sha256((tmp_path / name).read_bytes()).hexdigest() == digest
+    preview = f"desktop-v{release_assets.SHELL_VERSION}-preview.1"
+    release_assets.index(tmp_path, preview, "a" * 40)
+    assert json.loads((tmp_path / "desktop-latest.json").read_bytes())["tag"] == preview
+    for invalid in ("v0.1.5.9-desktop.1", "desktop-v0.0.0-preview.1", "latest", preview + "/bad"):
+        with pytest.raises(ValueError):
+            release_assets.index(tmp_path, invalid, "a" * 40)
     (tmp_path / meta["files"][0]).unlink()
     with pytest.raises(ValueError):
         release_assets.index(tmp_path, "v0.1.5.8", "a" * 40)

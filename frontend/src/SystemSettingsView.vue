@@ -7,6 +7,7 @@ import AccessSettings from './AccessSettings.vue'
 import NotificationSettings from './NotificationSettings.vue'
 import SystemPerformance from './SystemPerformance.vue'
 import SystemUpdateSettings from './SystemUpdateSettings.vue'
+import StorageManagement from './StorageManagement.vue'
 import { commonTasks } from './taskOptions'
 import type { Task, UpdateStatus } from './api'
 
@@ -42,7 +43,7 @@ const sections = computed<{ id: SectionId; label: string; hint: string }[]>(() =
     { id: 'strategy', label: '战斗与执行策略', hint: '任务超时、战斗与角色档案' },
     { id: 'modules', label: '模块高级参数', hint: '追猎、周本、驾驶与等待' },
     { id: 'notifications', label: '消息通知', hint: '全局渠道与推送测试' },
-    { id: 'storage_ai', label: '存储与 AI', hint: '保留期、录像与视觉模型' },
+    { id: 'storage_ai', label: '存储与 AI', hint: '空间清理、录像与视觉模型' },
     { id: 'runtime', label: '环境与诊断', hint: '运行版本、性能与探针' },
   ]
 })
@@ -61,6 +62,7 @@ const developerTasks = computed(() =>
         type="button"
         role="tab"
         class="settings-tab"
+        :title="item.hint"
         :aria-selected="section === item.id"
         @click="section = item.id"
       >
@@ -93,9 +95,12 @@ const developerTasks = computed(() =>
       </section>
     </div>
 
-    <div v-else-if="section === 'storage_ai' && !shareMode" class="settings-pane two-col">
-      <SystemPerformance mode="retention" settings />
-      <AccessSettings section="ai" @saved="emit('saved')" />
+    <div v-else-if="section === 'storage_ai' && !shareMode" class="settings-pane stack-col">
+      <StorageManagement />
+      <div class="settings-pane two-col">
+        <SystemPerformance mode="retention" settings />
+        <AccessSettings section="ai" @saved="emit('saved')" />
+      </div>
     </div>
 
     <div v-else-if="section === 'runtime'" class="settings-pane stack-col">
@@ -217,6 +222,16 @@ const developerTasks = computed(() =>
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
+}
+
+@media (max-width: 1320px) {
+  .settings-tabs { grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 4px; }
+  .settings-tab { padding: 10px 6px; justify-items: center; }
+  .settings-tab small { display: none; }
+}
+
+@media (max-width: 540px) {
+  .settings-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 960px) {

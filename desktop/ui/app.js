@@ -9,12 +9,14 @@ function render({ percent, message, first_run, phase, failed, log }) {
   const value = Math.max(0, Math.min(100, percent))
   const closing = phase === 'closing'
   const updating = phase === 'updating'
+  const importing = phase === 'importing'
   document.body.classList.toggle('failed', failed)
-  get('phase').textContent = failed ? '需要处理' : closing ? '收尾中' : updating ? '轻量更新' : first_run ? '首次启动' : '准备中'
-  get('title').textContent = failed ? '启动遇到问题' : closing ? '正在安全退出' : updating ? '正在更新应用' : first_run ? '欢迎使用 Cloud NTE' : '欢迎回来'
+  get('phase').textContent = failed ? '需要处理' : closing ? '收尾中' : importing ? '本地迁移' : updating ? '轻量更新' : first_run ? '首次启动' : '准备中'
+  get('title').textContent = failed ? '启动遇到问题' : closing ? '正在安全退出' : importing ? '正在导入已有数据' : updating ? '正在更新应用' : first_run ? '欢迎使用 Cloud NTE' : '欢迎回来'
   get('hint').textContent = failed
     ? '请检查网络和可用磁盘空间后重试。账号和排班保存在独立数据目录中。'
     : closing ? '正在保存状态并关闭浏览器和本地服务。'
+    : importing ? '原目录和当前桌面数据都会保留。副本通过自检后会自动打开工作台。'
     : updating ? '账号和排班会保留。更新完成后，服务将自动启动。'
     : first_run ? '首次启动会下载运行环境。以后打开时，会优先使用本机缓存。'
     : '正在检查本地环境和服务状态，稍后将自动进入工作台。'
@@ -22,7 +24,7 @@ function render({ percent, message, first_run, phase, failed, log }) {
   get('percent').textContent = value + '%'
   get('bar').value = value
   get('percent').hidden = get('bar').hidden = failed || closing
-  document.querySelector('ol').hidden = failed || closing || updating
+  document.querySelector('ol').hidden = failed || closing || updating || importing
   document.querySelector('.actions').hidden = !failed
   const active = steps.filter(step => Number(step.dataset.progress) <= value).length - 1
   steps.forEach((step, i) => {

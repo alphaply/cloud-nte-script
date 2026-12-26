@@ -13,6 +13,9 @@ from cloud_nte.web.cloud_queue import QUEUE_EVENT
 DAY = 86400
 ACTIVE = ("queued", "running")
 ENDED_AT = func.coalesce(Run.finished_at, Run.created_at)
+ARTIFACT_NAME = re.compile(
+    r"([0-9a-f]{32})(?:_[a-z0-9_]{1,60}\.png|\.png|\.webm(?:\.part)?|\.(?:inputs|official)\.jsonl)"
+)
 
 
 class DiagnosticPreferences(StrictModel):
@@ -39,6 +42,33 @@ def result_expiration(run, preferences, now):
     return expires, run.result_purged_at is not None or expires <= now
 
 
+def disposable_events(statement):
+    """Never remove accounting, reward deduplication or last observed game state."""
+    for key in (
+        "step",
+        "account_observation",
+        "cultivation_snapshot",
+        "reward_submission",
+        "owner_reward_submission",
+        "combat_summary",
+    ):
+        statement = statement.where(RunEvent.details[key].as_string().is_(None))
+    return statement.where(RunEvent.message != QUEUE_EVENT)
+
+
+def retained_snapshot():
+    return func.json_object(
+        "diagnostics", func.json_extract(Run.config_snapshot, "$.diagnostics"),
+        "plan", func.json_object("name", func.json_extract(Run.config_snapshot, "$.plan.name")),
+    )
+
+
+def pending_delivery():
+    return select(NotificationDelivery.run_id).where(
+        NotificationDelivery.run_id == Run.id, NotificationDelivery.status.in_(("pending", "sending"))
+    ).exists()
+
+
 def clean_diagnostics(db, directory, now, queue_days):
     preferences = read_preferences(db)
     cutoff = now - preferences.retention_days * DAY
@@ -48,18 +78,8 @@ def clean_diagnostics(db, directory, now, queue_days):
     legacy = finished.where(Run.finished_at.is_(None))
     diagnostics = delete(RunEvent).where(
         or_(RunEvent.run_id.in_(expired), RunEvent.run_id.in_(legacy) & (RunEvent.created_at <= cutoff)),
-        RunEvent.message != QUEUE_EVENT,
     )
-    for key in (
-        "step",
-        "account_observation",
-        "cultivation_snapshot",
-        "reward_submission",
-        "owner_reward_submission",
-        "combat_summary",
-    ):
-        diagnostics = diagnostics.where(RunEvent.details[key].as_string().is_(None))
-    db.execute(diagnostics)
+    db.execute(disposable_events(diagnostics))
     db.execute(
         update(Run)
         .where(
@@ -81,27 +101,18 @@ def clean_diagnostics(db, directory, now, queue_days):
                Run.id.in_(finished.where(ENDED_AT <= recording_cutoff)))
         .values(recording_purged_at=now)
     )
-    pending_delivery = select(NotificationDelivery.run_id).where(
-        NotificationDelivery.run_id == Run.id, NotificationDelivery.status.in_(("pending", "sending"))
-    ).exists()
     db.execute(
         update(Run)
-        .where(Run.result_purged_at.is_(None), ~pending_delivery,
+        .where(Run.result_purged_at.is_(None), ~pending_delivery(),
                Run.id.in_(finished.where(ENDED_AT <= now - preferences.result_retention_days * DAY)))
-        .values(result=None, params={}, result_purged_at=now, config_snapshot=func.json_object(
-            "diagnostics", func.json_extract(Run.config_snapshot, "$.diagnostics"),
-            "plan", func.json_object("name", func.json_extract(Run.config_snapshot, "$.plan.name")),
-        ))
+        .values(result=None, params={}, result_purged_at=now, config_snapshot=retained_snapshot())
     )
 
     paths = iter(directory.iterdir())
     while batch := list(islice(paths, 400)):
         files = {}
         for path in batch:
-            match = re.fullmatch(
-                r"([0-9a-f]{32})(?:_[a-z0-9_]{1,60}\.png|\.png|\.webm(?:\.part)?|\.(?:inputs|official)\.jsonl)",
-                path.name,
-            )
+            match = ARTIFACT_NAME.fullmatch(path.name)
             if match and not path.is_symlink() and path.is_file():
                 files.setdefault(match[1], []).append(path)
         if not files:

@@ -63,6 +63,7 @@ fn probe(app: &AppHandle, menu: &Menu<Wry>) {
         shell.tray.status.text().unwrap()
     );
     assert!(shell.tray.browser.is_enabled().unwrap());
+    assert!(shell.tray.import.is_enabled().unwrap());
     dispatch(app, "show");
     until(|| window.is_visible().unwrap());
     assert!(shell.tray.hide_on_close());

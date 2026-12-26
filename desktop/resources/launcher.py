@@ -20,6 +20,7 @@ from pathlib import Path
 
 ENGINE = Path(__file__).resolve().parent
 UPDATE = 75
+IMPORT = 76
 PYPI = {
     "清华镜像": "https://pypi.tuna.tsinghua.edu.cn/simple/",
     "阿里云镜像": "https://mirrors.aliyun.com/pypi/simple/",
@@ -320,7 +321,13 @@ class Runtime:
             emit("prepared")
 
     def start(self):
+        from migration import active_data, stage
+
         self.work.mkdir(parents=True, exist_ok=True)
+        source = os.environ.pop("CLOUD_NTE_DESKTOP_IMPORT_SOURCE", None)
+        home = os.getenv("CLOUD_NTE_DESKTOP_IMPORT_HOME")
+        if source is not None and not home:
+            raise ValueError("请先取消 CLOUD_NTE_DATA_DIR 覆写，再导入本地数据。")
         interrupted = not self.dev and self.pending()
         if interrupted:
             # The normal update never restarts this immutable launcher. A pending marker
@@ -340,8 +347,22 @@ class Runtime:
             try:
                 self.sync()
                 self.prepare_assets()
+                if source is not None:
+                    emit("importing", message="正在核对旧目录并创建安全副本")
+                    stage(Path(source), Path(home), self.work, self.assets)
+                    source = None
+                    self.select_data(Path(home), pending=True)
                 progress(91, "正在启动本地服务")
                 result = self.child("serve")
+                pending = os.environ.pop("CLOUD_NTE_DESKTOP_PENDING", None)
+                if result == IMPORT and home:
+                    self.select_data(Path(home), pending=True)
+                    continue
+                if result and pending and active_data(Path(home)).name != pending:
+                    self.select_data(Path(home), pending=False)
+                    emit("problem", message="导入副本未通过启动检查，正在恢复之前的数据。")
+                    emit("prepared")
+                    continue
                 if result == UPDATE and not self.dev:
                     emit("updating", message="正在应用轻量更新，随后将自动重启")
                     self.update("update")
@@ -355,15 +376,28 @@ class Runtime:
                 traceback.print_exc()
                 self.rollback()
 
+    def select_data(self, home, *, pending):
+        from migration import active_data
+
+        data = active_data(home, ".pending-data" if pending else ".active-data")
+        os.environ["CLOUD_NTE_DATA_DIR"] = str(data)
+        if pending:
+            os.environ["CLOUD_NTE_DESKTOP_PENDING"] = data.name
+        Runtime.from_env()  # Verify containment again, including custom runtime overrides.
+
 
 def main():
+    sys.path.insert(0, str(ENGINE))
+    if len(sys.argv) == 1 and (home := os.getenv("CLOUD_NTE_DESKTOP_IMPORT_HOME")):
+        from migration import active_data
+
+        os.environ["CLOUD_NTE_DATA_DIR"] = str(active_data(Path(home)))
     runtime = Runtime.from_env()
     if len(sys.argv) == 1:
         runtime.start()
         return 0
     mode = sys.argv[1]
-    sys.path.insert(0, str(runtime.app / "src"))
-    sys.path.insert(0, str(ENGINE))
+    sys.path.insert(1, str(runtime.app / "src"))
     if mode == "browser":
         from browser_cache import prepare_browser
 

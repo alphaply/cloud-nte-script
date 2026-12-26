@@ -154,10 +154,14 @@ impl Paths {
             .env_remove("CLOUD_NTE_UPDATED_REEXEC")
             .env_remove("CLOUD_NTE_DESKTOP_SOURCE")
             .env_remove("CLOUD_NTE_DESKTOP_REPAIR")
+            .env_remove("CLOUD_NTE_DESKTOP_IMPORT_HOME")
+            .env_remove("CLOUD_NTE_DESKTOP_IMPORT_SOURCE")
+            .env_remove("CLOUD_NTE_DESKTOP_PENDING")
             .env_remove("PYTHONHOME")
             .env_remove("PYTHONPATH")
             .env_remove("VIRTUAL_ENV")
             .env_remove("UV_PROJECT_ENVIRONMENT")
+            .env_remove("UV_LINK_MODE")
             .env_remove("UV_PYTHON")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -192,6 +196,14 @@ impl Paths {
             ]);
             uv
         };
+        if env::var_os("CLOUD_NTE_DATA_DIR").is_none_or(|p| p.is_empty()) {
+            if let Some(home) = self.data.parent() {
+                command.env("CLOUD_NTE_DESKTOP_IMPORT_HOME", home);
+            }
+        }
+        if let Some(source) = import_source(env::args_os())? {
+            command.env("CLOUD_NTE_DESKTOP_IMPORT_SOURCE", source);
+        }
         if repair {
             command.env("CLOUD_NTE_DESKTOP_REPAIR", "1");
         }
@@ -200,6 +212,19 @@ impl Paths {
             .arg(self.engine.join("launcher.py"));
         Ok(command)
     }
+}
+
+fn import_source(
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+) -> io::Result<Option<PathBuf>> {
+    if !args.any(|arg| arg == "--import-data") {
+        return Ok(None);
+    }
+    args.next()
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .map(Some)
+        .ok_or_else(|| io::Error::other("请为 --import-data 指定 .data 的绝对路径"))
 }
 
 fn spawn(command: Command) -> io::Result<Box<dyn ChildWrapper>> {
@@ -308,7 +333,7 @@ fn launch(
                     timeout = Some(Instant::now() + Duration::from_secs(45));
                 }
                 "confirm_quit" | "waiting_quit" => timeout = None,
-                "updating" => {
+                "updating" | "importing" => {
                     online = false;
                     updating = true;
                     timeout = None;
@@ -352,6 +377,9 @@ fn launch(
                 Action::WaitQuit if online => writeln!(input, "quit-idle")?,
                 Action::Check if online => writeln!(input, "check")?,
                 Action::Apply if online => writeln!(input, "apply")?,
+                Action::Import(path) if online && !closing => {
+                    writeln!(input, "import {}", serde_json::to_string(&path)?)?
+                }
                 _ => {}
             }
         }
@@ -386,6 +414,21 @@ pub fn supervise(app: AppHandle, paths: Paths, actions: Receiver<Action>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imports_only_explicit_absolute_paths_and_escapes_pipe_frames() {
+        let path = env::temp_dir().join("旧数据 目录").join(".data");
+        let args = ["--import-data".into(), path.clone().into_os_string()];
+        assert_eq!(import_source(args.into_iter()).unwrap(), Some(path));
+        assert!(import_source(["--import-data".into(), ".".into()].into_iter()).is_err());
+        assert!(import_source(["--import-data".into()].into_iter()).is_err());
+        assert!(import_source(["--autostart".into()].into_iter())
+            .unwrap()
+            .is_none());
+        assert!(!serde_json::to_string(&PathBuf::from("a\nquit"))
+            .unwrap()
+            .contains('\n'));
+    }
 
     #[test]
     fn packaged_command_uses_private_interpreter_and_no_source_override() {

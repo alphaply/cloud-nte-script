@@ -18,11 +18,12 @@ use tauri::{
 };
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Action {
     Retry,
     Check,
     Apply,
+    Import(std::path::PathBuf),
     Quit,
     WaitQuit,
 }
@@ -214,7 +215,11 @@ fn handle_event(app: &AppHandle, event: Event) {
             let Some(port) = event.port.filter(|p| *p > 0) else {
                 return;
             };
-            shell.state.lock().unwrap().port = Some(port);
+            {
+                let mut state = shell.state.lock().unwrap();
+                state.port = Some(port);
+                state.phase = "ready";
+            }
             show_progress(app, 100, &event.message);
             shell.tray.status("已就绪", true);
             if let Some(window) = app.get_webview_window("main") {
@@ -228,20 +233,14 @@ fn handle_event(app: &AppHandle, event: Event) {
         "checking" => shell.tray.status("正在检查更新", true),
         "waiting_update" => shell.tray.status("任务结束后更新", true),
         "waiting_quit" => shell.tray.status("任务结束后退出", true),
-        "updating" | "closing" => {
-            shell.state.lock().unwrap().phase = if event.event == "closing" {
-                "closing"
-            } else {
-                "updating"
+        "updating" | "closing" | "importing" => {
+            let (phase, label) = match event.event.as_str() {
+                "closing" => ("closing", "正在安全退出"),
+                "importing" => ("importing", "正在导入本地数据"),
+                _ => ("updating", "更新中"),
             };
-            shell.tray.status(
-                if event.event == "closing" {
-                    "正在安全退出"
-                } else {
-                    "更新中"
-                },
-                false,
-            );
+            shell.state.lock().unwrap().phase = phase;
+            shell.tray.status(label, false);
             show_progress(app, event.percent.max(15), &event.message);
             splash(app);
         }

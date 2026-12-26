@@ -143,8 +143,10 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
     install_week_routes(app)
     install_player_catalog_routes(app)
     install_system_routes(app)
+    from cloud_nte.web.storage import install_storage_routes
     from cloud_nte.web.updater_routes import install_updater_routes
 
+    storage = install_storage_routes(app)
     install_updater_routes(app)
     install_redeem_routes(app)
     install_notification_routes(app)
@@ -170,7 +172,7 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             public_share = re.fullmatch(r"/api/v1/shares/[a-f0-9]{32}/session", request.url.path)
             if request.url.path not in public and not public_share and not authorized(app, request):
                 return JSONResponse({"detail": "请先登录管理界面"}, status_code=401)
-        response = await call_next(request)
+        response = await storage.guard(request, call_next)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Frame-Options"] = "DENY"
