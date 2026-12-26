@@ -1,12 +1,16 @@
 """Collect only desktop installers. Never replace the prebuilt ZIP update channel."""
 
 import argparse
+import copy
 import hashlib
 import json
+import plistlib
 import re
 import shutil
 import subprocess
+import tempfile
 import tomllib
+import zipfile
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parent
@@ -17,6 +21,43 @@ TARGETS = {
     "x86_64-pc-windows-msvc": ("windows-x64", ("exe", "msi")),
     "x86_64-unknown-linux-gnu": ("linux-x64", ("deb", "AppImage")),
 }
+
+
+def verify_app(path):
+    """Do not publish an English-named bundle inside the compatibility ZIP."""
+    with (path / "Contents/Info.plist").open("rb") as stream:
+        info = plistlib.load(stream)
+    expected = {
+        "CFBundleDisplayName": "云异环助手",
+        "CFBundleName": "云异环助手",
+        "CFBundleExecutable": "cloud-nte-desktop",
+        "CFBundleIdentifier": "io.github.alphaply.cloud-nte",
+        "LSHasLocalizedDisplayName": True,
+    }
+    if path.name != "云异环助手.app" or any(info.get(k) != v for k, v in expected.items()):
+        raise ValueError(f"macOS 应用名称或标识不符：{path}")
+    if not (path / "Contents/MacOS" / info["CFBundleExecutable"]).is_file():
+        raise ValueError(f"macOS 应用缺少宿主程序：{path}")
+    if not (path / "Contents/Resources/zh-Hans.lproj/InfoPlist.strings").is_file():
+        raise ValueError(f"macOS 应用缺少简体中文名称：{path}")
+
+
+def archive_app(app, dest):
+    verify_app(app)
+    # ditto preserves macOS resource forks but writes UTF-8 names without the ZIP UTF-8 flag.
+    # Re-emit its entries with standard filename metadata, retaining modes and __MACOSX.
+    with tempfile.TemporaryDirectory() as tmp:
+        raw = Path(tmp) / "app.zip"
+        subprocess.run(
+            ["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", app, raw], check=True
+        )
+        with (
+            zipfile.ZipFile(raw, metadata_encoding="utf-8") as src,
+            zipfile.ZipFile(dest, "w") as out,
+        ):
+            for entry in src.infolist():
+                with src.open(entry) as reader, out.open(copy.copy(entry), "w") as writer:
+                    shutil.copyfileobj(reader, writer)
 
 
 def collect(bundle, target, output):
@@ -35,10 +76,7 @@ def collect(bundle, target, output):
                 suffix = "-" + src.stem.split("_")[-1]
             dest = output / f"Cloud-NTE-{SHELL_VERSION}-{platform}{suffix}.{ext}"
             if ext == "app":
-                subprocess.run(
-                    ["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", src, f"{dest}.zip"],
-                    check=True,
-                )
+                archive_app(src, f"{dest}.zip")
             else:
                 shutil.copyfile(src, dest)
 

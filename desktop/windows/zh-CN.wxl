@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization Culture="zh-cn" Codepage="936" xmlns="http://schemas.microsoft.com/wix/2006/localization">
+  <String Id="TauriCodepage">936</String>
+  <String Id="LaunchApp">启动云异环助手</String>
+  <String Id="InstallAppFeature">安装云异环助手。</String>
+  <String Id="DowngradeErrorMessage">已安装更高版本的云异环助手。</String>
+</WixLocalization>

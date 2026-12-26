@@ -126,12 +126,22 @@ class Runtime:
         data = Path(os.environ["CLOUD_NTE_DATA_DIR"]).resolve()
         source = os.getenv("CLOUD_NTE_DESKTOP_SOURCE")
         app = Path(source).resolve() if source else (work / "app").resolve()
-        if any(data.is_relative_to(p) or p.is_relative_to(data) for p in (work, assets)):
-            raise ValueError("用户数据与托管运行目录必须分开。")
+        for path, label, key in (
+            (work, "运行环境", "CLOUD_NTE_DESKTOP_RUNTIME"),
+            (assets, "浏览器缓存", "CLOUD_NTE_RUNTIME_DIR"),
+        ):
+            if data.is_relative_to(path) or path.is_relative_to(data):
+                raise ValueError(
+                    f"账号数据目录「{data}」和{label}目录「{path}」相同或互相包含。"
+                    f"请取消设置 {key}，或把它改到账号数据目录之外，再重新打开云异环助手。"
+                )
         if not source and (
             app.parent != work or assets.is_relative_to(app) or app.is_relative_to(assets)
         ):
-            raise ValueError("应用与浏览器缓存必须位于独立目录。")
+            raise ValueError(
+                f"程序目录「{app}」和浏览器缓存目录「{assets}」不能重叠或通过链接跳转。"
+                "请取消设置 CLOUD_NTE_RUNTIME_DIR，并检查运行环境中的 app 目录。"
+            )
         return cls(app, work, assets, Path(os.environ["CLOUD_NTE_DESKTOP_UV"]), bool(source))
 
     @property

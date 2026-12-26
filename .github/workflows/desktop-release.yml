@@ -91,6 +91,21 @@ jobs:
           npm run build -- --ci --target "$TARGET"
           python release_assets.py --output ../desktop-output collect \
             --target "$TARGET" --bundle "target/$TARGET/release/bundle"
+      - name: Verify Linux package identity and both desktop entries
+        if: runner.os == 'Linux'
+        run: |
+          deb=(desktop-output/Cloud-NTE-*-linux-x64.deb)
+          image=(desktop-output/Cloud-NTE-*-linux-x64.AppImage)
+          [[ "$(dpkg-deb --field "${deb[0]}" Package)" == cloud-nte ]]
+          dpkg-deb --extract "${deb[0]}" "$RUNNER_TEMP/deb"
+          chmod +x "${image[0]}"
+          (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/${image[0]}" --appimage-extract 'usr/share/applications/*.desktop')
+          for root in "$RUNNER_TEMP/deb" "$RUNNER_TEMP/squashfs-root"; do
+            entry="$root/usr/share/applications/Cloud NTE.desktop"
+            grep -Fx 'Name=云异环助手' "$entry"
+            grep -Fx 'Name[zh_CN]=云异环助手' "$entry"
+            grep -Fx 'Exec=cloud-nte-desktop' "$entry"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.target }}

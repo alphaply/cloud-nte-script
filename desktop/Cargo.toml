@@ -22,6 +22,11 @@ serde_json = "1"
 open = "5"
 dirs = "6"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+glib = "0.22"
+# The libappindicator backend ignores tray tooltips.
+tauri = { version = "2", features = ["linux-ksni"] }
+
 [profile.release]
 strip = true
 lto = "thin"

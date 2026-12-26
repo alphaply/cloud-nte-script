@@ -1,4 +1,4 @@
-# Cloud NTE 桌面版
+# 云异环助手桌面版
 
 桌面版把本机 Python 服务和主 WebUI 放在一个原生窗口里。首次打开需要联网，安装完成后可复用本机缓存。原有源码、预构建 ZIP、Docker 和 NAS 入口独立工作，容器不需要桌面组件。
 
@@ -13,8 +13,12 @@
 | 平台 | 文件和运行条件 |
 | --- | --- |
 | Windows x64 | 个人电脑优先下载 `Cloud-NTE-<壳版本>-windows-x64.exe`，按当前用户安装。需要集中部署时可使用 MSI。安装时可补齐 WebView2，启动和后台运行不打开命令行窗口 |
-| macOS 14+ | Apple Silicon 选 `macos-arm64`，Intel 选 `macos-x64`。打开 DMG 并将应用拖入「应用程序」，也可使用 `.app.zip`。窗口隐藏时 Dock 图标同步隐藏，菜单栏保留托盘 |
-| Linux x64 | Debian 系可用 `.deb`，也可授予 `.AppImage` 可执行权限后打开。桌面需支持 AppIndicator，部分 GNOME 环境需启用相应扩展。看不到托盘时可再次打开应用找回窗口。AppImage 仍依赖宿主的浏览器系统库 |
+| macOS 14+ | Apple Silicon 选 `macos-arm64`，Intel 选 `macos-x64`。打开 DMG 并将应用拖入「应用程序」。如下载 `.app.zip`，请在访达中双击解压，旧版命令行 `unzip` 可能无法显示中文包名。窗口隐藏时 Dock 图标同步隐藏，菜单栏保留托盘 |
+| Linux x64 | Debian 系可用 `.deb`，也可授予 `.AppImage` 可执行权限后打开。桌面需支持 StatusNotifierItem，部分 GNOME 环境需启用托盘扩展。看不到托盘时可再次打开应用找回窗口。AppImage 仍依赖宿主的浏览器系统库 |
+
+安装后请搜索「云异环助手」。macOS 打开 `云异环助手.app`，Windows 通过「开始」菜单或桌面快捷方式打开，Linux 在应用菜单中打开。下载文件仍以 `Cloud-NTE-` 开头，宿主进程仍叫 `cloud-nte-desktop`，Linux 的 DEB 包名仍为 `cloud-nte`。
+
+从英文预览版升级时，先在旧版中关闭已启用的登录自启并完全退出。macOS 的旧 `Cloud NTE.app` 和 Windows 的旧 NSIS 安装可能与新版并存，请确认打开的是新版。如需自启，可在新版托盘中重新开启。保留原有数据目录，无需重新导入。
 
 本仓库的 macOS 默认签名为本地 ad-hoc，未配置 Apple 开发者证书和公证。Windows 构建也未预置代码签名身份。正式分发前应配置对应平台的签名流程。请只安装可信来源的版本。
 
@@ -39,7 +43,9 @@
 | `CLOUD_NTE_UPDATE_DOCS_URL`、`CLOUD_NTE_UPDATE_MIRROR` | 沿用原有 ZIP 更新源和镜像配置 |
 | `CLOUD_NTE_DESKTOP_SOURCE` | 仅调试构建可指定源码仓库根目录，默认取当前工作树 |
 
-目录覆写使用绝对路径。数据目录须与受管运行目录、浏览器缓存互不包含。脚本升级只替换 `runtime/app` 中受管的应用文件。重装桌面壳会复用已有脚本和数据。默认的启动日志和关窗偏好仍在 `<根目录>/data`，切换账号数据时保持不变。
+目录覆写使用绝对路径。若旧版把账号数据直接放在 macOS 的 `~/Library/Application Support/CloudNTE`，并用 `CLOUD_NTE_DATA_DIR` 指向这里，桌面版会继续读写该目录，将默认运行环境改放在旁边的 `CloudNTE-runtime`。若旁边的目录也在账号数据内，会再尝试系统缓存目录。自动避让不移动数据库或登录资料。
+
+若手动指定的数据目录和运行环境或浏览器缓存相同，或者一个包含另一个，启动页会列出两个路径。请保留 `CLOUD_NTE_DATA_DIR`，按提示取消 `CLOUD_NTE_DESKTOP_RUNTIME` 或 `CLOUD_NTE_RUNTIME_DIR` 的覆写，再完全退出并重新打开。脚本升级只替换运行目录中受管的 `app/` 文件。默认的启动日志和关窗偏好仍在 `<根目录>/data`，切换导入副本时保持不变。
 
 默认只绑定 `127.0.0.1`。如需从手机访问同一局域网内的电脑，须在启动前同时设置 `CLOUD_NTE_HOST=0.0.0.0` 和符合原服务要求的 `CLOUD_NTE_AUTH_PASSWORD` 或 `CLOUD_NTE_AUTH_TOKEN`。此时强制开启管理认证。手机访问电脑的局域网地址和实际端口。请限制防火墙来源，跨网络使用受保护的 HTTPS 入口，详见[访问配置](deployment.md#访问配置与-nas-性能)。
 
@@ -48,7 +54,7 @@
 1. 在原电脑、原系统用户下，结束旧版的任务、诊断台和浏览器，完全退出旧服务。避开排班时间，确认旧目录里有 `cloud-nte.db` 和 `profiles/`。若设置过 `CLOUD_NTE_DATA_DIR`，先取消这一覆写并重启桌面应用。
 2. 打开桌面托盘的「设置 → 导入已有 .data…」，选择自己的旧目录，点击「复制并切换」。副本自检成功后自动回到工作台，请核对账号与排班。**已开启的定时任务会恢复**，请勿同时启动旧服务。只做离线检查时可提前设置 `CLOUD_NTE_SCHEDULER_ENABLED=0`。
 
-也可在完全退出桌面应用后，以 `--import-data "D:\Cloud NTE\.data"` 启动一次，macOS 和 Linux 同样使用绝对路径。此选项相当于确认复制，只用于可信的本机目录。运行中的应用再次双击只会聚焦原窗口。网页与分享链接均不能指定本地导入路径。
+也可在完全退出桌面应用后，以 `--import-data "D:\旧版数据\.data"` 启动一次，macOS 和 Linux 同样使用绝对路径。此选项相当于确认复制，只用于可信的本机目录。运行中的应用再次双击只会聚焦原窗口。网页与分享链接均不能指定本地导入路径。
 
 - 程序先检查旧服务、诊断台和账号锁，在新的 `<根目录>/data-<随机标识>` 内复制数据库及已提交的 WAL、浏览器资料、现有访问配置和密钥。额外复制已有的本地账本和 Agent 配置，不复制旧脚本、`.env`、截图与录像。目录含有符号链接、连接点、活动队列或数据库损坏时会拒绝导入。
 - 副本通过数据库、健康接口和首页检查后，才原子切换 `<根目录>/.active-data`。原目录和原桌面目录均保留，无合并、无覆盖。可在退出应用后用 `CLOUD_NTE_DATA_DIR` 指向原桌面目录恢复使用。跨设备或跨系统账号无法保证浏览器登录仍有效，凭据过期也可能需要重新扫码。
@@ -65,7 +71,7 @@
 ## 启动、更新与回收
 
 - 宿主先注册[单实例插件](https://v2.tauri.app/plugin/single-instance/)，随后初始化[系统托盘](https://v2.tauri.app/learn/system-tray/)和[登录自启](https://v2.tauri.app/plugin/autostart/)。`--minimized` 与 `--autostart` 都以静默方式启动。自启开关默认沿用操作系统实际状态。
-- 安装包只带固定版本并校验哈希的 uv、启动器和现有预构建 ZIP。首次在运行目录准备 uv 托管的 CPython 3.12，官方源异常时尝试备用镜像。uv 安装位置与缓存均为[应用私有目录](https://docs.astral.sh/uv/reference/environment/)。从发行版锁文件导出依赖，测速选择清华、阿里云或 PyPI，强制使用带固定哈希的二进制轮子。Intel macOS 额外使用 `desktop/resources/macos-intel.txt` 中可用的原生轮子及其依赖，不改根目录锁文件。
+- 安装包只带固定版本并校验哈希的 uv、启动器和现有预构建 ZIP。首次下载 uv 托管的 CPython 3.12 时，依次尝试 `gh-proxy.org`、`v6.gh-proxy.org`、GitHub 直连和 uv 默认源。uv 安装位置与缓存均为[应用私有目录](https://docs.astral.sh/uv/reference/environment/)。从发行版锁文件导出依赖，测速选择清华、阿里云或 PyPI，强制使用带固定哈希的二进制轮子。Intel macOS 额外使用 `desktop/resources/macos-intel.txt` 中可用的原生轮子及其依赖，不改根目录锁文件。
 - Chrome 下载优先试用测速较快的可用站点。加速站只用于有独立 SHA-256 的版本。下载失败会尝试备用源，中断后再重试一次，损坏文件不解压。浏览器版本升级时应核对官方压缩包并更新 `browser_cache.py` 的四个平台摘要。没有固定摘要的新版本只走原官方源。OCR 继续走项目既有的运行时准备流程。
 - 首次或运行环境变化后执行离线浏览器和 OCR 自检。FastAPI 必须通过 `/api/v1/health` 的版本、构建标识和首页响应检查，窗口才跳转到受管进程的回环地址。启动页使用本地资源，原生命令校验窗口和来源。运行中的 WebUI 和外部网页没有托盘、文件或任意命令权限。
 - 复用现有 `latest.json`、`mirrors.json`、SHA-256 校验、受管覆盖、备份和回滚。托盘与 WebUI 手动更新共用队列，等待任务、诊断台与塔吉多签到空闲，再暂停调度、阻止新写入，关闭服务并应用 ZIP。依赖变化使用按锁文件隔离的新环境。重启后通过真实健康检查才确认更新，启动不成功或上次覆盖被中断时使用原环境和备份恢复。
@@ -93,6 +99,7 @@ uv run --frozen --extra vision python desktop/prepare.py
 cargo fmt --manifest-path desktop/Cargo.toml --check
 cargo check --locked --manifest-path desktop/Cargo.toml
 cargo test --locked --manifest-path desktop/Cargo.toml
+cargo clippy --locked --manifest-path desktop/Cargo.toml -- -D warnings
 npm --prefix desktop run build -- --ci
 ```
 
@@ -108,9 +115,15 @@ CLOUD_NTE_DESKTOP_HOME="$(mktemp -d)" CLOUD_NTE_PORT=0 CLOUD_NTE_SCHEDULER_ENABL
   --smoke-test --minimized --no-update
 ```
 
-成功日志包含 `native-smoke OK`。还应在各平台的安装包中重复打开应用，核对只有一个服务，启动后关闭主窗口，再通过托盘安全退出并核对端口释放。不要用正式账号做生命周期验收。
+成功日志包含 `native-smoke OK`。探针核对引导页和工作台的原生窗口标题、托盘状态及 macOS 应用菜单名称。还应在各平台的安装包中重复打开应用，核对只有一个服务，启动后关闭主窗口，再通过托盘安全退出并核对端口释放。不要用正式账号做生命周期验收。
+
+macOS 请从完整的 `云异环助手.app` 验收 Dock、菜单栏和 Spotlight。直接运行 `cargo run` 或 `tauri dev` 的裸二进制没有应用包信息，Dock 可能显示 `cloud-nte-desktop`。用 `plutil -p "云异环助手.app/Contents/Info.plist"` 核对 `CFBundleDisplayName` 和 `CFBundleName` 都是「云异环助手」，`CFBundleExecutable` 保持 `cloud-nte-desktop`。发布脚本在打包 ZIP 前检查这些字段及应用标识 `io.github.alphaply.cloud-nte`。
+
+Linux 保留 Tauri 的内部产品名以沿用 DEB 包名和资源路径。工作流解开 DEB 和 AppImage，检查两份 `.desktop` 的 `Name` 和 `Name[zh_CN]` 均为「云异环助手」，`Exec` 仍为 `cloud-nte-desktop`。
 
 ### Windows 安装验收
+
+工作流核对宿主文件属性、桌面和开始菜单快捷方式、卸载列表和中英文 MSI 数据库中的产品名。WiX 沿用英文预览版的升级标识，英文安装向导也使用能保存中文名称的代码页。
 
 Windows 构建完成后，工作流在 [GitHub 托管的临时运行器](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)执行 [NSIS 静默安装](https://nsis.sourceforge.io/Docs/Chapter3.html)，选择带空格和中文的安装目录及用户目录。验收脚本禁用调度和脚本自动更新，检查已安装宿主为 x64 GUI 程序、空账号下第一次启动、浏览器与 OCR、版本、预设、静默模式和单实例唤醒。随后通过系统关窗消息退出，核对数据库仍在且服务端口关闭。第二次启动用模拟账号导入带中文路径的副本，核对缓存统计、清理预览和登录文件保护。Actions 摘要列出安装包和各目录的逻辑字节数。该脚本仅用于临时构建机，避免改动个人电脑的已安装应用。
 

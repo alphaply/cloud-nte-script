@@ -1,4 +1,4 @@
-use crate::{restore, service_url, Action, Paths, Shell};
+use crate::{dialog, restore, service_url, Action, Paths, Shell, DISPLAY_NAME};
 use std::fs;
 use tauri::{
     image::Image,
@@ -20,7 +20,7 @@ pub struct Items {
 
 impl Items {
     pub fn status(&self, label: &str, ready: bool) {
-        let _ = self.status.set_text(format!("Cloud NTE · {label}"));
+        let _ = self.status.set_text(format!("{DISPLAY_NAME} · {label}"));
         let _ = self.browser.set_enabled(ready);
         let _ = self.updates.set_enabled(ready);
         let _ = self.import.set_enabled(ready);
@@ -35,7 +35,7 @@ pub fn build(app: &AppHandle, paths: &Paths) -> tauri::Result<Items> {
     let item = |key: &str, label: &str, active: bool| {
         MenuItem::with_id(app, key, label, active, None::<&str>)
     };
-    let status = item("status", "Cloud NTE · 启动中", false)?;
+    let status = item("status", &format!("{DISPLAY_NAME} · 启动中"), false)?;
     let show = item("show", "打开主界面", true)?;
     let browser = item("browser", "在浏览器中打开", false)?;
     let updates = item("updates", "检查更新…", false)?;
@@ -73,10 +73,23 @@ pub fn build(app: &AppHandle, paths: &Paths) -> tauri::Result<Items> {
             &quit,
         ],
     )?;
-    TrayIconBuilder::with_id("cloud-nte")
-        .icon(Image::from_bytes(include_bytes!("../icons/32x32.png"))?)
-        .tooltip("Cloud NTE")
-        .menu(&menu)
+    let tray = TrayIconBuilder::with_id("cloud-nte")
+        .icon(Image::from_bytes(include_bytes!("../icons/32x32.png"))?);
+    #[cfg(target_os = "linux")]
+    let tray = tray.title(DISPLAY_NAME).on_tray_icon_event(|tray, event| {
+        // StatusNotifierItem sends Activate on left click and opens the menu on right click.
+        use tauri::tray::{MouseButton, TrayIconEvent};
+        if let TrayIconEvent::Click {
+            button: MouseButton::Left,
+            ..
+        } = event
+        {
+            restore(tray.app_handle());
+        }
+    });
+    #[cfg(not(target_os = "linux"))]
+    let tray = tray.tooltip(DISPLAY_NAME);
+    tray.menu(&menu)
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| dispatch(app, event.id.as_ref()))
         .build(app)?;
@@ -111,9 +124,7 @@ fn dispatch(app: &AppHandle, id: &str) {
                 manager.disable()
             };
             if change.is_err() {
-                app.dialog()
-                    .message("无法修改登录启动项，请检查系统权限。")
-                    .show(|_| {});
+                dialog(app, "无法修改登录启动项，请检查系统权限。").show(|_| {});
             }
             let _ = shell
                 .tray
@@ -129,9 +140,7 @@ fn dispatch(app: &AppHandle, id: &str) {
             };
             if change.is_err() {
                 let _ = shell.tray.hide.set_checked(!flag.exists());
-                app.dialog()
-                    .message("无法保存关闭窗口设置，请检查数据目录权限。")
-                    .show(|_| {});
+                dialog(app, "无法保存关闭窗口设置，请检查数据目录权限。").show(|_| {});
             }
         }
         "log" => {
@@ -140,19 +149,22 @@ fn dispatch(app: &AppHandle, id: &str) {
         "import" if shell.port().is_some() => {
             restore(app);
             let handle = app.clone();
-            app.dialog().file().set_title("选择已退出服务的 .data 目录").pick_folder(move |selected| {
-                if let Some(path) = selected.and_then(|file| file.into_path().ok()) {
-                    crate::ask(
-                        &handle,
-                        &format!(
-                            "从以下目录复制账号、登录状态和排班？\n{}\n\n请先退出旧服务，仅选择自己信任的本机目录。副本验证通过后将恢复原有排班。旧目录和当前桌面数据均会保留。",
-                            path.display()
-                        ),
-                        "复制并切换",
-                        Action::Import(path),
-                    );
-                }
-            });
+            app.dialog()
+                .file()
+                .set_title(format!("{DISPLAY_NAME} · 选择已退出服务的 .data 目录"))
+                .pick_folder(move |selected| {
+                    if let Some(path) = selected.and_then(|file| file.into_path().ok()) {
+                        crate::ask(
+                            &handle,
+                            &format!(
+                                "从以下目录复制账号、登录状态和排班？\n{}\n\n请先退出旧服务，仅选择自己信任的本机目录。副本验证通过后将恢复原有排班。旧目录和当前桌面数据均会保留。",
+                                path.display()
+                            ),
+                            "复制并切换",
+                            Action::Import(path),
+                        );
+                    }
+                });
         }
         "updates" => shell.send(Action::Check),
         "quit" => shell.send(Action::Quit),

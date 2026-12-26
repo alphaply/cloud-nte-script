@@ -1,3 +1,6 @@
+mod directories;
+
+use directories::{directories, overlap, setting, USER_FOLDER};
 use process_wrap::std::{ChildWrapper, CommandWrap, KillOnDrop};
 use std::{
     env, fs,
@@ -12,8 +15,9 @@ use tauri::{AppHandle, Manager};
 
 use crate::{handle_event, show_failure, show_progress, shutdown, Action, Event};
 
-const PYTHON_MIRROR: &str =
-    "https://ghfast.top/https://github.com/astral-sh/python-build-standalone/releases/download";
+const PYTHON_RELEASES: &str =
+    "https://github.com/astral-sh/python-build-standalone/releases/download";
+const PYTHON_PROXIES: [&str; 2] = ["https://gh-proxy.org/", "https://v6.gh-proxy.org/"];
 
 #[derive(Clone, Debug)]
 pub struct Paths {
@@ -25,27 +29,14 @@ pub struct Paths {
     no_update: bool,
 }
 
-fn setting(key: &str, default: PathBuf) -> PathBuf {
-    env::var_os(key)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or(default)
-}
-
 impl Paths {
     pub fn resolve(resources: Option<PathBuf>) -> io::Result<Self> {
-        let folder = if cfg!(target_os = "linux") {
-            "cloud-nte"
-        } else {
-            "CloudNTE"
-        };
         let default = dirs::data_local_dir().ok_or_else(|| io::Error::other("无法定位用户目录"))?;
-        let home = setting("CLOUD_NTE_DESKTOP_HOME", default.join(folder));
-        let work = setting("CLOUD_NTE_DESKTOP_RUNTIME", home.join("runtime"));
-        let data = setting("CLOUD_NTE_DATA_DIR", home.join("data"));
+        let home = setting("CLOUD_NTE_DESKTOP_HOME").unwrap_or_else(|| default.join(USER_FOLDER));
         let dev = cfg!(debug_assertions) && !env::args().any(|arg| arg == "--packaged");
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let source = dev.then(|| setting("CLOUD_NTE_DESKTOP_SOURCE", repo.to_path_buf()));
+        let source =
+            dev.then(|| setting("CLOUD_NTE_DESKTOP_SOURCE").unwrap_or_else(|| repo.to_path_buf()));
         let engine = if dev {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("resources")
         } else {
@@ -53,17 +44,11 @@ impl Paths {
                 .ok_or_else(|| io::Error::other("无法定位桌面安装包资源"))?
                 .join("engine")
         };
-        let assets = source
+        let dev_assets = source
             .as_ref()
             .map(|p| p.join(".runtime"))
-            .filter(|p| p.join("manifest.json").is_file())
-            .unwrap_or_else(|| work.join("assets"));
-        let assets = setting("CLOUD_NTE_RUNTIME_DIR", assets);
-        for p in [&work, &data, &assets, &engine] {
-            if !p.is_absolute() {
-                return Err(io::Error::other("请使用绝对路径设置桌面目录"));
-            }
-        }
+            .filter(|p| p.join("manifest.json").is_file());
+        let (data, work, assets) = directories(&home, dev_assets);
         Ok(Self {
             data,
             work,
@@ -87,12 +72,30 @@ impl Paths {
     }
 
     fn init(&self) -> io::Result<fs::File> {
-        if self.work.starts_with(&self.data)
-            || self.data.starts_with(&self.work)
-            || self.assets.starts_with(&self.data)
-            || self.data.starts_with(&self.assets)
-        {
-            return Err(io::Error::other("用户数据与托管运行目录必须分开"));
+        for path in [&self.work, &self.data, &self.assets, &self.engine] {
+            if !path.is_absolute() {
+                return Err(io::Error::other(format!(
+                    "请将「{}」改为完整的绝对路径。",
+                    path.display()
+                )));
+            }
+        }
+        for (path, label, key) in [
+            (&self.work, "运行环境", "CLOUD_NTE_DESKTOP_RUNTIME"),
+            (&self.assets, "浏览器缓存", "CLOUD_NTE_RUNTIME_DIR"),
+        ] {
+            if overlap(&self.data, path) {
+                return Err(io::Error::other(format!(
+                    "账号数据目录「{}」和{label}目录「{}」相同或互相包含。请取消设置 {key}，或把它改到账号数据目录之外，再重新打开云异环助手。",
+                    self.data.display(), path.display()
+                )));
+            }
+        }
+        if self.source.is_none() && overlap(&self.work.join("app"), &self.assets) {
+            return Err(io::Error::other(format!(
+                "程序目录「{}」和浏览器缓存目录「{}」不能重叠。请取消设置 CLOUD_NTE_RUNTIME_DIR，再重新打开云异环助手。",
+                self.work.join("app").display(), self.assets.display()
+            )));
         }
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
@@ -238,28 +241,34 @@ fn spawn(command: Command) -> io::Result<Box<dyn ChildWrapper>> {
     group.wrap(KillOnDrop).spawn()
 }
 
+fn python_install(paths: &Paths, prefix: Option<&str>) -> io::Result<Command> {
+    let mut cmd = paths.command(&paths.uv())?;
+    cmd.args(["python", "install", "3.12", "--no-bin", "--no-registry"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null());
+    if let Some(prefix) = prefix {
+        cmd.arg("--mirror")
+            .arg(format!("{prefix}{PYTHON_RELEASES}"));
+    }
+    Ok(cmd)
+}
+
 fn python(app: &AppHandle, paths: &Paths, actions: &Receiver<Action>) -> io::Result<bool> {
     if paths.source.is_some() {
         return Ok(true);
     }
-    for mirror in [None, Some(PYTHON_MIRROR)] {
+    // uv's built-in source can be releases.astral.sh. Keep GitHub itself as a distinct fallback.
+    for mirror in PYTHON_PROXIES.into_iter().map(Some).chain([Some(""), None]) {
         show_progress(
             app,
             10,
-            if mirror.is_some() {
-                "正在通过备用镜像获取 Python 3.12"
-            } else {
-                "正在准备便携 Python 3.12"
+            match mirror {
+                Some("") => "正在从 GitHub 下载便携 Python 3.12",
+                Some(_) => "正在通过加速镜像准备便携 Python 3.12",
+                None => "正在通过官方源准备便携 Python 3.12",
             },
         );
-        let mut cmd = paths.command(&paths.uv())?;
-        cmd.args(["python", "install", "3.12", "--no-bin", "--no-registry"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null());
-        if let Some(url) = mirror {
-            cmd.arg("--mirror").arg(url);
-        }
-        let mut child = spawn(cmd)?;
+        let mut child = spawn(python_install(paths, mirror)?)?;
         let started = Instant::now();
         loop {
             if let Some(status) = child.try_wait()? {
@@ -268,7 +277,7 @@ fn python(app: &AppHandle, paths: &Paths, actions: &Receiver<Action>) -> io::Res
                 }
                 break;
             }
-            if started.elapsed() > Duration::from_secs(240) {
+            if started.elapsed() > Duration::from_secs(120) {
                 child.kill()?;
                 break;
             }
@@ -456,6 +465,20 @@ mod tests {
         );
         assert_eq!(envs[std::ffi::OsStr::new("CLOUD_NTE_DESKTOP_SOURCE")], None);
         assert!(command.get_args().any(|arg| arg == "--managed-python"));
+        for prefix in PYTHON_PROXIES.into_iter().chain([""]) {
+            let cmd = python_install(&paths, Some(prefix)).unwrap();
+            assert_eq!(cmd.get_program(), paths.uv());
+            let args: Vec<_> = cmd.get_args().collect();
+            assert_eq!(args[5], "--mirror");
+            assert_eq!(
+                args[6],
+                std::ffi::OsStr::new(&format!("{prefix}{PYTHON_RELEASES}"))
+            );
+        }
+        assert!(!python_install(&paths, None)
+            .unwrap()
+            .get_args()
+            .any(|a| a == "--mirror"));
         drop(command);
         drop(lock);
         fs::remove_dir_all(root).unwrap();

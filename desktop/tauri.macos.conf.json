@@ -3,6 +3,9 @@
     "targets": ["app", "dmg"],
     "macOS": {
       "minimumSystemVersion": "14.0",
+      "files": {
+        "Resources/zh-Hans.lproj/InfoPlist.strings": "macos/zh-Hans.lproj/InfoPlist.strings"
+      },
       "signingIdentity": "-"
     }
   }

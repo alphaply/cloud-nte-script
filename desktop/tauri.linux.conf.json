@@ -1,8 +1,10 @@
 {
+  "productName": "Cloud NTE",
   "bundle": {
     "targets": ["appimage", "deb"],
     "linux": {
       "deb": {
+        "desktopTemplate": "linux/main.desktop",
         "depends": [
           "libwebkit2gtk-4.1-0", "libgtk-3-0", "libayatana-appindicator3-1", "libxdo3",
           "libnss3", "libgbm1", "libasound2 | libasound2t64", "libxss1", "libxtst6",

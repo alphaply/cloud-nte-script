@@ -24,7 +24,8 @@ GITHUB_API_LATEST_URL = (
     f"https://api.github.com/repos/{DEFAULT_REPO}/releases/latest"
 )
 DEFAULT_GITHUB_MIRRORS: tuple[str, ...] = (
-    "https://ghfast.top/",
+    "https://gh-proxy.org/",
+    "https://v6.gh-proxy.org/",
     "https://gh-proxy.com/",
     "https://ghproxy.net/",
 )

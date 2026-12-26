@@ -22,7 +22,7 @@ SECRETS = (
 )
 BUSY = "旧目录仍在使用，请先退出旧服务、诊断台和浏览器，再重新导入。"
 UNSAFE = "目录中含有链接、挂载点或特殊文件，已停止导入。"
-INVALID = "请选择包含 Cloud NTE 数据库和 profiles 的完整 .data 目录。"
+INVALID = "请选择包含云异环助手数据库和 profiles 的完整 .data 目录。"
 
 
 def info(path):
@@ -188,11 +188,17 @@ def stage(source, home, work, assets):
     source = source.resolve(strict=True)
     home = home.resolve(strict=True)
     active = active_data(home).resolve()
-    if home.is_relative_to(source) or any(
-        source.is_relative_to(base) or base.is_relative_to(source)
-        for base in (active, work, assets)
-    ):
-        raise ValueError("导入源必须与当前数据、程序和运行目录分开。")
+    if home.is_relative_to(source):
+        raise ValueError(
+            f"旧目录「{source}」和桌面版根目录「{home}」需要分开。"
+            "请先把旧数据复制到单独的目录，再选择副本导入。"
+        )
+    for base, label in ((active, "当前账号数据"), (work, "运行环境"), (assets, "浏览器缓存")):
+        if source.is_relative_to(base) or base.is_relative_to(source):
+            raise ValueError(
+                f"旧目录「{source}」和{label}目录「{base}」需要分开。"
+                "请先把旧数据复制到单独的目录，再选择副本导入。"
+            )
     if not (source / "cloud-nte.db").is_file():
         raise ValueError(INVALID)
     if any(
@@ -200,8 +206,12 @@ def stage(source, home, work, assets):
     ):
         raise ValueError(BUSY)
     dest = home / f"data-{uuid.uuid4().hex}"
-    if any(dest.is_relative_to(base) or base.is_relative_to(dest) for base in (work, assets)):
-        raise ValueError("数据副本必须与运行目录分开。")
+    for base, key in ((work, "CLOUD_NTE_DESKTOP_RUNTIME"), (assets, "CLOUD_NTE_RUNTIME_DIR")):
+        if dest.is_relative_to(base) or base.is_relative_to(dest):
+            raise ValueError(
+                f"新数据副本「{dest}」和运行目录「{base}」需要分开。"
+                f"请取消设置 {key}，重启云异环助手后再导入。"
+            )
     with contextlib.ExitStack() as stack:
         for name in (".controller.lock", ".inspection.lock"):
             stack.enter_context(idle(source / name))

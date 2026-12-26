@@ -4,7 +4,13 @@
     "windows": {
       "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
       "nsis": { "installMode": "currentUser", "languages": ["SimpChinese", "English"] },
-      "wix": { "language": ["zh-CN", "en-US"] }
+      "wix": {
+        "upgradeCode": "a3037514-88ac-5e4b-912c-2f0f91b74fe1",
+        "language": {
+          "zh-CN": { "localePath": "windows/zh-CN.wxl" },
+          "en-US": { "localePath": "windows/en-US.wxl" }
+        }
+      }
     }
   }
 }

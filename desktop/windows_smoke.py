@@ -14,6 +14,9 @@ import urllib.request
 from ctypes import wintypes
 from pathlib import Path
 
+DISPLAY_NAME = "云异环助手"
+HOST_EXE = "cloud-nte-desktop.exe"
+
 
 def verify_gui_binary(path):
     """Check the installed host itself. The NSIS bootstrapper can be 32 bit."""
@@ -30,6 +33,10 @@ def verify_gui_binary(path):
         raise ValueError("桌面宿主必须是 x64 Windows GUI 程序")
 
 
+def is_main_window(title, window_class):
+    return title == DISPLAY_NAME and window_class != "#32770"
+
+
 def visible_window(pid):
     user = ctypes.windll.user32
     windows = []
@@ -43,7 +50,7 @@ def visible_window(pid):
             user.GetWindowTextW(wintypes.HWND(hwnd), title, len(title))
             window_class = ctypes.create_unicode_buffer(256)
             user.GetClassNameW(wintypes.HWND(hwnd), window_class, len(window_class))
-            if "Cloud NTE" in title.value and window_class.value != "#32770":
+            if is_main_window(title.value, window_class.value):
                 windows.append(hwnd)
         return True
 
@@ -63,12 +70,25 @@ def wait_for(process, check, seconds):
 
 
 def smoke(installer, root):
-    install, home = root / "应用程序", root / "用户数据"
+    install, home = root / DISPLAY_NAME, root / "用户数据"
     # NSIS requires /D to be unquoted and last, including when a directory contains spaces.
     subprocess.run(f'"{installer}" /S /D={install}', check=True, timeout=360)
-    binaries = [p for p in install.glob("*.exe") if "uninstall" not in p.name.lower()]
-    (host,) = binaries
+    host = install / HOST_EXE
     verify_gui_binary(host)
+    subprocess.run(
+        [
+            "pwsh",
+            "-NoProfile",
+            "-NonInteractive",
+            "-File",
+            Path(__file__).parent / "windows/verify-names.ps1",
+            host,
+            installer.parent,
+            DISPLAY_NAME,
+        ],
+        check=True,
+        timeout=60,
+    )
     data = home / "data"
     data.mkdir(parents=True)
     (data / ".quit-on-close").touch()
@@ -181,5 +201,5 @@ if __name__ == "__main__":
     ):
         raise SystemExit("安装验收仅在 GitHub 托管的临时 Windows 运行器上执行")
     (package,) = Path("desktop-output").glob("Cloud-NTE-*-windows-x64.exe")
-    test_root = Path(tempfile.mkdtemp(prefix="Cloud NTE 验收 ", dir=os.environ["RUNNER_TEMP"]))
+    test_root = Path(tempfile.mkdtemp(prefix="桌面安装 验收 ", dir=os.environ["RUNNER_TEMP"]))
     smoke(package.resolve(), test_root)

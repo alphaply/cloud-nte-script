@@ -142,10 +142,13 @@ def test_unsafe_copy_does_not_activate_partial_directory(source, home, kind):
 def test_rejects_overlapping_paths_and_forged_slots(source, home):
     with pytest.raises(ValueError):
         stage(Path(".data"), home)
-    with pytest.raises(ValueError, match="分开"):
-        migration.stage(source, home, source, home / "assets")
-    with pytest.raises(ValueError, match="分开"):
+    for work in (source, source / "runtime"):
+        with pytest.raises(ValueError, match="分开") as error:
+            migration.stage(source, home, work, home / "assets")
+        assert f"「{source}」" in str(error.value) and f"「{work}」" in str(error.value)
+    with pytest.raises(ValueError, match="分开") as error:
         migration.stage(source, source, home / "runtime", home / "assets")
+    assert f"「{source}」" in str(error.value) and "选择副本导入" in str(error.value)
     (home / ".active-data").write_text("../../other")
     with pytest.raises(ValueError):
         migration.active_data(home)

@@ -148,8 +148,23 @@ def runtime(engine, tmp_path, monkeypatch):
 )
 def test_desktop_refuses_overlapping_directories(engine, runtime, monkeypatch, key, bad):
     monkeypatch.setenv("CLOUD_NTE_" + key, str(runtime.work.parent / bad))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError) as error:
         engine.launcher.Runtime.from_env()
+    assert str(runtime.work.parent / bad) in str(error.value)
+    assert "取消设置 CLOUD_NTE_" in str(error.value)
+
+
+def test_imported_data_conflict_identifies_both_paths(engine, runtime, monkeypatch):
+    home = runtime.work.parent
+    slot = home / ("data-" + "a" * 32)
+    slot.mkdir()
+    (home / ".active-data").write_text(slot.name, encoding="ascii")
+    cache = slot / "浏览器"
+    monkeypatch.setenv("CLOUD_NTE_RUNTIME_DIR", str(cache))
+    with pytest.raises(ValueError, match="CLOUD_NTE_RUNTIME_DIR") as error:
+        runtime.select_data(home, pending=False)
+    assert f"「{slot}」" in str(error.value) and f"「{cache}」" in str(error.value)
+    assert not cache.exists()
 
 
 def test_pending_update_uses_the_previous_interpreter_even_if_new_lock_is_broken(runtime):

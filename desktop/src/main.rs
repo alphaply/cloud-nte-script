@@ -16,7 +16,10 @@ use tauri::{
     webview::NewWindowResponse, window::Color, AppHandle, Manager, RunEvent, Url, WebviewUrl,
     WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+use tauri_plugin_dialog::{DialogExt, MessageDialogBuilder, MessageDialogButtons};
+
+// On Linux Tauri's productName also determines the DEB name and resource directory.
+const DISPLAY_NAME: &str = "云异环助手";
 
 #[derive(Clone, Debug)]
 enum Action {
@@ -193,11 +196,13 @@ fn show_failure(app: &AppHandle, message: &str) {
     splash(app);
 }
 
+fn dialog(app: &AppHandle, message: impl Into<String>) -> MessageDialogBuilder<tauri::Wry> {
+    app.dialog().message(message).title(DISPLAY_NAME)
+}
+
 fn ask(app: &AppHandle, message: &str, ok: &str, action: Action) {
     let handle = app.clone();
-    app.dialog()
-        .message(message)
-        .title("Cloud NTE")
+    dialog(app, message)
         .buttons(MessageDialogButtons::OkCancelCustom(
             ok.into(),
             "取消".into(),
@@ -258,32 +263,31 @@ fn handle_event(app: &AppHandle, event: Event) {
         "available" => ask(app, &event.message, "空闲后更新", Action::Apply),
         "confirm_quit" => ask(app, &event.message, "空闲后退出", Action::WaitQuit),
         "shell" => {
-            app.dialog()
-                .message(format!(
+            dialog(
+                app,
+                format!(
                     "桌面壳 v{} 已发布，是否查看新安装包？用户数据将继续保留。",
                     event.message
-                ))
-                .buttons(MessageDialogButtons::OkCancelCustom(
-                    "查看下载".into(),
-                    "暂不更新".into(),
-                ))
-                .show(|yes| {
-                    if yes {
-                        let _ = open::that_detached(
-                            "https://github.com/alphaply/cloud-nte-script/releases/latest",
-                        );
-                    }
-                });
+                ),
+            )
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "查看下载".into(),
+                "暂不更新".into(),
+            ))
+            .show(|yes| {
+                if yes {
+                    let _ = open::that_detached(
+                        "https://github.com/alphaply/cloud-nte-script/releases/latest",
+                    );
+                }
+            });
         }
         "problem" | "info" => {
             if app
                 .get_webview_window("main")
                 .is_some_and(|w| w.is_visible().unwrap_or(false))
             {
-                app.dialog()
-                    .message(event.message)
-                    .title("Cloud NTE")
-                    .show(|_| {});
+                dialog(app, event.message).show(|_| {});
             } else {
                 shell.tray.status(&event.message, shell.port().is_some());
             }
@@ -312,7 +316,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let navigation = app.handle().clone();
     let links = navigation.clone();
     WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-        .title("Cloud NTE")
+        .title(DISPLAY_NAME)
         .inner_size(1190., 800.)
         .min_inner_size(760., 520.)
         .center()
@@ -344,6 +348,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    glib::set_application_name(DISPLAY_NAME);
+
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if !quiet(args) {
@@ -352,6 +359,7 @@ fn main() {
         }))
         .plugin(
             tauri_plugin_autostart::Builder::new()
+                .app_name(DISPLAY_NAME)
                 .args(["--autostart", "--minimized"])
                 .build(),
         )
@@ -374,7 +382,7 @@ fn main() {
             }
         })
         .build(tauri::generate_context!())
-        .expect("Cloud NTE 桌面组件初始化失败");
+        .expect("云异环助手桌面组件初始化失败");
     app.run(|app, event| match event {
         RunEvent::ExitRequested { api, .. } => {
             let shell = app.state::<Shell>();
@@ -392,6 +400,13 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_display_name_matches_the_product_name() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(config["productName"], DISPLAY_NAME);
+    }
 
     #[test]
     fn silent_flags_are_explicit() {

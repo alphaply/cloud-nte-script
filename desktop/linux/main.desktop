@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=云异环助手
+Name[zh_CN]=云异环助手
+Comment=管理云·异环的游戏账号、排班与自动任务
+Categories={{categories}}
+Exec={{exec}}{{exec_arg}}
+StartupWMClass={{exec}}
+Icon={{icon}}
+Terminal=false
+{{#if mime_type}}
+MimeType={{mime_type}}
+{{/if}}

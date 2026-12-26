@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "Cloud NTE",
+  "productName": "云异环助手",
   "identifier": "io.github.alphaply.cloud-nte",
   "build": {
     "frontendDist": "ui"
@@ -17,9 +17,9 @@
   },
   "bundle": {
     "active": true,
-    "publisher": "Cloud NTE",
+    "publisher": "云异环助手",
     "category": "Utility",
-    "shortDescription": "Cloud NTE 云游戏日常助手",
+    "shortDescription": "云异环助手",
     "resources": { "resources/": "engine/" },
     "icon": [
       "icons/32x32.png",

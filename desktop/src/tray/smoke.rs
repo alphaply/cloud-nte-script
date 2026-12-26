@@ -43,6 +43,13 @@ fn probe(app: &AppHandle, menu: &Menu<Wry>) {
     let shell = app.state::<Shell>();
     let window = app.get_webview_window("main").unwrap();
     assert!(!window.is_visible().unwrap());
+    assert_eq!(window.title().unwrap(), DISPLAY_NAME);
+    #[cfg(target_os = "macos")]
+    {
+        let items = app.menu().unwrap().items().unwrap();
+        let app_menu = items.first().unwrap().as_submenu().unwrap();
+        assert_eq!(app_menu.text().unwrap(), DISPLAY_NAME);
+    }
     assert!(app.tray_by_id("cloud-nte").is_some());
     let keys: Vec<_> = menu
         .items()
@@ -57,9 +64,14 @@ fn probe(app: &AppHandle, menu: &Menu<Wry>) {
     until(|| shell.port().is_some() && shell.tray.updates.is_enabled().unwrap());
     let port = shell.port().unwrap();
     until(|| window.url().is_ok_and(|url| url == service_url(port)));
-    assert!(shell.tray.status.text().unwrap().contains("已就绪"));
+    assert_eq!(window.title().unwrap(), DISPLAY_NAME);
+    assert_eq!(
+        shell.tray.status.text().unwrap(),
+        format!("{DISPLAY_NAME} · 已就绪")
+    );
     println!(
-        "menu={keys:?} status={} port={port}",
+        "menu={keys:?} window={} status={} port={port}",
+        window.title().unwrap(),
         shell.tray.status.text().unwrap()
     );
     assert!(shell.tray.browser.is_enabled().unwrap());
