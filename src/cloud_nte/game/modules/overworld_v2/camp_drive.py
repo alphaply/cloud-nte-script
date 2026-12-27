@@ -262,6 +262,15 @@ def at_northeast_stop(point, *, stalled=False):
     return along >= (-.012 if stalled else .006) and abs(lateral) <= .020
 
 
+def northeast_turn_start(point):
+    # Successful arcs started .006–.013 west of the extended bridge axis.
+    # At y=.240 the old fixed x=.817 leaves only .002 of turning room.
+    _, lateral, _, _ = _bridge_line(point, NORTHEAST_BRIDGE_AXIS,
+                                     NORTHEAST_BRIDGE_ENTRY, NORTHEAST_BRIDGE_EXIT)
+    dy = (NORTHEAST_BRIDGE_EXIT[1] - NORTHEAST_BRIDGE_ENTRY[1]) / NORTHEAST_BRIDGE_LENGTH
+    return max(.807, min(.817, point[0] + (lateral - .008) / dy))
+
+
 def northeast_bridge_guidance(point, heading):
     along, lateral, yaw, _ = _bridge_line(point, heading, NORTHEAST_BRIDGE_ENTRY, NORTHEAST_BRIDGE_EXIT)
     # Completed runs tracked just left of the axis past the traffic drums.
@@ -293,10 +302,21 @@ def northeast_parked_on_lane(point, heading):
             and northeast_bridge_guidance(point, heading)[2])
 
 
+def _on_east_apron(along, lateral, yaw):
+    # The grass beside the approach is still open before the left rail.
+    # Check the first .006 of travel even if the steering has not taken up.
+    return (-.022 <= along <= -.004 and -.016 <= lateral < -.013 and -6. <= yaw <= 22.
+            and lateral + .006 * math.sin(math.radians(yaw)) >= -.016)
+
+
 def bridge_adjustment(point, heading, *, entrance):
     """Only request a crawl if the projected short move stays inside the approach or lane."""
     along, lateral, yaw, _ = _bridge_line(point, heading, NORTHEAST_BRIDGE_ENTRY, NORTHEAST_BRIDGE_EXIT)
     if entrance:
+        if along <= -.008 and _on_east_apron(along, lateral, yaw):
+            # At (.85458,.28491), 153°, steer back towards the lane before
+            # the rail begins. A new stopped fix must still pass the deck test.
+            return False, NORTHEAST_BRIDGE_AXIS + 18., min(.011, -along - .003)
         if not (-.022 <= along <= .035 and abs(lateral) <= .013 and abs(yaw) <= 48.):
             return None
         if (along < -.003 and abs(yaw) <= 20.
@@ -317,6 +337,8 @@ def bridge_adjustment(point, heading, *, entrance):
 async def adjust_on_bridge(car, adjustment, *, entrance):
     reverse, aim, travel = adjustment
     start = car.position
+    from_apron = entrance and not reverse and _on_east_apron(
+        *_bridge_line(start, car.heading, NORTHEAST_BRIDGE_ENTRY, NORTHEAST_BRIDGE_EXIT)[:3])
     deadline = time.monotonic() + 2.4
     try:
         while time.monotonic() < deadline and distance(start, car.position) < travel:
@@ -325,8 +347,10 @@ async def adjust_on_bridge(car, adjustment, *, entrance):
             band = await car.measure(reverse=reverse)
             if band in (None, "unknown") or car.observed_heading is None:
                 break
-            _, lateral, yaw, _ = _bridge_line(car.position, car.observed_heading,
-                                              NORTHEAST_BRIDGE_ENTRY, NORTHEAST_BRIDGE_EXIT)
+            along, lateral, yaw, _ = _bridge_line(car.position, car.observed_heading,
+                                                  NORTHEAST_BRIDGE_ENTRY, NORTHEAST_BRIDGE_EXIT)
+            if from_apron and _on_east_apron(along, lateral, yaw):
+                continue
             if abs(lateral) > (.013 if entrance else .016) or abs(yaw) > (48. if entrance else 22.):
                 break
     finally:
@@ -1546,8 +1570,9 @@ async def drive_leg(car, leg, following, first, final, retries):
                 await car.relocalize()
                 # The stopped map can put us beyond the turn after the leg-end
                 # capture. Back along the approach before steering onto the deck.
-                if car.position[0] > .823 and recoveries < retries:
-                    await back_to_clearance(car, car.heading, axis=0, stop_at=.817)
+                turn_x = northeast_turn_start(car.position)
+                if car.position[0] > turn_x + .004 and recoveries < retries:
+                    await back_to_clearance(car, car.heading, axis=0, stop_at=turn_x)
                     recoveries += 1
             elif target == CAMP_NORTHEAST_BRIDGE_STOP:
                 while True:

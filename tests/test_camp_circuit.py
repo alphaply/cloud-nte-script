@@ -292,21 +292,32 @@ def test_control_lead_tracks_speed_and_delay_and_resets_after_map():
     assert car.advance == 0. and car.period == .13
 
 
-@pytest.mark.parametrize("stopped_x", [.815, .833, .843, .859])
-async def test_northeast_apron_keeps_turning_room_from_stopped_map(monkeypatch, stopped_x):
+@pytest.mark.parametrize(("position", "reverse_to"), [
+    ((.815, .252), None),
+    ((.816417, .250083), None),  # docker3
+    ((.809878, .251314), None),  # docker5
+    ((.830, .241), .81027),  # docker7 before reversing
+    ((.815687, .239649), .80964),  # still too far east after the old fixed retreat
+    ((.833, .242), .81074),
+    ((.843, .242), .81074),
+    ((.859, .242), .81074),
+    ((.838, .260), .817),
+    ((.834, .230), .807),
+])
+async def test_northeast_apron_keeps_turning_room_from_stopped_map(monkeypatch, position, reverse_to):
     leg = routes.build_demo_route()[8]
     car = camp_drive.CampCar(SimpleNamespace(), None, (.805, .248), 100.)
     car.measure = AsyncMock(side_effect=["10-19", RuntimeError("next point")])
     async def stopped():
-        car.position = (stopped_x, .242)
+        car.position = position
     car.relocalize = stopped
     back = AsyncMock()
     monkeypatch.setattr(camp_drive, "back_to_clearance", back)
     monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
     with pytest.raises(RuntimeError, match="next point"):
         await camp_drive.drive_leg(car, leg, (), 1, False, 5)
-    if stopped_x != .815:
-        back.assert_awaited_once_with(car, 100., axis=0, stop_at=pytest.approx(.817))
+    if reverse_to is not None:
+        back.assert_awaited_once_with(car, 100., axis=0, stop_at=pytest.approx(reverse_to, abs=.00001))
     else:
         back.assert_not_awaited()
 
@@ -481,6 +492,62 @@ async def test_northeast_still_on_apron_allows_short_reverse_then_requires_new_f
     assert parked.await_count == 2
     assert [w["map_pose"]["heading"] for w in game.camp_waits] == [154.]
     assert car.waypoint == (leg, 3)
+
+
+@pytest.mark.parametrize("cleared", [True, False])
+async def test_docker7_east_apron_crawl_requires_a_new_on_lane_map(monkeypatch, cleared):
+    leg = routes.build_demo_route()[8]
+    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()), browser=SimpleNamespace(input=_camp_controls()),
+                           patrol_map_relocalizations=0, last_parked_world_map=(0., 0., "map"),
+                           camp_waits=[], capture_evidence=AsyncMock(return_value="evidence"))
+    # Reproduce the early stop just after docker7's last logged command,
+    # then return the measured world-map pose and simulate the correction.
+    car = camp_drive.CampCar(game, None, (.853, .280), 154.)
+    shoulder = ((.85458004, .28491090), 153.435)
+    assert not camp_drive.northeast_parked_on_lane(*shoulder)
+    after = ((.8585, .296), 168.) if cleared else ((.8614, .2993), 166.)
+    parked = AsyncMock(side_effect=[shoulder, after])
+    monkeypatch.setattr(camp_drive, "vehicle_map_fix", parked)
+    monkeypatch.setattr(camp_drive, "_brake_to_rest",
+                        AsyncMock(return_value=np.zeros((1080, 1920, 3), np.uint8)))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    samples = iter([((.8552, .2863), 155.), ((.8565, .2905), 162.), after])
+    async def measure(*, reverse):
+        if car.waypoint[1] == 3:
+            raise RuntimeError("crossing")
+        assert not reverse
+        if parked.await_count:
+            car.position, car.observed_heading = next(samples)
+        return "1-9"
+    car.measure = measure
+    car.keys = AsyncMock()
+    if cleared:
+        with pytest.raises(RuntimeError, match="crossing"):
+            await camp_drive.drive_leg(car, leg, (), 2, False, 5)
+        assert [w["map_pose"]["heading"] for w in game.camp_waits] == [168.]
+    else:
+        with pytest.raises(camp_drive.TaskError) as error:
+            await camp_drive.drive_leg(car, leg, (), 2, False, 5)
+        assert error.value.code == "overworld_v2_bridge_off_deck"
+        assert not game.camp_waits
+    assert parked.await_count == 2
+    assert car.keys.await_count == 3
+    for command in car.keys.await_args_list:
+        assert command.args == (pytest.approx(172.94, abs=.01), 7.)
+        assert command.kwargs == {"reverse": False}
+
+
+@pytest.mark.parametrize(("point", "heading"), [
+    ((.85458, .28491), 140.),  # outward
+    ((.8565, .284), 149.5),   # nose projected past the margin before steering engages
+    ((.858, .293), 165.),     # insufficient room before the rail
+    ((.862, .296), 154.),     # already level with the rail
+    ((.875012, .273660), 140.),  # source1
+    ((.840014, .328194), 180.),  # NAS, beyond the west rail
+])
+def test_docker7_never_drive_across_rail_or_away_from_apron(point, heading):
+    assert not camp_drive.northeast_parked_on_lane(point, heading)
+    assert camp_drive.bridge_adjustment(point, heading, entrance=True) is None
 
 
 @pytest.mark.parametrize(("leg_number", "index", "position", "heading"), [
