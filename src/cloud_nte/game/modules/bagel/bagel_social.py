@@ -3,6 +3,7 @@
 import asyncio
 import re
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -26,6 +27,7 @@ from cloud_nte.game.modules.bagel.bagel import (
     stop,
 )
 from cloud_nte.game.modules.bagel.bagel_progress import ACTION_LABELS, SOCIAL_ACTIONS
+from cloud_nte.runtime.browser import TaskError
 
 _RE_PATTERN_SPAM = re.compile(r"(^[a-z\s]+$|^[0-9\s]+$|^[\W_]+$)", re.IGNORECASE)
 _RE_SPAM_CLEANER = re.compile(r"[\d\s\=\÷\+\*\/\\|\[\]\{\}\(\)\<\>\?¿¡§¶†‡■□▲△▼▽◆◇○●•★☆\-]")
@@ -117,18 +119,24 @@ class FeedCard:
                 not other.author and other.title == self.author)
 
 
-def feed_cards(hits):
+def feed_cards(hits, pixels=None):
     columns = [[] for _ in range(4)]
     for hit in sorted(hits, key=lambda h: h.y):
         label = normalized_text(hit.text)
         if hit.score < .65 or not label:
             continue
-        column = int((hit.x - .165) / .207)
+        column = int((hit.x - .165) // .207)
         if 0 <= column < 4:
-            # Numeric post titles are common. Only exclude the like count
-            # at the right of the card, otherwise the byline becomes a title.
-            if hit.x - (.165 + column * .207) > .145 and re.fullmatch(r"[♥♡]?\d+[万wW]?", label):
+            start = .165 + column * .207
+            if hit.x - start > .145 and re.fullmatch(r"[♥♡]?\d+[万wW]?", label):
                 continue
+            if pixels is not None:
+                # Only the caption strip has a light background across the
+                # card. A screenshot can contain its own headings and buttons.
+                strip = crop(pixels, (start + .010, hit.y - .009, .177, .018))
+                if (not -.005 <= hit.x - hit.width / 2 - start <= .060
+                        or (strip.min(axis=2) > 195).mean() < .55):
+                    continue
             columns[column].append(hit)
     cards = []
     for column in columns:
@@ -159,6 +167,47 @@ def feed_view(frame, region):
 
 def same_view(a, b):
     return a is not None and b is not None and np.mean(cv2.absdiff(a, b) > 22) < .06
+
+
+LIGHTBOX_CLOSE = (1827 / 1920, 89 / 1080)
+
+
+def lightbox_visible(pixels):
+    """The enlarged photo has a white X lower than the ordinary app close button."""
+    area = crop(pixels, (1811 / 1920, 73 / 1080, 32 / 1920, 32 / 1080))
+    icon = cv2.resize(cv2.cvtColor(area, cv2.COLOR_BGR2GRAY), (32, 32))
+    y, x = np.abs(np.indices(icon.shape) - 15.5)
+    cross = (np.abs(x-y) <= 3) & (np.maximum(x, y) <= 10)
+    if icon[cross].mean() - icon[~cross].mean() < 95:
+        return False
+    # The blurred margins have no sidebar or white author/comments panel.
+    for left in (.008, .945):
+        side = crop(pixels, (left, .17, .047, .70))
+        gray = cv2.cvtColor(side, cv2.COLOR_BGR2GRAY)
+        if gray.mean() > 152 or np.mean(cv2.absdiff(gray[1:], gray[:-1]) > 16) > .012:
+            return False
+    return True
+
+
+async def dismiss_lightbox(game):
+    frame = game.current
+    if frame.stale or not lightbox_visible(frame.pixels):
+        return False
+    game.ctx.log("呗果已识别全屏大图，关闭后核对当前帖子或列表")
+    await game.tap(*LIGHTBOX_CLOSE, settle=.55)
+    for attempt in range(3):
+        if attempt:
+            await asyncio.sleep(.35)
+        frame = await game.frame(fresh=True)
+        if not frame.stale and not lightbox_visible(frame.pixels):
+            return True
+    # Only send Escape while the same overlay is still visible.
+    if not frame.stale:
+        await game.press("Escape")
+        frame = await game.frame(fresh=True)
+        if not frame.stale and not lightbox_visible(frame.pixels):
+            return True
+    raise stop("未能确认全屏大图已关闭")
 
 
 def advanced(before, after, old_view=None, new_view=None):
@@ -406,16 +455,53 @@ async def interact(game, journal, number, own_name, author_name=""):
                 return
 
 
-async def walk_posts(game, tab, tab_region, body_region, *, pages, visit, completed=(), cards_per_page=8,
-                     needs_follow=None, skip_card=None):
+async def walk_posts(game, tab, tab_region, body_region, **options):
+    with game.handle_frames(dismiss_lightbox) if hasattr(game, "handle_frames") else nullcontext():
+        return await _walk_posts(game, tab, tab_region, body_region, **options)
+
+
+async def _walk_posts(game, tab, tab_region, body_region, *, pages, visit, completed=(), cards_per_page=8,
+                      needs_follow=None, skip_card=None):
     async def read_list(previous=None):
-        await game.wait_text(tab, tab_region, timeout=5)
-        view = feed_view(getattr(game, "current", None), body_region) if previous else None
+        try:
+            await game.wait_text(tab, tab_region, timeout=8)
+        except TaskError as exc:
+            # Escape may have closed only the enlarged photo. Pop exactly
+            # one verified detail page, never an unidentified overlay.
+            if (exc.code != "game_page_not_recognized"
+                    or not await game.find("说点什么", REPLY, contains=True, fresh=True)
+                    or not await game.find("No.", POST_NO, contains=True)):
+                raise
+            await game.press("Escape")
+            await game.wait_text(tab, tab_region, timeout=8)
+        frame = getattr(game, "current", None)
+        view = feed_view(frame, body_region)
         # Reuse only after rechecking the tab and matching the full list.
         if previous and same_view(previous[1], view):
             return previous
-        cards = feed_cards(await game.texts(body_region))
+        cards = feed_cards(await game.texts(body_region), frame.pixels if frame else None)
+        # Thumbnails can finish loading and reflow the list during a slow OCR
+        # pass. Discard the old click coordinates if the page has changed.
+        if frame is not None and time.monotonic() - getattr(frame, "captured_at", float("inf")) > .25:
+            fresh = await game.frame(fresh=True)
+            if not same_view(view, feed_view(fresh, body_region)):
+                await game.wait_text(tab, tab_region, timeout=8)
+                cards = feed_cards(await game.texts(body_region), game.current.pixels)
         return cards, feed_view(getattr(game, "current", None), body_region)
+
+    async def opened_detail():
+        for attempt in range(4):
+            if attempt:
+                await asyncio.sleep(.35)
+            if await game.find("说点什么", REPLY, contains=True, fresh=True):
+                return True
+            # A missing reply label is not proof we're back in the list.
+            frame = getattr(game, "current", None)
+            if frame is not None and heart_state(frame.pixels) and star_state(frame.pixels):
+                return True
+            if attempt and await game.find(tab, tab_region):
+                return False
+        return False
 
     known_labels = {(card.title, card.author) for card in completed if card.author}
     attempts = 0
@@ -439,7 +525,7 @@ async def walk_posts(game, tab, tab_region, body_region, *, pages, visit, comple
             tried.append(card)
             attempts += 1
             await game.tap(card.x, card.y, settle=.7)
-            if await game.find("说点什么", REPLY, contains=True, fresh=True):
+            if await opened_detail():
                 item = await detail(game)
                 if item and card.author:
                     known_labels.add((card.title, card.author))

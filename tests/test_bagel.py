@@ -518,6 +518,155 @@ def test_feed_cards_and_is_clean_post():
     assert not is_clean_post("嗯")
 
 
+def _nas_preview():
+    # Keep only the anonymous upper-right corner from 310b, excluding
+    # the player photo, UID, name, posts and notification area.
+    corner = cv2.imread(str(Path(__file__).parent / "fixtures/bagel_310b_preview_corner.jpg"))
+    pixels = np.full((1080, 1920, 3), 70, np.uint8)
+    pixels[:256, -224:] = corner
+    return pixels
+
+
+@pytest.mark.parametrize("width", [1920, 1280, 960])
+def test_nas_310b_lightbox_requires_both_close_icon_and_obscured_panels(width):
+    from cloud_nte.game.modules.bagel.bagel_social import lightbox_visible
+
+    preview = cv2.resize(_nas_preview(), (width, width * 9 // 16), interpolation=cv2.INTER_AREA)
+    assert lightbox_visible(preview)
+    for x in (.01, .94):
+        panel = preview.copy()
+        panel[:, round(width*x):round(width*(x+.05))] = 238
+        assert not lightbox_visible(panel)
+    preview[:round(width*.08), -round(width*.1):] = 70
+    assert not lightbox_visible(preview)
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+async def test_nas_310b_close_only_visible_preview_and_wait_for_fresh_frame(monkeypatch, fallback):
+    from cloud_nte.game.modules.bagel import bagel_social as social
+
+    overlay = SimpleNamespace(pixels=_nas_preview(), stale=False)
+    restored = SimpleNamespace(pixels=np.full_like(overlay.pixels, 236), stale=False)
+    frames = [overlay] * (3 if fallback else 1) + [restored]
+    game = SimpleNamespace(current=overlay, ctx=SimpleNamespace(log=Mock()), tap=AsyncMock(),
+                           press=AsyncMock(), frame=AsyncMock(side_effect=frames))
+    monkeypatch.setattr(social.asyncio, "sleep", AsyncMock())
+    assert await social.dismiss_lightbox(game)
+    game.tap.assert_awaited_once_with(1827 / 1920, 89 / 1080, settle=.55)
+    assert all(call.kwargs["fresh"] for call in game.frame.await_args_list)
+    if fallback:
+        game.press.assert_awaited_once_with("Escape")
+    else:
+        game.press.assert_not_awaited()
+    overlay.stale = True
+    assert not await social.dismiss_lightbox(game)
+    assert game.tap.await_count == 1
+
+
+@pytest.mark.parametrize("underlay", ["detail", "list"])
+async def test_nas_310b_list_walker_resumes_after_preview_without_replaying_card(monkeypatch, underlay):
+    from cloud_nte.game.common.visual import VisualGame
+    from cloud_nte.game.modules.bagel import bagel_social as social
+
+    photos = {"preview": _nas_preview(), "detail": np.full((540, 960, 3), 65, np.uint8),
+              "list": np.full((540, 960, 3), 235, np.uint8)}
+    scene = "list"
+    frames = SimpleNamespace(capture=AsyncMock(side_effect=lambda **kw: scene))
+    game = VisualGame(SimpleNamespace(browser=SimpleNamespace(frames=frames, page=None), log=Mock(),
+                                      vision=lambda: SimpleNamespace(decode=photos.get)))
+    game.checkpoint = AsyncMock()
+    game.press = AsyncMock()
+    game.texts = AsyncMock(return_value=[
+        SimpleNamespace(text=t, x=x, y=.54, height=.025, width=.06, score=.97)
+        for t, x in [("春日街景", .21), ("晴天散步", .41)]])
+
+    async def tap(x, y, **kwargs):
+        nonlocal scene
+        if (x, y) == social.LIGHTBOX_CLOSE:
+            assert scene == "preview"
+            scene = underlay
+        else:
+            assert scene == "list"
+            scene = "preview" if x == .21 else "detail"
+        game.current = None
+
+    async def find(label, region, *, fresh=False, **kwargs):
+        if fresh:
+            await game.frame(fresh=True)
+        return {"最新": "list", "说点什么": "detail"}[label] == scene
+
+    game.tap, game.find = AsyncMock(side_effect=tap), find
+    monkeypatch.setattr(social, "detail", AsyncMock(return_value=("71", "甲", "散步拍照")))
+    monkeypatch.setattr(social.asyncio, "sleep", AsyncMock())
+    visit = AsyncMock(return_value=True)
+    assert not await social.walk_posts(game, "最新", social.SORT, (.165, .28, .827, .69),
+                                       pages=1, visit=visit)
+    assert [call.args for call in game.tap.await_args_list] == [
+        (.21, .54), social.LIGHTBOX_CLOSE, *([(.41, .54)] if underlay == "list" else [])]
+    visit.assert_awaited_once()
+    game.press.assert_awaited_once_with("Escape")
+    assert game._frame_handler is None
+
+
+@pytest.mark.parametrize("code,reply,number", [
+    ("game_page_not_recognized", True, True),
+    ("game_page_not_recognized", True, False),
+    ("game_page_not_recognized", False, False),
+    ("account_in_use", True, True),
+])
+async def test_bagel_list_retry_only_exits_a_verified_detail(code, reply, number):
+    from cloud_nte.game.modules.bagel import bagel_social as social
+
+    error = TaskError(code, "missing tab")
+    game = SimpleNamespace(wait_text=AsyncMock(side_effect=[error, True]), press=AsyncMock(),
+                           find=AsyncMock(side_effect=[reply, number]), texts=AsyncMock(return_value=[]))
+    walk = social.walk_posts(game, "最新", social.SORT, (.165, .28, .827, .69), pages=1, visit=AsyncMock())
+    if code == "game_page_not_recognized" and reply and number:
+        await walk
+        game.press.assert_awaited_once_with("Escape")
+        assert game.wait_text.await_count == 2
+    else:
+        with pytest.raises(TaskError) as failure:
+            await walk
+        assert failure.value is error
+        game.press.assert_not_awaited()
+
+
+async def test_slow_feed_ignores_text_inside_photo_and_rechecks_moved_caption(monkeypatch):
+    from cloud_nte.game.modules.bagel import bagel_social as social
+
+    def frame(y):
+        pixels = np.full((540, 960, 3), 60, np.uint8)
+        pixels[round(y * 540) - 12:round(y * 540) + 36] = 235
+        return SimpleNamespace(width=960, height=540, pixels=pixels, captured_at=0.)
+
+    def hit(text, x, y):
+        return SimpleNamespace(text=text, x=x, y=y, height=.021, width=.06, score=.96)
+
+    old, new = frame(.56), frame(.75)
+    caption = [hit("风景照", .614, .75), hit("路人", .646, .797)]
+    # A real feed put these two OCR hits *inside* the fishing screenshot.
+    thumbnail = [hit("垂钓等级07", .644, .342), hit("点击空白区域关闭", .684, .687)]
+    assert social.feed_cards(thumbnail + caption, new.pixels) == [
+        social.FeedCard("风景照", "路人", .614, .75)]
+
+    async def refresh(*, fresh):
+        assert fresh
+        game.current = new
+        return new
+
+    game = SimpleNamespace(current=old, frame=refresh, wait_text=AsyncMock(), tap=AsyncMock(),
+                           texts=AsyncMock(side_effect=[[hit("风景照", .614, .56)], thumbnail + caption]),
+                           find=AsyncMock(side_effect=[None, True]), press=AsyncMock())
+    monkeypatch.setattr(social, "detail", AsyncMock(return_value=("123", "路人", "风景照")))
+    monkeypatch.setattr(social.asyncio, "sleep", AsyncMock())
+    visit = AsyncMock(return_value=True)
+    assert not await social.walk_posts(game, "最新", social.SORT, (.165, .28, .827, .69),
+                                       pages=1, visit=visit)
+    game.tap.assert_awaited_once_with(.614, .75, settle=.7)
+    visit.assert_awaited_once()
+
+
 @pytest.mark.asyncio
 async def test_browse_uses_latest_feed_directly_without_search_input(monkeypatch):
     from cloud_nte.game.modules.bagel import bagel_social
@@ -649,6 +798,7 @@ async def test_top_up_fifth_follow_past_twelve_screens_without_repeating_other_a
         return "老作者" if screen < 12 else "新作者"
     async def texts(*args, **kwargs):
         pixels = np.random.default_rng(screen).integers(0, 255, (320, 600, 3), dtype=np.uint8)
+        pixels[171:194, 226:458] = 235  # The two cards have light caption strips.
         game.current = SimpleNamespace(pixels=pixels, height=320, width=600)
         return [SimpleNamespace(text=text, x=x, y=y, width=.09, height=.024, score=.95)
                 for x in (.45, .68) for text, y in [(f"随手拍第{screen}张{x}", .55), (author(), .59)]]
