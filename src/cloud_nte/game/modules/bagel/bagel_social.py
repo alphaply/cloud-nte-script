@@ -169,16 +169,20 @@ def same_view(a, b):
     return a is not None and b is not None and np.mean(cv2.absdiff(a, b) > 22) < .06
 
 
+# The photo centre also falls inside the video button (8 px higher).
 LIGHTBOX_CLOSE = (1827 / 1920, 89 / 1080)
 
 
 def lightbox_visible(pixels):
-    """The enlarged photo has a white X lower than the ordinary app close button."""
-    area = crop(pixels, (1811 / 1920, 73 / 1080, 32 / 1920, 32 / 1080))
-    icon = cv2.resize(cv2.cvtColor(area, cv2.COLOR_BGR2GRAY), (32, 32))
-    y, x = np.abs(np.indices(icon.shape) - 15.5)
+    """Match the two observed media controls, both below the app close button."""
+    y, x = np.abs(np.indices((32, 32)) - 15.5)
     cross = (np.abs(x-y) <= 3) & (np.maximum(x, y) <= 10)
-    if icon[cross].mean() - icon[~cross].mean() < 95:
+    for centre in (89, 81):
+        area = crop(pixels, (1811 / 1920, (centre - 16) / 1080, 32 / 1920, 32 / 1080))
+        icon = cv2.resize(cv2.cvtColor(area, cv2.COLOR_BGR2GRAY), (32, 32))
+        if icon[cross].mean() - icon[~cross].mean() >= 95:
+            break
+    else:
         return False
     # The blurred margins have no sidebar or white author/comments panel.
     for left in (.008, .945):
@@ -193,7 +197,7 @@ async def dismiss_lightbox(game):
     frame = game.current
     if frame.stale or not lightbox_visible(frame.pixels):
         return False
-    game.ctx.log("呗果已识别全屏大图，关闭后核对当前帖子或列表")
+    game.ctx.log("呗果已识别全屏预览，关闭后核对当前帖子或列表")
     await game.tap(*LIGHTBOX_CLOSE, settle=.55)
     for attempt in range(3):
         if attempt:
@@ -207,7 +211,7 @@ async def dismiss_lightbox(game):
         frame = await game.frame(fresh=True)
         if not frame.stale and not lightbox_visible(frame.pixels):
             return True
-    raise stop("未能确认全屏大图已关闭")
+    raise stop("未能确认全屏预览已关闭")
 
 
 def advanced(before, after, old_view=None, new_view=None):

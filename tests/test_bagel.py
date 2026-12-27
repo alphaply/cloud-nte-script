@@ -528,10 +528,13 @@ def _nas_preview():
 
 
 @pytest.mark.parametrize("width", [1920, 1280, 960])
-def test_nas_310b_lightbox_requires_both_close_icon_and_obscured_panels(width):
+@pytest.mark.parametrize("offset", [0, -8], ids=["photo", "video"])
+def test_nas_310b_lightbox_requires_both_close_icon_and_obscured_panels(width, offset):
     from cloud_nte.game.modules.bagel.bagel_social import lightbox_visible
 
-    preview = cv2.resize(_nas_preview(), (width, width * 9 // 16), interpolation=cv2.INTER_AREA)
+    # The live video player uses the same X at y=81 instead of y=89.
+    original = np.roll(_nas_preview(), offset, axis=0)
+    preview = cv2.resize(original, (width, width * 9 // 16), interpolation=cv2.INTER_AREA)
     assert lightbox_visible(preview)
     for x in (.01, .94):
         panel = preview.copy()
@@ -539,6 +542,7 @@ def test_nas_310b_lightbox_requires_both_close_icon_and_obscured_panels(width):
         assert not lightbox_visible(panel)
     preview[:round(width*.08), -round(width*.1):] = 70
     assert not lightbox_visible(preview)
+    assert not lightbox_visible(np.roll(original, -24, axis=0))
 
 
 @pytest.mark.parametrize("fallback", [False, True])
