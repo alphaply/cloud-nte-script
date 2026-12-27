@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 from cloud_nte.core.remote_catalog import code_expired
 from cloud_nte.game.common.account_guard import NOTICE_REGION, stop_if_account_in_use
+from cloud_nte.game.common.cloud_editor import editor_state
 from cloud_nte.game.common.results import StepResult, complete, skip
 from cloud_nte.game.common.visual import FULL, REWARD_TITLES, VisualGame, normalized_text, pixel_roi
 from cloud_nte.runtime.browser import TaskError
@@ -15,13 +16,15 @@ from cloud_nte.runtime.browser import TaskError
 NO_CODES = "没有待领取的国服兑换码"
 FEEDBACK_REGION = (.20, .08, .60, .67)
 FEEDBACK = {
-    "expired": ("已过期", "已失效", "无效", "不存在", "兑换码错误"),
+    "expired": ("已过期", "已失效", "未在有效期内", "无效", "不存在", "兑换码错误"),
     "already_used": ("已使用", "已兑换", "重复", "已领取"),
     "redeemed": ("兑换成功", "领取成功", "已发放", "请前往邮件"),
 }
 ENTRY = {"兑换码", "礼包兑换", "兑换码兑换", "兑换中心"}
 SUBMIT = {"兑换", "确认兑换", "确定兑换", "立即兑换"}
 ACCOUNT = {"账户", "账号", "账户设置", "账号设置"}
+SETTINGS = {"设置", "游戏设置", "系统设置"}
+PHONE_MORE = (1797 / 1920, 185 / 1080)
 
 
 def eligible_codes(rows, *, retry_failed=False):
@@ -73,6 +76,58 @@ def _unique(hits, labels):
     return matches[0] if len(matches) == 1 else None
 
 
+def _phone_more(frame, hits):
+    """The current phone uses the profile ellipsis. Its dock gear opens audio settings."""
+    if frame is None or frame.stale:
+        return False
+    for name, x, y in (("环期赏令", .929, .493), ("都市大亨", .869, .493), ("编队", .869, .771)):
+        hit = _unique(hits, {name})
+        if not hit or abs(hit.x - x) > .018 or abs(hit.y - y) > .025:
+            return False
+    import cv2
+
+    # The three bright dots are 10 pixels apart on the reference 1080p frame.
+    patch = frame.pixels[
+        round(180 * frame.height / 1080) : round(190 * frame.height / 1080),
+        round(1782 * frame.width / 1920) : round(1812 * frame.width / 1920),
+    ]
+    if not patch.size:
+        return False
+    row = cv2.resize(patch, (30, 10))[4:6].min(axis=2).mean(axis=0)
+    return max(row[9], row[19]) < 95 and all(row[i : i + 2].mean() > 125 for i in (4, 14, 24))
+
+
+async def _open_phone_code(game):
+    await game.tap(*PHONE_MORE)
+    hits = await _screen(game)
+    menu = [h for h in hits if .75 < h.x < .92 and .13 < h.y < .54]
+    entry = _unique(menu, {"兑换码"})
+    profile = _unique(menu, {"编辑资料"})
+    if not (entry and profile and abs(entry.x - profile.x) < .025 and .05 < entry.y - profile.y < .11):
+        await _unverified(game, "手机更多菜单未确认兑换码入口")
+    await game.tap(entry.x, entry.y)
+    if form := _phone_code_dialog(await _screen(game)):
+        return form
+    await _unverified(game, "手机兑换码弹窗未确认，未输入兑换码")
+
+
+def _phone_code_dialog(hits, expected="请输入兑换码"):
+    """A generic 确认 is actionable only on the verified phone code dialog."""
+    title = _unique(hits, {"兑换码"})
+    field = _unique(hits, {expected})
+    cancel = _unique(hits, {"取消"})
+    confirm = _unique(hits, {"确认"})
+    if (
+        title and abs(title.x - .50) < .05 and abs(title.y - .313) < .04
+        and field and .26 < field.x < .74 and abs(field.y - .518) < .04
+        and cancel and abs(cancel.x - .365) < .05 and abs(cancel.y - .703) < .04
+        and confirm and abs(confirm.x - .635) < .05 and abs(confirm.y - cancel.y) < .025
+        and not _has_feedback(hits)
+        and not _dialog_visible([h for h in hits if h is not confirm])
+    ):
+        return field, confirm
+
+
 def _form(hits, previous=None):
     # A title reading “兑换码” alone is not evidence of an editable field.
     central = [h for h in hits if .2 < h.x < .8 and .18 < h.y < .86]
@@ -99,9 +154,12 @@ async def _open_form(game, previous=None):
             if exc.code != "game_page_not_recognized":
                 raise
             await _unverified(game, "未确认手机菜单，已停止查找兑换入口")
-        settings = _unique(await _screen(game), {"设置", "游戏设置", "系统设置"})
+        hits = await _screen(game)
+        if _phone_more(game.current, hits):
+            return await _open_phone_code(game)
+        settings = _unique(hits, SETTINGS)
         if not settings:
-            await _unverified(game, "手机菜单未确认设置入口")
+            await _unverified(game, "手机菜单未确认更多或设置入口")
         await game.tap(settings.x, settings.y)
 
     # At most one account tab and one redemption entry. Never re-click a
@@ -109,9 +167,14 @@ async def _open_form(game, previous=None):
     account_opened = entry_opened = False
     for page in range(3):
         hits = await _screen(game)
+        if previous and page == 0:
+            if form := _phone_code_dialog(hits, previous) or _phone_code_dialog(hits):
+                return form
+            if _phone_more(game.current, hits):
+                return await _open_phone_code(game)
         if _has_feedback(hits) or _dialog_visible(hits):
             await _unverified(game, "页面仍有反馈或弹窗，已停止后续兑换")
-        title = _unique([h for h in hits if h.y < .24], {"设置", "游戏设置", "系统设置"})
+        title = _unique([h for h in hits if h.y < .24], SETTINGS)
         if (previous is None and page == 0 and not title) or any(normalized_text(h.text) == "环期赏令" for h in hits):
             break
         if form := _form(hits, previous):
@@ -154,8 +217,42 @@ def _dialog_visible(hits):
                for h in hits)
 
 
+async def _type_code(game, code):
+    """The provider may put its own text input over the game video."""
+    page = game.browser.page
+    state = await editor_state(page)
+    if not state:
+        await game.press("Control+a", settle=.1)
+        await game.press("Backspace", settle=.1)
+        _cancel_check(game)
+        await game.checkpoint()
+        await page.keyboard.type(code, delay=55)
+        return
+
+    panel = page.locator(".input-layer .input-panel:visible")
+    field = panel.locator('input[type="text"]:visible')
+    transfer = panel.locator("a.btn.confirm:visible", has_text=re.compile(r"^\s*确认\s*$"))
+    if state != "empty" or await field.count() != 1 or await transfer.count() != 1:
+        await _unverified(game, "云端输入框非空或控件不明确，未输入兑换码")
+    await game.checkpoint()
+    await field.press_sequentially(code, delay=55)
+    _cancel_check(game)
+    if await editor_state(page) != "filled" or not await field.evaluate("(el, code) => el.value === code", code):
+        await _unverified(game, "云端输入框未核对到完整兑换码，未发送至游戏")
+    # This button transfers text to the game. Its own submit button is checked
+    # against the video again before and after saving the pending receipt.
+    await game.checkpoint()
+    await transfer.click(timeout=1500, delay=90)
+    await transfer.wait_for(state="hidden", timeout=2500)
+
+
 async def _confirm_button(game, field, button, code):
     hits = await _screen(game)
+    if normalized_text(button.text) == "确认":
+        form = _phone_code_dialog(hits, code)
+        if form and abs(form[1].x - button.x) < .035 and abs(form[1].y - button.y) < .035:
+            return form[1]
+        await _unverified(game, "未核对到完整兑换码和原确认按钮，未提交")
     typed = _unique([h for h in hits if abs(h.y - field.y) < .04 and abs(h.x - field.x) < .20], {code})
     confirm = _unique([h for h in hits if abs(h.x - button.x) < .035 and abs(h.y - button.y) < .035], SUBMIT)
     if not typed or not confirm or _has_feedback(hits) or _dialog_visible(hits):
@@ -195,7 +292,7 @@ async def _feedback(game, number):
             "screenshot": shot}
 
 
-async def _close_feedback(game, status):
+async def _close_feedback(game, status, submitted):
     # Never use coordinates from the burst; the dialog might already be gone.
     for _ in range(3):
         hits = await _screen(game)
@@ -206,6 +303,9 @@ async def _close_feedback(game, status):
             return
         button = _unique([h for h in hits if .30 < h.x < .70 and .5 < h.y < .85],
                          {"确定", "确认", "知道了"})
+        # A transient banner can leave the original 确认 visible underneath it.
+        if button and abs(button.x - submitted.x) < .035 and abs(button.y - submitted.y) < .035:
+            return
         if (button and status != "failed" and not any(normalized_text(h.text) == "取消" for h in hits)
                 and any(.2 < h.x < .8 and h.y < button.y and _classify(h.text) == status for h in hits)):
             await game.tap(button.x, button.y)
@@ -244,13 +344,9 @@ async def redeem_codes(game: VisualGame, config=None, *, pending_codes=None, rec
             continue
         code = row["code"]
         field, button = await _open_form(game, previous)
-        await game.tap(field.x, field.y, settle=.25)
+        await game.tap(field.x, field.y, settle=.8 if normalized_text(button.text) == "确认" else .25)
         _cancel_check(game)
-        await game.press("Control+a", settle=.1)
-        await game.press("Backspace", settle=.1)
-        _cancel_check(game)
-        await game.checkpoint()
-        await game.browser.page.keyboard.type(code, delay=55)
+        await _type_code(game, code)
         await asyncio.sleep(.35)
         confirm = await _confirm_button(game, field, button, code)
         # Commit a non-retryable receipt before the irreversible click. A lost
@@ -265,11 +361,13 @@ async def redeem_codes(game: VisualGame, config=None, *, pending_codes=None, rec
         await _record(game, outcome, record_outcome)
         outcomes.append(outcome)
         previous = code
-        await _close_feedback(game, outcome["status"])
+        await _close_feedback(game, outcome["status"], confirm)
 
     counts = {key: sum(o["status"] == key for o in outcomes) for key in (*FEEDBACK, "failed")}
     message = (f"兑换成功 {counts['redeemed']} 条，已使用 {counts['already_used']} 条，"
-               f"过期或无效 {counts['expired']} 条，未确认 {counts['failed']} 条。请前往邮箱查收奖励。")
+               f"过期或无效 {counts['expired']} 条，未确认 {counts['failed']} 条。")
+    if counts["redeemed"]:
+        message += "请前往邮箱查收奖励。"
     if counts["failed"]:
         return StepResult("partial", message, details={**counts, "outcomes": outcomes})
     return complete(message, **counts, outcomes=outcomes)
