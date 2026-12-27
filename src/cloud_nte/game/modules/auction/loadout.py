@@ -6,7 +6,7 @@ import time
 
 from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.auction.config import HALLS
-from cloud_nte.game.modules.auction.controls import paired_button
+from cloud_nte.game.modules.auction.controls import fresh_pair, paired_button
 from cloud_nte.game.modules.auction.ledger import require
 from cloud_nte.game.modules.auction.policy import spendable
 from cloud_nte.game.modules.auction.vision import (
@@ -93,7 +93,10 @@ def choose_tool(settings, board, reds, available, *, consumed=()):
         or board.field == "紧迫危机"
         or board.seconds < 32
         # First-round scouting uses identification regardless of colour.
-        or (reds is None and not (board.round_no == 1 and (settings.red_scout or settings.xiaozhi_red)))
+        or (
+            reds is None
+            and not (board.round_no == 1 and (settings.red_scout or settings.xiaozhi_red))
+        )
         or not board.estimate
         or board.estimate >= 1_000_000
     ):
@@ -259,15 +262,6 @@ def _same_kit(hits, quote):
     )
 
 
-def _fresh_pair(previous, pair):
-    a, b = pair
-    return (
-        previous[-1].video_frames < a.video_frames < b.video_frames
-        and previous[-1].captured_at < a.captured_at < b.captured_at
-        and 0 <= time.monotonic() - b.captured_at < 3
-    )
-
-
 def _refill_fields(pair, price, *, assets=None, opening=None):
     fields = (
         ("标题", (0.44, 0.3, 0.12, 0.09), "提示", 0.94),
@@ -332,7 +326,7 @@ async def verified_refill_preview(session, pair, quote):
         _, pair = await session.read()
         if not all(_same_kit(s.hits, quote) for s in pair):
             break
-        require(_fresh_pair(previous, pair), "补全入口画面未更新，未重复点击")
+        require(fresh_pair(previous, pair), "补全入口画面未更新，未重复点击")
     else:
         session.report("补全预览未打开，原库存与资产未变，本局仅用库存")
         return None
@@ -382,7 +376,7 @@ async def _confirm_refill(session, pair, quote):
             break
         _, missing, conflict = _refill_fields(pair, price, assets=assets)
         require(not conflict, "补全确认后出现冲突信息，不重复扣款，保留待核账记录")
-        if missing or not _fresh_pair(previous, pair) or not _stable_refill_buttons(pair):
+        if missing or not fresh_pair(previous, pair) or not _stable_refill_buttons(pair):
             # Loss of the original prompt revokes all further clicks. Allow
             # a partial closing animation to finish before checking the lobby.
             await asyncio.sleep(0.35)
@@ -428,6 +422,33 @@ async def prepare_kit(session, hall, pair, index):
         session.report(f"已核对补全仪器组，扣款 {price:,}")
         return hall, pair
     await session.game.press("Escape", settle=0.55)
+    if used:
+        # A partial kit has a permanent 一键补全 button. If Escape was lost,
+        # allow one more Escape only after two fresh reads of the original
+        # unpaid inventory. A late popup or changed wallet gets no input.
+        for attempt in range(2):
+            view, current = await session.read()
+            if (
+                view.phase != "blocked"
+                or not all(_same_kit(s.hits, first) for s in current)
+                or any(
+                    normalized_text(h.text)
+                    in {"获得物品", "领取", "已补全", "补全成功", "开始匹配"}
+                    for s in current
+                    for h in s.hits
+                )
+            ):
+                return await session.lobby(
+                    venue=hall.venue, assets=assets, observed=(view, current)
+                )
+            if not fresh_pair(pair, current, after_input=session.controls.last_input):
+                break
+            if attempt:
+                session.report("原仪器组库存和余额未变，补按一次 Esc 返厅")
+                await session.game.press("Escape", settle=0.55)
+            else:
+                pair = current
+                await asyncio.sleep(0.35)
     return await session.lobby(venue=hall.venue, assets=assets - session.refill)
 
 

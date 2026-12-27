@@ -1,11 +1,14 @@
 """Claim the observed exhibition income once and verify the pearl balance."""
 
 import asyncio
+import re
 import time
 
+from cloud_nte.game.common.account_guard import stop_if_account_in_use
 from cloud_nte.game.common.parsing import integer_amount
 from cloud_nte.game.common.results import complete, skip
 from cloud_nte.game.common.screen_recovery import INCOME_PANEL, income_controls
+from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.daily.leisure import open_leisure
 from cloud_nte.runtime.browser import TaskError
 
@@ -85,8 +88,61 @@ async def _reward_amount(game):
         return None
 
 
+def _claim_amounts(hits):
+    # The right-hand bonus shares its row with a parenthesized capacity.
+    # Use the normal amount reader's threshold for that secondary counter.
+    values = sorted(
+        (h.x, integer_amount(h.text))
+        for h in hits
+        if 0.47 < h.y < 0.54
+        and h.score >= (0.90 if h.x < 0.5 else 0.65)
+        and re.fullmatch(r"[0-9,]+", h.text)
+    )
+    if (
+        len(values) == 2
+        and values[0][0] < 0.5 < values[1][0]
+        and values[0][1]
+        and values[1][1] is not None
+    ):
+        return values[0][1], values[1][1]
+    return None
+
+
+async def _retry_visible_claim(game, original, button):
+    """Only an unchanged, still-open two-currency preview can receive one more tap."""
+    amounts = _claim_amounts(original)
+    previous = getattr(game, "current", None)
+    if not amounts or not previous or not previous.video_frames:
+        return
+    for delay in (0.8, 0.35):
+        await asyncio.sleep(delay)
+        hits = await game.texts(INCOME_PANEL, fresh=True)
+        await stop_if_account_in_use(game, hits)
+        frame = game.current
+        controls = income_controls(hits)
+        if (
+            not controls
+            or not frame.video_frames
+            or frame.video_frames <= previous.video_frames
+            or frame.stale
+            or frame.after_interruption
+            or _claim_amounts(hits) != amounts
+            or any(
+                re.search("获得|确认|购买|出售|兑换|断线|重连", normalized_text(h.text))
+                for h in hits
+            )
+        ):
+            return
+        claim = controls["claim"]
+        if abs(claim.x - button.x) >= 0.01 or abs(claim.y - button.y) >= 0.01:
+            return
+        previous = frame
+    game.ctx.log("展柜原收益弹窗和两项金额未变，补点一次领取")
+    await game.tap(claim.x, claim.y, settle=0.5)
+
+
 async def claim_lobby_income(game, *, expected_assets=None):
-    """Claim once from the current lobby, without navigating or starting another module."""
+    """Claim from the current lobby, without navigating or starting another module."""
     await game.wait_text("即刻落槌", TITLE)
     await game.wait_text("我的资产", (0.55, 0.03, 0.075, 0.055))
     await game.wait_text("展览柜收益", INCOME_TITLE)
@@ -102,18 +158,21 @@ async def claim_lobby_income(game, *, expected_assets=None):
     # the same label. Resolve the paired action buttons from one fresh frame.
     controls = None
     for _ in range(4):
-        controls = income_controls(await game.texts(INCOME_PANEL, fresh=True))
+        panel = await game.texts(INCOME_PANEL, fresh=True)
+        controls = income_controls(panel)
         if controls:
             break
         await asyncio.sleep(0.4)
     if not controls:
         raise TaskError("pearl_panel_unconfirmed", "未确认收益弹窗的领取与取消按钮，未提交领取")
     await game.capture_evidence("pearl_before_claim")
-    # Single submission. A timeout or changed balance must not replay the claim.
+    # No replay from a timeout, a receipt, or a returned lobby.
     button = controls["claim"]
     reward_seen = False
     try:
         await game.tap(button.x, button.y, settle=0.5)
+        if expected_assets is not None:
+            await _retry_visible_claim(game, panel, button)
         await game.wait_text("获得物品", REWARD_TITLE, timeout=20)
         reward_seen = True
         await game.capture_evidence("pearl_reward")

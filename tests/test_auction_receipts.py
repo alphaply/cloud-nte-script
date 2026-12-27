@@ -1268,7 +1268,9 @@ def _refill_session(tmp_path, monkeypatch, *steps):
         "wrong_wallet": lobby(before - 20_000),
     }
     game = sea_game(tmp_path, monkeypatch, *(screens[k] for k in ("before", "kit", *steps)))
-    session = AuctionSession(game, AuctionConfig(mode="red", assistant="小吱", instruments="refill"))
+    session = AuctionSession(
+        game, AuctionConfig(mode="red", assistant="小吱", instruments="refill")
+    )
     session.book.begin()
     session.book.action = Mock(wraps=session.book.action)
     session.log.begin_match(42)
@@ -1335,12 +1337,19 @@ async def test_refill_missed_clicks_share_one_intent(tmp_path, monkeypatch, step
 @pytest.mark.parametrize(
     "steps, confirms",
     [
-        (["kit", "changed"], 0), (["kit", "other"], 0),
-        (["wrong"], 0), (["extra"], 0), (["paid"], 0),
-        (["popup", "wrong"], 1), (["popup", "extra"], 1),
-        (["popup", "paid"], 1), (["popup", "restored"], 1),
-        (["popup", "debit"], 1), (["popup", "wrong_wallet"], 1),
-        (["popup", "loading", "popup"], 1), (["popup"] * 4, 3),
+        (["kit", "changed"], 0),
+        (["kit", "other"], 0),
+        (["wrong"], 0),
+        (["extra"], 0),
+        (["paid"], 0),
+        (["popup", "wrong"], 1),
+        (["popup", "extra"], 1),
+        (["popup", "paid"], 1),
+        (["popup", "restored"], 1),
+        (["popup", "debit"], 1),
+        (["popup", "wrong_wallet"], 1),
+        (["popup", "loading", "popup"], 1),
+        (["popup"] * 4, 3),
     ],
 )
 async def test_refill_never_replays_an_uncertain_charge(tmp_path, monkeypatch, steps, confirms):
@@ -1627,13 +1636,26 @@ def test_high_bid_button_needs_two_matching_flanks_and_edges(width, color):
 @pytest.mark.parametrize(
     "case, clicks",
     [
-        ("cleared", 1), ("lost", 2), ("lost_twice", 3), ("stuck", 3),
-        ("mixed", 1), ("gone", 1), ("changed", 1), ("crop", 1),
-        ("badge", 1), ("revealed", 1), ("dim", 1), ("stale", 1),
-        ("expired", 1), ("budget", 1), ("no_button", 1),
+        ("cleared", 1),
+        ("lost", 2),
+        ("lost_twice", 3),
+        ("stuck", 3),
+        ("mixed", 1),
+        ("gone", 1),
+        ("changed", 1),
+        ("crop", 1),
+        ("badge", 1),
+        ("revealed", 1),
+        ("dim", 1),
+        ("stale", 1),
+        ("expired", 1),
+        ("budget", 1),
+        ("no_button", 1),
     ],
 )
-async def test_high_bid_retries_only_a_continuous_fresh_exact_modal(tmp_path, monkeypatch, case, clicks):
+async def test_high_bid_retries_only_a_continuous_fresh_exact_modal(
+    tmp_path, monkeypatch, case, clicks
+):
     from cloud_nte.game.modules.auction import controls, session
 
     now, amount = 100.0, 2_082_004
@@ -1694,12 +1716,7 @@ async def test_high_bid_retries_only_a_continuous_fresh_exact_modal(tmp_path, mo
         return classify_pair(a, b), (a, b)
 
     live.read = read
-    action = live.next_board(board, bid, now + 25)
-    if case == "stuck":
-        with pytest.raises(TaskError, match="高价提示未退出"):
-            await action
-    else:
-        assert await action is None
+    assert await live.next_board(board, bid, now + 25) is None
     assert bid["verified"] == (case == "revealed")
     live.book.action.assert_called_once_with(15, "high_bid_3", board.assets, amount)
     live.book.reserve.assert_not_called()
@@ -1712,15 +1729,17 @@ async def test_high_bid_retries_only_a_continuous_fresh_exact_modal(tmp_path, mo
     [
         ("2,077，,671", 0.95, 2077671, 2),
         ("2,077,671", 0.82, 2077671, 2),
-        ("2,077,672", 0.80, 2077672, 1),
+        ("2,077,672", 0.80, 2077672, 3),
         ("2,077,671", 0.99, 2077671, 1),
     ],
 )
-def test_high_warning_crop_never_overwrites_a_conflict(monkeypatch, first, score, result, reads):
+def test_high_warning_crop_needs_two_matches_after_conflict(
+    monkeypatch, first, score, result, reads
+):
     def line(value):
         return f"检测到当前出价{value}疑似异常过高，是否确认出价？"
 
-    crop = Mock(side_effect=[(line(first), score), (line("2,077,671"), 0.96)])
+    crop = Mock(side_effect=[(line(first), score), (line("2,077,671"), 0.96), ("", 0.0)])
     monkeypatch.setattr(task, "read_crop", crop)
     assert task.warning_number(frame(), Mock(), 2077671) == result
     assert crop.call_count == reads
@@ -1765,6 +1784,7 @@ async def test_high_price_warning_only_for_the_reserved_bid_once(reason, tmp_pat
     session.controls = AsyncMock()
     session.book = Mock()
     session.log = Mock(index=2, rounds={3: {"planned": value, "ceiling": value}})
+    session.controls.last_input = 0
     session.paid = reason != "not_paid"
     session.pending = value
     bid = {"round_no": 3, "bid": value, "verified": False}
@@ -1784,8 +1804,9 @@ async def test_high_price_warning_only_for_the_reserved_bid_once(reason, tmp_pat
     )
     session.report = Mock()
     await session.next_board(current, bid, deadline)
-    sent = reason in {"", "delayed", "sixth"}
-    assert session.controls.button.await_count == int(sent)
+    sent = reason in {"", "delayed", "sixth", "seventh"}
+    labels = [call.args[2] for call in session.controls.button.await_args_list]
+    assert labels == (["确认"] if sent else ["取消"] if reason == "budget" else [])
     assert session.book.action.call_count == int(sent)
     assert bool(session.log.rounds[3].get("high_bid_sent")) == sent
     assert bid["verified"] is False
@@ -1826,11 +1847,7 @@ async def test_round_five_high_warning_with_slow_ocr(monkeypatch, tmp_path, case
 
     session.read = read
     deadline = now + (7 if case == "expired" else 16)
-    if case in {"stuck", "unclear"}:
-        with pytest.raises(TaskError, match="高价提示未退出"):
-            await session.next_board(board, bid, deadline)
-    else:
-        await session.next_board(board, bid, deadline)
+    assert await session.next_board(board, bid, deadline) is None
     sent = case in {"slow", "stuck"}
     assert session.controls.button.await_count == session.book.action.call_count == int(sent)
     if sent:

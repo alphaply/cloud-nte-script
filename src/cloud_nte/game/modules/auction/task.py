@@ -5,11 +5,21 @@ import hashlib
 import json
 import re
 import time
+from contextlib import nullcontext
 from dataclasses import asdict
 
 from cloud_nte.game.common.account_guard import NOTICE_REGION, stop_if_account_in_use
 from cloud_nte.game.common.results import complete, skip
-from cloud_nte.game.common.visual import FULL, TextHit, normalized_text, pixel_roi
+from cloud_nte.game.common.visual import (
+    FULL,
+    REWARD_CLOSE_REGION,
+    REWARD_TITLE_REGION,
+    REWARD_TITLES,
+    TextHit,
+    VisualGame,
+    normalized_text,
+    pixel_roi,
+)
 from cloud_nte.game.modules.auction.config import HALLS, AuctionConfig
 from cloud_nte.game.modules.auction.evidence import (
     board_grid,
@@ -41,6 +51,7 @@ from cloud_nte.game.modules.auction.templates import (
     tool_lines,
 )
 from cloud_nte.game.modules.auction.vision import (
+    BLOCKED,
     HIGH_BID,
     MONEY_SCORE,
     Sample,
@@ -55,8 +66,69 @@ from cloud_nte.game.modules.auction.vision import (
     matching_badge,
 )
 from cloud_nte.game.modules.daily.leisure import open_leisure
-from cloud_nte.game.modules.daily.pearls import TITLE
+from cloud_nte.game.modules.daily.pearls import REWARD_ICONS, TITLE
 from cloud_nte.runtime.browser import TaskError
+
+
+def _permit_candidate(frame):
+    """Cheap prefilter only. The light ticket and outlined footer never authorize input."""
+
+    def patch(region):
+        x, y, w, h = pixel_roi(region, frame.width, frame.height)
+        return frame.pixels[y : y + h : 4, x : x + w : 4]
+
+    ticket = patch((0.42, 0.61, 0.16, 0.065))
+    if not ticket.size or (ticket > 165).mean() < 0.80:
+        return False
+    footer = patch((0.43, 0.87, 0.14, 0.06))
+    return footer.size and (footer > 175).mean() > 0.04 and (footer < 80).mean() > 0.12
+
+
+async def _handle_reset(game, *, force_check=False):
+    """Handle only the daily permit and its immediate receipt, never an auction action."""
+    if game.current.stale or not (force_check or _permit_candidate(game.current)):
+        return False
+
+    async def clear_of_notices():
+        hits = await game.texts()
+        await stop_if_account_in_use(game, hits)
+        return not any(
+            BLOCKED.search(h.text) or re.search("购买|确认|取消|兑换|出售|重连|下线", h.text)
+            for h in hits
+        )
+
+    # The common handler requires the exact title AND today's claim hint on
+    # one frame. A normal reward, a preview or a purchase must not enter here.
+    if not await clear_of_notices() or not await game.dismiss_mining_pass():
+        return False
+    game._notice_clean_frame = None
+    dismissed = None
+    for attempt in range(4):
+        if attempt and dismissed is None:
+            await asyncio.sleep(0.3)
+            await game.frame(fresh=True)
+        if game.current.stale or not await clear_of_notices():
+            break
+        title = await game.find(REWARD_TITLES, REWARD_TITLE_REGION, score=0.9)
+        hint = title and await game.find("点击空白区域关闭", REWARD_CLOSE_REGION, score=0.9)
+        if not hint:
+            if dismissed is not None:
+                break
+            continue
+        # A sale or exhibition receipt underneath needs its own balance check.
+        # Avoid Escape and repeated taps across stacked identical reward titles.
+        if await game.markers("pearl_currency", REWARD_ICONS) or (
+            dismissed is not None and not unchanged(game.current, dismissed, REWARD_ICONS)
+        ):
+            break
+        retry = dismissed is not None
+        dismissed = game.current
+        await game.tap(0.36, hint.y - 0.06, settle=0.65)
+        game.ctx.log("已点按异晶开采凭证领奖回执空白处，重新读取当前拍卖画面")
+        await game.frame(fresh=True)
+        if retry:
+            break
+    return True
 
 
 def kit_assets_line(frame, vision, hits):
@@ -471,15 +543,23 @@ async def _short_opening(game, frame):
 
 
 def warning_number(frame, vision, expected):
-    """Reread the full question with less padding only if the first crop is unclear."""
-    for box in ((237, 253, 716, 289), (254, 257, 705, 284)):
+    """Cross-check the full-frame OCR, independently of the intended bid."""
+    # Wide padding can drop the leading "2," of 2,220,920 even at 99% confidence.
+    # After a conflict require two complete corroborating reads. Never restore
+    # a prefix from the planned price or accept a suffix match.
+    conflict = None
+    matches = 0
+    for box in ((254, 257, 705, 284), (269, 255, 691, 290), (237, 253, 716, 289)):
         label, score = read_crop(frame, vision, box)
         if match := HIGH_BID.fullmatch(normalized_text(label)):
             value = amount(match[1], exact_digits=True)
-            if value is not None and (value != expected or score >= MONEY_SCORE):
-                # Keep a conflict even at low confidence. Never edit its digits.
-                return value
-    return None
+            if value is not None and value != expected:
+                conflict = value
+            elif value == expected and score >= MONEY_SCORE:
+                matches += 1
+                if conflict is None or matches == 2:
+                    return value
+    return conflict
 
 
 def warning_button_visible(frame):
@@ -513,13 +593,23 @@ async def read_pair(game, *, save_trace=False, keypad=False, scene=None, grids=N
     trace = []
     stamp = time.time_ns()
     second = None
-    for index in range(2):
+    while len(samples) < 2:
+        index = len(samples)
         if index and second is not None:
             frame = second
         else:
             if index:
                 await asyncio.sleep(max(0.05, 0.35 - (time.monotonic() - samples[-1].captured_at)))
             frame = await game.frame(fresh=True)
+        if index and getattr(frame, "after_interruption", False):
+            # Never combine controls, grid crops or a keypad echo from opposite
+            # sides of a reset. Resume with a new pair, not a new match.
+            samples.clear()
+            trace.clear()
+            if grids is not None:
+                grids.clear()
+            first_frame = second = None
+            index = 0
         # The full revealed number may last less than one OCR call. Amber
         # affects capture timing only. Both frames still pass the same checks.
         if not index and scene in {"reveal", "dark"} and can_crop(game, frame, None):
@@ -598,7 +688,9 @@ async def read_pair(game, *, save_trace=False, keypad=False, scene=None, grids=N
             frame.captured_at,
             hashlib.sha256(frame.data).hexdigest(),
             hits,
-            (cached_seat if cached_seat is not None else highlighted_seat(frame)) if on_board else None,
+            (cached_seat if cached_seat is not None else highlighted_seat(frame))
+            if on_board
+            else None,
             red_corners(grid),
             numbers,
             filters(frame) if any("出售价值" in h.text for h in hits) else None,
@@ -738,6 +830,15 @@ async def auction(game, config, *, entry=None, io=None, permission=Permission())
     if entry and io and settings.spend_limit and permission.ready:
         require(entry.limit == settings.spend_limit, "本次累计预算与账本不符")
         return await run_admitted(game, entry, io, permission)
+    # The fast opening/reveal probes, warehouse and exhibition all capture
+    # through VisualGame, including narrow OCR reads inside shared helpers.
+    live = settings.mode != "observe" and isinstance(game, VisualGame)
+    with game.handle_frames(_handle_reset) if live else nullcontext():
+        return await _auction(game, config)
+
+
+async def _auction(game, config):
+    settings = config.auction
     await game.frame(fresh=True)
     world = await game.map_ready()
     if world or (
@@ -751,9 +852,14 @@ async def auction(game, config, *, entry=None, io=None, permission=Permission())
             # navigation. Only the existing two-anchor permit handler may act.
             if settings.mode == "observe" or error.code != "game_page_not_recognized":
                 raise
-            await game.frame(fresh=True)
-            if not await game.dismiss_mining_pass():
-                raise
+            frame = await game.frame(fresh=True)
+            if not getattr(frame, "after_interruption", False):
+                if isinstance(game, VisualGame):
+                    with game.handle_frames(None):
+                        if not await _handle_reset(game, force_check=True):
+                            raise
+                elif not await game.dismiss_mining_pass():
+                    raise
             await game.wait_text("即刻落槌", TITLE)
     if settings.mode != "observe":
         from cloud_nte.game.modules.auction.session import run_session

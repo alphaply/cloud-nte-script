@@ -20,6 +20,7 @@ from cloud_nte.game.modules.auction.controls import (
     PAID_BID_MARGIN,
     Controls,
     fill_price,
+    fresh_pair,
     paid_bid_budget,
     paired_button,
 )
@@ -72,17 +73,25 @@ from cloud_nte.game.modules.auction.vision import (
     modal_only,
     partial_admission,
     revealed_rivals,
+    same_admission,
     unique_hit,
 )
-from cloud_nte.game.modules.auction.warehouse import WarehouseFrameWait, ensure_space
+from cloud_nte.game.modules.auction.warehouse import (
+    CLOSE_WAREHOUSE,
+    MAX_CLOSE_RETRIES,
+    WarehouseFrameWait,
+    ensure_space,
+)
 from cloud_nte.game.modules.auction.xiaozhi import XiaozhiMarket
-from cloud_nte.game.modules.daily.pearls import claim_lobby_income
+from cloud_nte.game.modules.daily.pearls import ASSETS, claim_lobby_income
 from cloud_nte.runtime.browser import TaskError
 from cloud_nte.runtime.vision import Vision
 
 CONFIRM = (0.55, 0.63, 0.11, 0.06)
+CANCEL = (0.34, 0.63, 0.11, 0.06)
 WAREHOUSE_CHECK_WINS = 3
 MAX_HIGH_BID_CLICKS = 3
+MAX_ADMISSION_CLICKS = 3
 
 
 def _warning_ready(pair):
@@ -170,7 +179,6 @@ class AuctionSession:
             screen, pair, _ = await read_pair(self.game, keypad=keypad, scene=scene, grids=grids)
             if warehouse_wait is not None:
                 warehouse_wait.check_lobby(pair)
-                require(screen.phase != "blocked", screen.reason)
             for sample in pair:
                 if any(BLOCKED.search(h.text) for h in sample.hits):
                     require(
@@ -314,13 +322,14 @@ class AuctionSession:
         sale=None,
         warehouse_return=False,
         observed=None,
+        selected_card=None,
     ):
         transient = after_exit
         previous_card = None
         credit = 0
-        # Reserve two checks for the explicit Exit without consuming the
-        # passive budget for a slow lobby transition.
-        polls = iter(range(attempts + (2 if exit_card else 0)))
+        # Keep the passive transition budget even if a close click is lost.
+        close_retries = MAX_CLOSE_RETRIES if warehouse_return else 0
+        polls = iter(range(attempts + (2 if exit_card else 0) + close_retries))
         # Stalls share a separate finite allowance only on a warehouse exit.
         wait = WarehouseFrameWait(self, "返厅") if warehouse_return else None
         for _ in polls:
@@ -329,6 +338,29 @@ class AuctionSession:
             else:
                 # Reuse the first post-confirmation pair, including any balance conflict.
                 (hall, pair), observed = observed, None
+            if warehouse_return and hall.phase == "warehouse":
+                # read() rejects notices, stale pairs and frame resets. Only
+                # the X can be repeated, never the last sale or income claim.
+                if hall.assets is not None and assets is not None:
+                    require(hall.assets == assets, "仓库返厅前资产发生变化，停止操作")
+                    if close_retries:
+                        close_retries -= 1
+                        self.report(
+                            f"仓库主页仍在，补点关闭第 {MAX_CLOSE_RETRIES - close_retries} 次"
+                        )
+                        await self.controls.tap(*CLOSE_WAREHOUSE, deliberate=True, settle=1.1)
+                        continue
+                await asyncio.sleep(0.4)
+                continue
+            if selected_card is not None:
+                original, region = selected_card
+                selected_card = None
+                if hall.phase == "venues" and fresh_pair(
+                    original, pair, after_input=self.controls.last_input
+                ):
+                    self.report(f"会场选择页仍在，补点一次{venue}")
+                    await self.controls.button(pair, region, venue, deliberate=True, settle=1.3)
+                    continue
             if hall != exit_card:
                 exit_card = None
             if hall.phase == "storage_notice":
@@ -491,8 +523,9 @@ class AuctionSession:
             previous = cards
         require(cards.phase == "venues", "未确认三张会场卡片")
         x = {"海贝场": 0.24, "珊瑚场": 0.50, "真珠场": 0.76}[venue]
-        await self.controls.button(pair, (x - 0.05, 0.71, 0.10, 0.06), venue, settle=1.3)
-        return await self.lobby(venue=venue, assets=hall.assets)
+        region = (x - 0.05, 0.71, 0.10, 0.06)
+        await self.controls.button(pair, region, venue, settle=1.3)
+        return await self.lobby(venue=venue, assets=hall.assets, selected_card=(pair, region))
 
     async def cancel_unpaid_prompt(self, recovery, started):
         """Cancel only the same unaccepted fee prompt. Never press confirm here."""
@@ -537,12 +570,14 @@ class AuctionSession:
         self.log.write("admission_cancelled", assets=wallet, latest=records[0]["record_time"])
         return {"cancelled": True, "assets": wallet, "ordinal": index}
 
-    async def _probe_opening_board(self):
+    async def _probe_opening_board(self, preview=None):
         """Watch lightweight template probes until Round 1 controls render.
 
         Avoids stalling low-CPU hosts in 8-14s full-screen OCR loops during
         matching and opening animations. Never authorizes an input directly;
-        join() still performs the full paired board read afterward.
+        join() still performs the full paired board read afterward. Only the
+        very first probe can report a lingering fee dialog. Once the background
+        starts changing we can wait for a board, never confirm a fee again.
         """
         if not isinstance(getattr(self.game, "vision", None), Vision):
             return
@@ -557,6 +592,12 @@ class AuctionSession:
                 return
             if board_controls_visible(frame):
                 return
+            if (
+                preview is not None
+                and last_vf is None
+                and unchanged(frame, preview, (0.32, 0.475, 0.36, 0.055))
+            ):
+                return "admission"
             now = time.monotonic()
             if frame.video_frames != last_vf:
                 last_vf, last_vf_at = frame.video_frames, now
@@ -644,8 +685,7 @@ class AuctionSession:
                 self.log.write("preview_retry", venue=hall.venue, assets=hall.assets)
                 await self.controls.button(pair, start, "开始匹配", deliberate=True)
                 prompt, pair = await read_preview()
-        # A fee preview can still be moving. Re-read once before reserving;
-        # after a reservation there is exactly one path to the confirm click.
+        # A fee preview can still be moving. Re-read once before reserving.
         for retry in (False, True):
             require(
                 prompt.phase == "admission"
@@ -668,13 +708,43 @@ class AuctionSession:
         self.bid_scroll = 0
         self.entered_at = time.time()
         self.report(f"{self.venue} · 第 {index} 局 · 入场费 {self.ticket:,}")
-        await self.controls.button(pair, CONFIRM, "确认", deliberate=self.paid)
-        # The matched toast overlays a fully usable-looking lobby. Never match twice.
-        await asyncio.sleep(3.5 if self.paid else 4)
-        await self._probe_opening_board()
+        # Reserve once, outside the loop. Never click 开始匹配 again after this point.
+        preview = getattr(self.game, "current", None) if self.paid else None
+        if self.paid:
+            await asyncio.sleep(0.25)  # Let the newly rendered confirm row settle.
+        clicks = 0
+        confirm = True
         polls = iter(range(30))
         for _ in polls:
-            board, pair = await self.read(scene="board", retries=islice(polls, 5))
+            check_fee = False
+            if confirm:
+                previous = pair
+                await self.controls.button(pair, CONFIRM, "确认", deliberate=self.paid)
+                clicks += 1
+                await asyncio.sleep(3.5 if self.paid else 4)
+                probe = await self._probe_opening_board(preview)
+                check_fee = self.paid and (preview is None or probe == "admission")
+                confirm = False
+            board, pair = await self.read(
+                scene=None if check_fee and preview is not None else "board",
+                retries=islice(polls, 5),
+            )
+            if check_fee and board.phase == "admission":
+                # The wallet is blurred behind the modal. Compare it to the original
+                # preview as well as checking any readable amounts on both frames.
+                require(
+                    board.quoted_fee == self.ticket
+                    and all(same_admission(s, self.ticket, hall.venue, hall.assets) for s in pair)
+                    and (preview is None or unchanged(self.game.current, preview, ASSETS))
+                    and fresh_pair(previous, pair, after_input=self.controls.last_input),
+                    "原门票提示、会场或余额已变化，不重复确认",
+                )
+                require(clicks < MAX_ADMISSION_CLICKS, "原门票提示持续未退出，保留待核账记录")
+                paired_button(pair, (0.34, 0.63, 0.11, 0.06), "取消")
+                paired_button(pair, CONFIRM, "确认")
+                self.report(f"原入场费提示仍在，金额 {self.ticket:,}，补点确认第 {clicks} 次")
+                confirm = True
+                continue
             if board.phase == "bidding":
                 require(
                     board.round_no == 1
@@ -1033,6 +1103,38 @@ class AuctionSession:
             board, pair = follow
         return bids
 
+    async def _cancel_high_bid(self, board, pair, value, deadline):
+        """Decline only the original priced modal. Keep the intent until settlement."""
+        turn = self.log.rounds[board.round_no]
+        turn["high_bid_declined"] = True
+        for attempt in range(2):
+            if time.monotonic() + 2 >= deadline or not _warning_ready(pair):
+                break
+            if not all(high_bid_amount(s.hits) == value for s in pair):
+                break
+            await self.controls.button(
+                pair, CANCEL, "取消", deadline=deadline, deliberate=True, settle=0.9
+            )
+            turn["high_bid_cancel_clicks"] = attempt + 1
+            self.report(
+                f"高价提示 {value:,} 与计划或预算不符，已点击取消，等待结算",
+                high_bid_cancel_clicks=attempt + 1,
+                warning_frames=[s.video_frames for s in pair],
+            )
+            if attempt:
+                break
+            current, new = await self.read(settling=True)
+            if current.phase in {"settlement", "lobby"}:
+                self.end_panel = current, new
+                break
+            if (
+                current.phase != "bid_warning"
+                or current.entered != value
+                or not fresh_pair(pair, new, after_input=self.controls.last_input)
+            ):
+                break
+            pair = new
+
     async def next_board(self, board, bid, deadline):
         # The keypad closes before the reveal appears. Use all adjacent pairs
         # for this short receipt, including the gap between two OCR batches.
@@ -1043,13 +1145,13 @@ class AuctionSession:
         # Keep the original round cutoff, including its keypad safety margin.
         warning_deadline = min(deadline, time.monotonic() + 12)
         stalled_warning = 0
-        warning_conflict = False
+        disputed_until = 0
         warning_clicks = 0
         warning_closed = False
         warning_floor = 0
         warning_settled_at = 0.0
         polls = iter(range(45))
-        for attempt in polls:
+        for _ in polls:
             # After a verified reveal a static scoreboard can last several seconds.
             # Only wait for fresh frames. Do not reopen the high-bid confirmation.
             scene = "dark" if board.field == "天黑了" else "reveal"
@@ -1086,11 +1188,6 @@ class AuctionSession:
                 turn = self.log.rounds[board.round_no]
                 previous = None
                 value = current.entered
-                warning_conflict |= any(
-                    n is not None and n != bid["bid"]
-                    for s in pair
-                    for n in (high_bid_amount(s.hits), (s.numbers or {}).get("warning"))
-                )
                 warning_closed |= any(
                     matching_badge(s.hits, bid["bid"])
                     or (s.numbers or {}).get(f"seat_{board.seat_no}") is not None
@@ -1102,25 +1199,33 @@ class AuctionSession:
                     reason = "已有其他确认记录，不重复点击"
                 elif warning_clicks >= MAX_HIGH_BID_CLICKS:
                     reason = "同一提示已达确认次数上限"
-                elif warning_conflict:
-                    reason = "高价提示金额与预留冲突，不确认"
-                elif attempt >= 6 or time.monotonic() + 2 >= warning_deadline:
+                elif time.monotonic() + 2 >= warning_deadline:
                     reason = "已过本轮确认时限，不补点"
-                elif current.phase == "unknown":
+                elif (
+                    current.phase == "unknown"
+                    or pair[0].video_frames <= disputed_until
+                    or not all(
+                        high_bid_amount(s.hits) == value == (s.numbers or {}).get("warning")
+                        for s in pair
+                    )
+                ):
+                    # A mixed or misread frame cannot veto later, independently
+                    # verified pairs. After a click, never reopen a broken chain.
+                    if warning_clicks:
+                        warning_closed = True
+                    if any(
+                        n is not None and n != bid["bid"]
+                        for s in pair
+                        for n in (high_bid_amount(s.hits), (s.numbers or {}).get("warning"))
+                    ):
+                        disputed_until = pair[-1].video_frames
                     if not turn.get("warning_recheck"):
                         turn["warning_recheck"] = True
                         self.report(f"高价提示待复读，{current.reason}，仅重新采样")
                     continue
-                elif not (
-                    self.paid
-                    and board.round_no == bid["round_no"]
-                    and value == self.pending == turn["planned"] == bid["bid"]
-                    and turn.get("bid", value) == value
-                    and 0 < value <= turn["ceiling"]
-                    and value <= spendable(self.settings, board.assets, self.spent)
-                ):
+                elif not self.paid or board.round_no != bid["round_no"]:
                     warning_closed = True
-                    reason = "金额、轮次或预算不符，不确认"
+                    reason = "轮次或会场不符，不确认"
                 elif not _warning_ready(pair):
                     if warning_clicks:
                         warning_closed = True
@@ -1129,6 +1234,17 @@ class AuctionSession:
                         self.report("高价提示按钮位置或外观未通过双帧核验，仅重新采样")
                     await asyncio.sleep(0.2)
                     continue
+                elif not (
+                    value == self.pending == turn["planned"] == bid["bid"]
+                    and turn.get("bid", value) == value
+                    and 0 < value <= turn["ceiling"]
+                    and value <= spendable(self.settings, board.assets, self.spent)
+                ):
+                    if not warning_clicks:
+                        await self._cancel_high_bid(board, pair, value, warning_deadline)
+                        return None
+                    warning_closed = True
+                    reason = "确认后金额或预算变化，不再点击"
                 elif warning_clicks and not (
                     warning_floor < pair[0].video_frames < pair[1].video_frames
                     and warning_settled_at < pair[0].captured_at < pair[1].captured_at
@@ -1154,7 +1270,11 @@ class AuctionSession:
                     warning_clicks += 1
                     turn["high_bid_sent"] = True
                     turn["high_bid_clicks"] = warning_clicks
-                    action = "已点击确认" if warning_clicks == 1 else f"原提示仍在，补点第 {warning_clicks - 1} 次"
+                    action = (
+                        "已点击确认"
+                        if warning_clicks == 1
+                        else f"原提示仍在，补点第 {warning_clicks - 1} 次"
+                    )
                     self.report(
                         f"核对高价提示 {value:,}，{action}，等待揭价",
                         high_bid_clicks=warning_clicks,
@@ -1164,7 +1284,11 @@ class AuctionSession:
                 stalled_warning += 1
                 if stalled_warning == 1:
                     self.report(f"第 {board.round_no} 轮高价提示仍在，{reason}")
-                require(stalled_warning < 3, f"高价提示未退出，{reason}，保留原局待核账")
+                if stalled_warning >= 3:
+                    if not warning_clicks and not bid["verified"]:
+                        turn["high_bid_declined"] = True
+                    self.report("高价提示仍在，本局停止输入，等待结算核对余额")
+                    return None
                 continue
             stalled_warning = 0
             if (
@@ -1264,11 +1388,12 @@ class AuctionSession:
                     == (board.lot, board.field, board.seat_no, board.assets)
                 ):
                     if not bid["verified"]:
-                        same_match = (
-                            current.round_no == board.round_no + 1
-                            and (current.lot, current.field, current.seat_no, current.assets)
-                            == (board.lot, board.field, board.seat_no, board.assets)
-                        )
+                        same_match = current.round_no == board.round_no + 1 and (
+                            current.lot,
+                            current.field,
+                            current.seat_no,
+                            current.assets,
+                        ) == (board.lot, board.field, board.seat_no, board.assets)
                         if same_match:
                             # The server has advanced the same lot and seat to
                             # the next round. The submitted amount was accepted
@@ -1324,10 +1449,17 @@ class AuctionSession:
         end, _, aborted = history_result(
             details, self.venue, self.entered_at, stopped, opening.assets, lobby_venue=hall.venue
         )
-        require(not aborted and end.assets == hall.assets, "竞拍记录与本局不一致，停止匹配")
+        declined = any(t.get("high_bid_declined") for t in self.log.rounds.values())
+        require(
+            (not aborted or declined) and end.assets == hall.assets,
+            "竞拍记录与本局不一致，停止匹配",
+        )
         hall, pair = await self.lobby(venue=hall.venue, assets=end.assets)
         self.log.write("history_verified", price=end.sale_price, reward=end.reward)
-        return hall, pair, end, red, {"red_total": None, "history_verified": True}
+        sale = {"red_total": None, "history_verified": True}
+        if aborted:
+            sale["aborted"] = True
+        return hall, pair, end, red, sale
 
     async def settle(self, opening):
         async with asyncio.timeout(420):
@@ -1578,8 +1710,8 @@ class AuctionSession:
         }
         if recovered_at is not None:
             receipt["reconciled"] = True
-            if sale.get("aborted"):
-                receipt["aborted"] = True
+        if sale.get("aborted"):
+            receipt["aborted"] = True
         if sale.get("history_verified"):
             receipt["history_verified"] = True
         self.book.close(index, receipt, recovery=recovery)
@@ -1670,18 +1802,24 @@ class AuctionSession:
             # warehouse after every low-cash round or repeated storage notice.
             recover = not cash_exhausted and bool(self.settings.warehouse_cash_goal(hall.assets))
             collect = (
-                self.venue == "真珠场" and not self.income_paused and (hall.assets < minimum or recover)
+                self.venue == "真珠场"
+                and not self.income_paused
+                and (hall.assets < minimum or recover)
             )
             reason = stop_before(index, recover_cash=recover or collect)
             if not reason and collect:
                 hall, pair = await self.collect_income(hall)
-                recover = not cash_exhausted and bool(self.settings.warehouse_cash_goal(hall.assets))
+                recover = not cash_exhausted and bool(
+                    self.settings.warehouse_cash_goal(hall.assets)
+                )
                 reason = stop_before(index, recover_cash=recover)
             if self.settings.warehouse_on_demand:
                 due = recover or (self.storage_notice and not notice_checked)
             else:
                 due = (
-                    not self.receipts or self.storage_notice or retained_wins >= WAREHOUSE_CHECK_WINS
+                    not self.receipts
+                    or self.storage_notice
+                    or retained_wins >= WAREHOUSE_CHECK_WINS
                 )
             if not reason and self.settings.clean_full_warehouse and due:
                 previous = hall.assets
@@ -1715,9 +1853,7 @@ class AuctionSession:
                     else:
                         self.report("末局已核账，开始收尾清理低价红品")
                         previous, credited = hall.assets, self.warehouse_credit
-                        hall, pair = await ensure_space(
-                            self, index - 1, hall, pair, finishing=True
-                        )
+                        hall, pair = await ensure_space(self, index - 1, hall, pair, finishing=True)
                         require(
                             self.warehouse_credit - credited == hall.assets - previous,
                             "收尾清理回款与大厅余额不符",

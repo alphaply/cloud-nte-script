@@ -28,6 +28,15 @@ MIN_SCORE = 0.85
 MONEY_SCORE = 0.88
 # In the fixed bottom navigation the game font sometimes yields 入回 for 入口.
 EXCHANGE_NAV = {"兑换入口", "兑换入回"}
+WAREHOUSE_LABELS = (
+    ((0.04, 0.02, 0.12, 0.075), "藏品仓库"),
+    ((0.65, 0.02, 0.10, 0.08), "我的资产"),
+    ((0.72, 0.15, 0.09, 0.08), "仓库价值"),
+    ((0.06, 0.84, 0.10, 0.08), "展柜价值"),
+    ((0.46, 0.16, 0.10, 0.09), "领取收益"),
+    ((0.91, 0.89, 0.06, 0.06), "出售"),
+)
+WAREHOUSE_ASSETS = (0.797, 0.026, 0.118, 0.075)
 
 
 @dataclass(frozen=True)
@@ -248,7 +257,10 @@ def modal_conflict(hits, fields, *, withdrawal=None):
     """Ignore background noise, never another action or a line inside the dialog."""
     return any(
         (h is not withdrawal and BLOCKED.search(h.text))
-        or re.search("断开|断线|重连|离线|异地登录|下线|连接失败|付费|时长|充值|支付", normalized_text(h.text))
+        or re.search(
+            "断开|断线|重连|离线|异地登录|下线|连接失败|付费|时长|充值|支付",
+            normalized_text(h.text),
+        )
         or (
             not any(h is field for field in fields)
             and (
@@ -283,6 +295,24 @@ def partial_admission(hits, fee):
         and normalized_text(body.text) == f"匹配成功后将扣除入场费{fee:,},是否继续?"
         and not modal_conflict(hits, fields)
     )
+
+
+def same_admission(sample, fee, venue, assets):
+    """Check the exact unpaid prompt, including any legible background evidence."""
+    hits = sample.hits
+    if not modal_only(hits) or not partial_admission(hits, fee):
+        return False
+    for hit in hits:
+        word = normalized_text(hit.text)
+        if _in(hit, ASSETS) and amount(word) not in (None, assets):
+            return False
+        if word.startswith("当前:") and word != f"当前:{venue}":
+            return False
+        if "扣除入场费" not in word and re.search(
+            r"取消匹配|匹配进行中|匹配成功|匹配中|回合|出价|已扣|进入游戏", word
+        ):
+            return False
+    return (sample.numbers or {}).get("hall") in (None, assets)
 
 
 def high_bid_amount(hits):
@@ -651,13 +681,35 @@ def classify(hits: list[TextHit], *, seat_no=None) -> Screen:
         (0.46, 0.48, 0.08, 0.04),
         "当前仓库剩余空间少于200格,请及时清理以免自动出售新藏品。",
     )
+    # A missed X leaves the stock toolbar visible. During a transition
+    # the footer may outlive the title. Neither button alone identifies it.
+    warehouse = "藏品仓库" in words and all(
+        unique_hit(hits, *label) for label in WAREHOUSE_LABELS[:2]
+    )
+    toolbar = None
+    if warehouse or ("出售" in words and unique_hit(hits, (0.84, 0.89, 0.065, 0.06), "一键整理")):
+        toolbar = unique_hit(hits, *WAREHOUSE_LABELS[-1])
     if any(
         re.search(r"购买|补全|兑换|出售", w)
         and h is not storage
+        and h is not toolbar
         and not (w in EXCHANGE_NAV and _in(h, (0.35, 0.935, 0.04, 0.035)))
         for h, w in zip(hits, words)
     ):
         return Screen("blocked", "存在额外交易控件，停止操作")
+    if warehouse or toolbar:
+        if (
+            not warehouse
+            or not toolbar
+            or not any(unique_hit(hits, *label) for label in WAREHOUSE_LABELS[2:-1])
+            or any(
+                re.search("提示|确认|取消|获得物品|批量|上架|取下|锁定|开始匹配|入场费", w)
+                for w in words
+            )
+            or EXCHANGE_NAV.intersection(words)
+        ):
+            return Screen("unknown", "仓库主页尚未稳定")
+        return Screen("warehouse", "藏品仓库主页", assets=_number(hits, WAREHOUSE_ASSETS))
     if any("扣除入场费" in w for w in words):
         return _admission(hits)
     if any(re.search(r"取消匹配|匹配进行中|匹配成功|匹配中", w) for w in words):

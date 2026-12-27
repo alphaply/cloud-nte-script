@@ -7,6 +7,7 @@ import re
 import time
 import unicodedata
 from asyncio import timeout
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -32,12 +33,12 @@ if TYPE_CHECKING:
 
 Region = tuple[float, float, float, float]
 FULL: Region = (0, 0, 1, 0.98)  # Exclude the bottom game UID from normal OCR.
-GUIDE_TITLE: Region = (.04, 0, .25, .12)
-GUIDE_DOMAIN_TABS: Region = (.10, .075, .88, .125)
-GUIDE_CLOSE: Region = (.926, .022, .057, .080)
+GUIDE_TITLE: Region = (0.04, 0, 0.25, 0.12)
+GUIDE_DOMAIN_TABS: Region = (0.10, 0.075, 0.88, 0.125)
+GUIDE_CLOSE: Region = (0.926, 0.022, 0.057, 0.080)
 REWARD_TITLES = ["获得物品", "获得奖励", "奖励获得", "获得道具"]
-REWARD_TITLE_REGION: Region = (.2, .08, .6, .5)
-REWARD_CLOSE_REGION: Region = (.30, .70, .40, .25)
+REWARD_TITLE_REGION: Region = (0.2, 0.08, 0.6, 0.5)
+REWARD_CLOSE_REGION: Region = (0.30, 0.70, 0.40, 0.25)
 
 
 def normalized_text(text: str) -> str:
@@ -92,7 +93,12 @@ def merge_marker_scales(hits: list[TextHit]) -> list[TextHit]:
 
 def pixel_roi(region: Region, frame_width: int, frame_height: int) -> tuple[int, int, int, int]:
     x, y, width, height = region
-    return int(x * frame_width), int(y * frame_height), int(width * frame_width), int(height * frame_height)
+    return (
+        int(x * frame_width),
+        int(y * frame_height),
+        int(width * frame_width),
+        int(height * frame_height),
+    )
 
 
 @dataclass
@@ -105,6 +111,7 @@ class GameFrame:
     regions: dict[Region, list[TextHit]] = field(default_factory=dict)
     video_frames: int | None = None
     stale: bool = False
+    after_interruption: bool = False
 
     def reuse_regions(self, previous: "GameFrame"):
         if (self.width, self.height) != (previous.width, previous.height):
@@ -119,14 +126,16 @@ class GameFrame:
 async def _region_hits(game, frame: GameFrame, region: Region, reader) -> list[TextHit]:
     roi = pixel_roi(region, frame.width, frame.height)
     recognized = await asyncio.to_thread(reader, frame.pixels, roi)
-    game.ctx.emit({
-        "type": "metric",
-        "details": {
-            "ocr_ms": round(recognized["latency_ms"], 1),
-            "ocr_cache_hit": recognized.get("cache_hit", False),
-            "screenshot_ms": round(game.browser.frames.last_latency_ms, 1),
-        },
-    })
+    game.ctx.emit(
+        {
+            "type": "metric",
+            "details": {
+                "ocr_ms": round(recognized["latency_ms"], 1),
+                "ocr_cache_hit": recognized.get("cache_hit", False),
+                "screenshot_ms": round(game.browser.frames.last_latency_ms, 1),
+            },
+        }
+    )
     return [
         TextHit(
             text,
@@ -136,9 +145,7 @@ async def _region_hits(game, frame: GameFrame, region: Region, reader) -> list[T
             (max(point[0] for point in box) - min(point[0] for point in box)) / frame.width,
             (max(point[1] for point in box) - min(point[1] for point in box)) / frame.height,
         )
-        for text, score, box in zip(
-            recognized["texts"], recognized["scores"], recognized["boxes"]
-        )
+        for text, score, box in zip(recognized["texts"], recognized["scores"], recognized["boxes"])
     ]
 
 
@@ -179,10 +186,21 @@ def low_cpu(game):
 # A transient browser read may leave the last decoded frame usable for a short
 # status check. It must never be used as a movement target after this window.
 STALE_FRAME_MAX_AGE_SECONDS = 2.5
-STALE_FRAME_BACKOFF_SECONDS = .25
+STALE_FRAME_BACKOFF_SECONDS = 0.25
 
 
 class VisualGame:
+    _frame_handler = None
+
+    @contextmanager
+    def handle_frames(self, handler):
+        """Scope a modal handler to one active module, including its nested waits."""
+        previous, self._frame_handler = self._frame_handler, handler
+        try:
+            yield
+        finally:
+            self._frame_handler = previous
+
     def __init__(self, ctx: "TaskContext"):
         self.ctx, self.browser = ctx, ctx.browser
         self.site = CloudSite(ctx.browser)
@@ -205,13 +223,20 @@ class VisualGame:
                 if stopped is not None:
                     raise stopped from error
                 controller = getattr(self.browser, "input", None)
-                if attempt == 1 and browser_read_failure(error) and not getattr(controller, "held", None):
-                    await asyncio.sleep(.25)
+                if (
+                    attempt == 1
+                    and browser_read_failure(error)
+                    and not getattr(controller, "held", None)
+                ):
+                    await asyncio.sleep(0.25)
                     continue
                 if isinstance(error, PlaywrightError):
                     raise
-                raise TaskError("browser_timeout", "核对账号与视频状态超时，已停止后续输入",
-                                details={"browser_operation": "game_checkpoint", "read_attempts": attempt}) from error
+                raise TaskError(
+                    "browser_timeout",
+                    "核对账号与视频状态超时，已停止后续输入",
+                    details={"browser_operation": "game_checkpoint", "read_attempts": attempt},
+                ) from error
         progress = (video["current_time"], video["frames"] - video.get("dropped_frames", 0))
         if self.last_video is None or (
             progress[0] > self.last_video[0] and progress[1] > self.last_video[1]
@@ -237,7 +262,11 @@ class VisualGame:
                 data = await self.browser.frames.capture(**capture_args)
             except TaskError as error:
                 controller = getattr(self.browser, "input", None)
-                failure = (error.details or {}).get("browser_failure") if hasattr(error, "details") else None
+                failure = (
+                    (error.details or {}).get("browser_failure")
+                    if hasattr(error, "details")
+                    else None
+                )
                 reusable = (
                     previous is not None
                     and not getattr(controller, "held", None)
@@ -251,11 +280,18 @@ class VisualGame:
                 setattr(self.browser, "stale_game_frame", True)
                 emit = getattr(self.ctx, "emit", None)
                 if callable(emit):
-                    emit({"type": "metric", "details": {
-                        "stale_frame_reused": True,
-                        "stale_frame_age_ms": round((time.monotonic() - previous.captured_at) * 1000, 1),
-                        "stale_frame_backoff_ms": round(STALE_FRAME_BACKOFF_SECONDS * 1000),
-                    }})
+                    emit(
+                        {
+                            "type": "metric",
+                            "details": {
+                                "stale_frame_reused": True,
+                                "stale_frame_age_ms": round(
+                                    (time.monotonic() - previous.captured_at) * 1000, 1
+                                ),
+                                "stale_frame_backoff_ms": round(STALE_FRAME_BACKOFF_SECONDS * 1000),
+                            },
+                        }
+                    )
                 await asyncio.sleep(STALE_FRAME_BACKOFF_SECONDS)
                 return self.current
             pixels = self.vision.decode(data)
@@ -263,10 +299,18 @@ class VisualGame:
             video_frames = getattr(self.browser.frames, "last_game_video_frames", None)
             if video_frames is None and self.last_video:
                 video_frames = self.last_video[1]
-            self.current = GameFrame(pixels, data, width, height, time.monotonic(), video_frames=video_frames)
+            self.current = GameFrame(
+                pixels, data, width, height, time.monotonic(), video_frames=video_frames
+            )
             self.current._immutable_pixels = True
             setattr(self.browser, "stale_game_frame", False)
             self.ctx._last_game_frame = data
+            if not include_overlay and (handler := self._frame_handler):
+                # A handler can take its own fresh captures. Never intercept
+                # those recursively or pass a pre-modal frame to the caller.
+                with self.handle_frames(None):
+                    if await handler(self):
+                        self.current.after_interruption = True
         return self.current
 
     async def texts(self, region: Region = FULL, *, fresh=False) -> list[TextHit]:
@@ -405,7 +449,7 @@ class VisualGame:
             # The waypoint grows slightly when it becomes an off-screen arrow.
             hits = []
             factors = {
-                "dialog_skip": (.9, .95, 1),
+                "dialog_skip": (0.9, 0.95, 1),
                 "treasure": (0.95, 1, 1.05, 1.1, 1.15),
                 "map_tower": (0.95, 1, 1.05),
             }.get(name, (1,))
@@ -421,7 +465,7 @@ class VisualGame:
                     icon = cv2.resize(icon, (round(iw * factor), round(ih * factor)))
                     # An odd glyph height at 540p otherwise rounds differently
                     # across OpenCV backends. Explicitly keep the last half row.
-                    size = tuple(int(n * scale + .5) for n in icon.shape[::-1])
+                    size = tuple(int(n * scale + 0.5) for n in icon.shape[::-1])
                     variant = cv2.resize(icon, size, interpolation=cv2.INTER_AREA)
                 else:
                     variant = cv2.resize(template, None, fx=factor, fy=factor)
@@ -465,12 +509,26 @@ class VisualGame:
                         scores = cv2.matchTemplate(roi, template[offset:end], cv2.TM_CCOEFF_NORMED)
                         _, peak, _, (px, py) = cv2.minMaxLoc(scores)
                         cx, cy = left + px + w / 2, top + py - offset + h / 2
-                        if peak < .95 or math.dist((cx / scale, cy / scale), center) > 27 * radius_scale:
+                        if (
+                            peak < 0.95
+                            or math.dist((cx / scale, cy / scale), center) > 27 * radius_scale
+                        ):
                             continue
-                        scores[max(0, py - h//2):py + h//2 + 1, max(0, px - w//2):px + w//2 + 1] = -1
-                        if peak - cv2.minMaxLoc(scores)[1] >= .12:
-                            hits.append(TextHit(name, peak, cx / frame.width, cy / frame.height,
-                                                w / frame.width, h / frame.height))
+                        scores[
+                            max(0, py - h // 2) : py + h // 2 + 1,
+                            max(0, px - w // 2) : px + w // 2 + 1,
+                        ] = -1
+                        if peak - cv2.minMaxLoc(scores)[1] >= 0.12:
+                            hits.append(
+                                TextHit(
+                                    name,
+                                    peak,
+                                    cx / frame.width,
+                                    cy / frame.height,
+                                    w / frame.width,
+                                    h / frame.height,
+                                )
+                            )
                 if name == "minimap_fountain":
                     # Nearby character portraits can cover the left of this glyph.
                     # Its complete right edge remains distinctive; require a higher
@@ -494,7 +552,9 @@ class VisualGame:
                         cx, cy = left + px - offset + w / 2, top + py + h / 2
                         if (
                             rim_only
-                            and not 88 <= math.dist((cx / scale, cy / scale), center) / radius_scale <= 112
+                            and not 88
+                            <= math.dist((cx / scale, cy / scale), center) / radius_scale
+                            <= 112
                         ):
                             continue
                         if (
@@ -545,8 +605,14 @@ class VisualGame:
         return hits
 
     async def wait_text(
-        self, labels: str | list[str], region: Region = FULL, *, timeout=None, contains=False,
-        after_frame: GameFrame | None = None, include_overlay=False,
+        self,
+        labels: str | list[str],
+        region: Region = FULL,
+        *,
+        timeout=None,
+        contains=False,
+        after_frame: GameFrame | None = None,
+        include_overlay=False,
     ) -> TextHit:
         if timeout is None:
             timeout = 35 if getattr(self.ctx, "ocr_profile", "balanced") == "low_cpu" else 20
@@ -555,21 +621,31 @@ class VisualGame:
         unchanged = misses = 0
         while time.monotonic() < deadline:
             if after_frame is not None or include_overlay:
-                current = (await self.frame(fresh=True, include_overlay=True) if include_overlay
-                           else await self.frame(fresh=True))
+                current = (
+                    await self.frame(fresh=True, include_overlay=True)
+                    if include_overlay
+                    else await self.frame(fresh=True)
+                )
                 if after_frame is not None and current.data == after_frame.data:
                     unchanged += 1
                     await asyncio.sleep(0.6)
                     continue
-            hit = await self.find(labels, region, fresh=after_frame is None and not include_overlay, contains=contains)
+            hit = await self.find(
+                labels, region, fresh=after_frame is None and not include_overlay, contains=contains
+            )
             if hit:
                 if after_frame is not None:
-                    self.ctx.emit({"type": "metric", "details": {
-                        "transition_unchanged_captures": unchanged,
-                        "transition_ocr_misses": misses,
-                        "transition_video_frame": current.video_frames,
-                        "transition_wait_ms": round((time.monotonic() - started) * 1000),
-                    }})
+                    self.ctx.emit(
+                        {
+                            "type": "metric",
+                            "details": {
+                                "transition_unchanged_captures": unchanged,
+                                "transition_ocr_misses": misses,
+                                "transition_video_frame": current.video_frames,
+                                "transition_wait_ms": round((time.monotonic() - started) * 1000),
+                            },
+                        }
+                    )
                 return hit
             misses += 1
             if after_frame is not None:
@@ -583,13 +659,27 @@ class VisualGame:
         raise TaskError(
             "game_page_not_recognized",
             "未识别到预期的游戏页面或按钮，已停止该步骤",
-            details={"expected_text": labels, "region": region, "timeout_seconds": timeout,
-                     "focus": await focus_details(self), "ocr_misses": misses, "unchanged_captures": unchanged},
+            details={
+                "expected_text": labels,
+                "region": region,
+                "timeout_seconds": timeout,
+                "focus": await focus_details(self),
+                "ocr_misses": misses,
+                "unchanged_captures": unchanged,
+            },
         )
 
     async def tap(
-        self, x: float, y: float, *, settle=0.8, button="left", hover_settle=None, press_ms=None,
-        focus_game=True, checked=False,
+        self,
+        x: float,
+        y: float,
+        *,
+        settle=0.8,
+        button="left",
+        hover_settle=None,
+        press_ms=None,
+        focus_game=True,
+        checked=False,
     ):
         if not 0 <= x <= 1 or not 0 <= y <= 1:
             raise ValueError("Input lies outside game frame")
@@ -600,7 +690,7 @@ class VisualGame:
         if focus_game:
             await ensure_game_focus(self)
         if hover_settle is None:
-            hover_settle = .30 if low_cpu(self) else .25
+            hover_settle = 0.30 if low_cpu(self) else 0.25
         if press_ms is None:
             press_ms = 150 if low_cpu(self) else 140
         bounds = await self.browser.page.locator("#gameVideo video").bounding_box()
@@ -611,7 +701,7 @@ class VisualGame:
         if last is not None and math.dist(last, (px, py)) <= 2:
             dx = 4 if px + 4 < bounds["x"] + bounds["width"] else -4
             await self.browser.page.mouse.move(px + dx, py)
-            await asyncio.sleep(.04)
+            await asyncio.sleep(0.04)
         await self.browser.page.mouse.move(px, py)
         self._mouse_point = (px, py)
         # Allow the cloud-side cursor to reach the target before button-down.
@@ -658,7 +748,10 @@ class VisualGame:
             await asyncio.sleep(0.3)
         finally:
             await mouse.up()
-        self._mouse_point = (bounds["x"] + bounds["width"] * end[0], bounds["y"] + bounds["height"] * end[1])
+        self._mouse_point = (
+            bounds["x"] + bounds["width"] * end[0],
+            bounds["y"] + bounds["height"] * end[1],
+        )
         self.current = None
         await asyncio.sleep(settle)
 
@@ -684,9 +777,9 @@ class VisualGame:
         await self.checkpoint()
         await ensure_game_focus(self)
         if hover_settle is None:
-            hover_settle = .20 if low_cpu(self) else .15
+            hover_settle = 0.20 if low_cpu(self) else 0.15
         if notch_interval is None:
-            notch_interval = .12 if low_cpu(self) else .10
+            notch_interval = 0.12 if low_cpu(self) else 0.10
         bounds = await self.browser.page.locator("#gameVideo video").bounding_box()
         if not bounds:
             raise TaskError("no_video", "游戏画面不可见")
@@ -716,7 +809,7 @@ class VisualGame:
         while time.monotonic() < deadline:
             self.current = None
             if exit_dialog is not None and await exit_dialog.observe(self):
-                await asyncio.sleep(.5)
+                await asyncio.sleep(0.5)
                 continue
             if await self.map_ready():
                 return
@@ -742,15 +835,19 @@ class VisualGame:
                 previous = self.current
                 fresh = await self.frame(fresh=True)
                 fresh.reuse_regions(previous)
-                self.ctx.emit({
-                    "type": "metric",
-                    "details": {
-                        "handoff_reused_ocr_regions": len(fresh.regions),
-                        "handoff_previous_video_frame": previous.video_frames,
-                        "handoff_current_video_frame": fresh.video_frames,
-                        "handoff_capture_gap_ms": round((fresh.captured_at - previous.captured_at) * 1000),
-                    },
-                })
+                self.ctx.emit(
+                    {
+                        "type": "metric",
+                        "details": {
+                            "handoff_reused_ocr_regions": len(fresh.regions),
+                            "handoff_previous_video_frame": previous.video_frames,
+                            "handoff_current_video_frame": fresh.video_frames,
+                            "handoff_capture_gap_ms": round(
+                                (fresh.captured_at - previous.captured_at) * 1000
+                            ),
+                        },
+                    }
+                )
             else:
                 self.current = None
             # Some cloud-game dialogs ignore Escape. Their explicit cancel
@@ -764,10 +861,10 @@ class VisualGame:
                 continue
             if await self.map_ready():
                 return
-            guide = await self.find("探索指南", GUIDE_TITLE, score=.9)
-            close = await self.find(["×", "X", "x"], GUIDE_CLOSE, score=.6) if guide else None
+            guide = await self.find("探索指南", GUIDE_TITLE, score=0.9)
+            close = await self.find(["×", "X", "x"], GUIDE_CLOSE, score=0.6) if guide else None
             if close:
-                await self.tap(close.x, close.y, settle=.5)
+                await self.tap(close.x, close.y, settle=0.5)
             elif await self.dismiss_reward(fresh=False):
                 continue
             else:
@@ -797,13 +894,17 @@ class VisualGame:
         if page not in anchors:
             raise ValueError("Unknown guide page")
         guide_open = await self.find("探索指南", GUIDE_TITLE, fresh=True)
-        if guide_open and page == "domains" and await self.find(["经验及甲硬币", "异象巡礼"], GUIDE_DOMAIN_TABS):
+        if (
+            guide_open
+            and page == "domains"
+            and await self.find(["经验及甲硬币", "异象巡礼"], GUIDE_DOMAIN_TABS)
+        ):
             return
         if not guide_open:
             await self.ensure_map()
-            await self.press("F1", settle=.35 if page == "domains" else .8)
+            await self.press("F1", settle=0.35 if page == "domains" else 0.8)
             await self.wait_text("探索指南", GUIDE_TITLE)
-        await self.tap(0.055, anchors[page], settle=.35 if page == "domains" else .8)
+        await self.tap(0.055, anchors[page], settle=0.35 if page == "domains" else 0.8)
         expected = {
             "progress": "阶段奖励",
             "activity": "活跃度",
@@ -815,7 +916,9 @@ class VisualGame:
         else:
             await self.wait_text(expected[page], contains=True)
 
-    async def capture_evidence(self, label: str, *, fresh=True, required=False, frame: GameFrame | None = None) -> str | None:
+    async def capture_evidence(
+        self, label: str, *, fresh=True, required=False, frame: GameFrame | None = None
+    ) -> str | None:
         diagnostics = getattr(self.ctx, "diagnostics", None)
         if not required and diagnostics is not None and not diagnostics.get("screenshots", False):
             return None
@@ -824,7 +927,11 @@ class VisualGame:
         if not re.fullmatch(r"[a-z0-9_]{1,60}", label):
             raise ValueError("Invalid evidence label")
         if frame is None:
-            frame = self.current if not fresh and self.current is not None else await self.frame(fresh=True)
+            frame = (
+                self.current
+                if not fresh and self.current is not None
+                else await self.frame(fresh=True)
+            )
         filename = f"{self.ctx.run_id}_{label}.png"
         (self.ctx.artifact_dir / filename).write_bytes(
             ensure_png_bytes(frame.data, getattr(frame, "pixels", None))
@@ -848,29 +955,34 @@ class VisualGame:
         # A preview underneath can mention the same words in a longer sentence.
         partial = heading != label
         actions = []
-        for attempt, x in enumerate((.36, None, .64), start=1):
+        for attempt, x in enumerate((0.36, None, 0.64), start=1):
             # The footer is an instruction. Click clear space beside and above it.
             # If the first tap was ignored, try Escape before the opposite side.
             if attempt == 3:
                 hint = await self.find("点击空白区域关闭", REWARD_CLOSE_REGION, contains=True)
             if hint is not None and x is not None:
                 action = "点击左下空白处" if attempt == 1 else "点击右下空白处"
-                await self.tap(x, hint.y - .06 if attempt == 1 else hint.y, settle=.45)
+                await self.tap(x, hint.y - 0.06 if attempt == 1 else hint.y, settle=0.45)
             else:
                 action = "按 Escape"
-                await self.press("Escape", settle=.45)
+                await self.press("Escape", settle=0.45)
             actions.append(action)
             self.ctx.log(f"「{label}」弹窗第 {attempt} 次关闭尝试，{action}")
-            for delay in (0, .85):
+            for delay in (0, 0.85):
                 if delay:
                     await asyncio.sleep(delay)
                 if not await self.find(label, REWARD_TITLE_REGION, contains=partial, fresh=True):
-                    await asyncio.sleep(.20)
-                    if not await self.find(label, REWARD_TITLE_REGION, contains=partial, fresh=True):
+                    await asyncio.sleep(0.20)
+                    if not await self.find(
+                        label, REWARD_TITLE_REGION, contains=partial, fresh=True
+                    ):
                         self.ctx.log(f"已确认「{label}」弹窗关闭，继续当前任务")
                         return
-        raise TaskError("reward_popup_not_closed", "奖励弹窗仍未关闭，已停止该步骤",
-                        details={"reward_title": label, "close_actions": actions})
+        raise TaskError(
+            "reward_popup_not_closed",
+            "奖励弹窗仍未关闭，已停止该步骤",
+            details={"reward_title": label, "close_actions": actions},
+        )
 
     async def dismiss_mining_pass(self) -> bool:
         """Confirm only the observed mining-permit login overlay, then resume."""

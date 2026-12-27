@@ -14,6 +14,16 @@ STATIC_FRAME_AGE = 18
 PAID_BID_MARGIN = 2
 
 
+def fresh_pair(previous, pair, *, after_input=0):
+    """A second click needs two new video frames after the first input."""
+    a, b = pair
+    return (
+        max(previous[-1].video_frames, after_input) < a.video_frames < b.video_frames
+        and previous[-1].captured_at < a.captured_at < b.captured_at
+        and 0 <= time.monotonic() - b.captured_at < 3
+    )
+
+
 def paired_button(pair, region, label, *, minimum=MIN_SCORE, allow_motion=False):
     a, b = (unique_hit(sample.hits, region, label, minimum=minimum) for sample in pair)
     require(a and b, f"未确认稳定的「{label}」入口")

@@ -584,7 +584,7 @@ async def test_moved_before_opening_aborts_without_click(monkeypatch, case):
     page = wh.Page(wh.Stock(100, 90, 80), (7, 54), (grid, grid))
     before = wh.Page(
         wh.Stock(100, 90, 81) if case == "assets" else page.totals,
-        (8, 55) if case == "marker" else page.marker,
+        (10, 57) if case == "marker" else (8, 55),
         page.grids,
     )
     monkeypatch.setattr(wh, "candidate_tiles", lambda *_: ([(0, 0)], set()))
@@ -692,7 +692,9 @@ async def test_wait_for_sale_receipt_never_repeats_sale(monkeypatch, case, reads
     s.book.close_item.assert_not_called()
 
 
-@pytest.mark.parametrize("case", ["closed", "stuck", "conflict", "wrong", "确认", "取消", "网络异常"])
+@pytest.mark.parametrize(
+    "case", ["closed", "stuck", "conflict", "wrong", "确认", "取消", "网络异常"]
+)
 async def test_escape_only_once_on_same_sale_receipt_after_blank_click(monkeypatch, case):
     s = scan_session(())
     s.game.press = AsyncMock()
@@ -788,7 +790,8 @@ async def test_ambiguous_capacity_never_authorizes_a_sale(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "case", ["readonly", "normal", "stale", "changed", "periodic", "finish", "notice", "insufficient"]
+    "case",
+    ["readonly", "normal", "stale", "changed", "periodic", "finish", "notice", "insufficient"],
 )
 async def test_reserve_rechecks_capacity_after_each_independent_credit(tmp_path, monkeypatch, case):
     readonly = case == "readonly"
@@ -927,7 +930,7 @@ async def test_scan_needs_only_title_assets_and_one_sort_label(monkeypatch, labe
     else:
         with pytest.raises(TaskError, match="一键整理"):
             await action
-    crop.assert_called_once()
+    assert crop.call_count == (1 if ok else 2)
     with pytest.raises(TaskError, match="仓库金额"):
         await wh._page(s)
 
@@ -1035,8 +1038,8 @@ async def test_scan_equal_counter_discards_one_pair(monkeypatch, counts):
         ((9, 11), None, 1),
         ((11, 10), None, 2),
         ((11, 11, 10, 12), None, 3),
-        ((11, 11, 11, 13), None, 4),
-        ((11, 11, 12, 12), None, 4),
+        ((11, 11, 11, 13, 13, 14, 14, 15, 15, 16, 16, 17), None, 12),
+        ((11, 11, 12, 12, 13, 13, 14, 14, 15, 15, 16, 16), None, 12),
         ((11, 11), "确认出售", 1),
         ((11, 12), "网络断开", 1),
     ],
@@ -1077,7 +1080,7 @@ async def test_stitch_rechecks_only_same_position_twice(monkeypatch, case):
     layout = (stock_grid(45),) * 2
     start = wh.Page(None, (7, 54), tuple(g[:281] for g in layout))
     end = wh.Page(None, (26, 73), tuple(g[-281:] for g in layout), (11, 12), case == "used")
-    fresh = wh.Page(None, (25, 72) if case == "moved" else end.marker, end.grids, (13, 14))
+    fresh = wh.Page(None, (23, 70) if case == "moved" else (25, 72), end.grids, (13, 14))
     s = scan_session(())
     scroll = AsyncMock(return_value=end)
     reread = AsyncMock(return_value=fresh)
@@ -1139,31 +1142,77 @@ def test_periodic_config_requires_opt_in_and_strict_integer(value):
     assert enabled(warehouse_clean_every=999).warehouse_clean_every == 999
 
 
-@pytest.mark.parametrize("fault", ["", "again", "moved", "top", "large", "middle"])
-async def test_bottom_thumb_rechecks_once_without_accepting_jitter(monkeypatch, fault):
-    monkeypatch.setattr(wh.asyncio, "sleep", AsyncMock())
+@pytest.mark.parametrize(
+    "a,b",
+    [
+        ((44, 91), (44, 92)),  # 08:00:01, frames 82509 and 82521
+        ((226, 274), (226, 273)),
+        ((226, 274), (225, 273)),
+        ((119, 166), (121, 164)),
+        ((7, 54), (9, 56)),
+    ],
+)
+async def test_warehouse_thumb_jitter_is_not_a_page_change(monkeypatch, a, b):
     monkeypatch.setattr(wh, "_picture", lambda *_: stock_grid(0))
-    s = scan_session(range(11, 17))
-    a, b = (226, 274), (226, 273)
-    if fault == "top":
-        b = (225, 273)
-    elif fault == "large":
-        b = (226, 272)
-    elif fault == "middle":
-        a, b = (119, 166), (119, 167)
-    fresh = [a, b] if fault == "again" else [(225, 273)] * 2 if fault == "moved" else [b, b]
-    marks = Mock(side_effect=[a, b, a, b, *fresh])
-    monkeypatch.setattr(wh, "thumb", marks)
-    action = wh._page(s, scan=True, scroll_marker=(213, 260))
-    if fault:
-        with pytest.raises(TaskError, match="滚动位置|复读位置"):
-            await action
-    else:
-        page = await action
-        assert page.counters == (15, 16) and page.marker == b and page.rechecked
-    assert marks.call_count == (4 if fault in {"top", "large", "middle"} else 6)
+    s = scan_session((82509, 82521))
+    monkeypatch.setattr(wh, "thumb", Mock(side_effect=[a, b]))
+    page = await wh._page(s, scan=True, scroll_marker=(63, 110))
+    assert page.counters == (82509, 82521) and page.marker == b
+    assert not page.rechecked
     s.controls.tap.assert_not_awaited()
     s.book.reserve_item.assert_not_called()
+
+
+@pytest.mark.parametrize("other", [None, (47, 91), (44, 88)])
+@pytest.mark.parametrize("recovered", [True, False])
+async def test_ambiguous_marker_only_rereads_in_place(monkeypatch, other, recovered):
+    monkeypatch.setattr(wh, "_picture", lambda *_: stock_grid(0))
+    s = scan_session(range(11, 15))
+    start = (44, 91)
+    marks = [start, other, start, (44, 92) if recovered else other]
+    monkeypatch.setattr(wh, "thumb", Mock(side_effect=marks))
+    action = wh._page(s, scan=True, scroll_marker=(63, 110))
+    if recovered:
+        page = await action
+        assert page.counters == (13, 14) and page.rechecked
+    else:
+        with pytest.raises(wh._UnlocatedStock, match="滚动位置"):
+            await action
+    assert s.game.frame.await_count == 4
+    s.controls.tap.assert_not_awaited()
+    s.book.reserve_item.assert_not_called()
+
+
+@pytest.mark.parametrize("phase", ["scan", "receipt", "exit"])
+async def test_scroll_followup_keeps_asset_checks_without_replaying_inputs(monkeypatch, phase):
+    s = scan_session(range(11, 15))
+    s.game.vision = None
+    expected = wh.Stock(5_965_812, 20_060_320, 59_571_537)
+    wrong = wh.replace(expected, assets=expected.assets + 1)
+    monkeypatch.setattr(wh, "_picture", lambda *_: stock_grid(0))
+    monkeypatch.setattr(wh, "thumb", Mock(side_effect=[(44, 91), (44, 92)]))
+    monkeypatch.setattr(wh, "_totals", Mock(side_effect=[wrong, expected, expected, expected]))
+    if phase == "scan":
+        monkeypatch.setattr(wh, "read_crop", Mock(side_effect=[("", 0), ("一键整理", 0.95)]))
+        monkeypatch.setattr(wh, "thumb", Mock(return_value=(44, 91)))
+        page = await wh._page(s, scan=True, check_organize=True)
+        assert page.rechecked and page.totals is None
+    elif phase == "receipt":
+        page = await wh._page(s, expected)
+        assert page.totals == expected and page.rechecked and page.marker == (44, 92)
+    else:
+        assert await wh._page(s, expected, totals_only=True) == expected
+        wh.thumb.assert_not_called()
+    assert s.game.frame.await_count == 4
+    s.controls.tap.assert_not_awaited()
+    s.book.reserve_item.assert_not_called()
+
+
+@pytest.mark.parametrize("offsets,result", [((81, 82), 82), ((81, 83), None), ((None, 82), None)])
+def test_position_needs_both_unique_viewport_matches(monkeypatch, offsets, result):
+    monkeypatch.setattr(wh, "viewport", Mock(side_effect=offsets))
+    page = wh.Page(None, (44, 91), ())
+    assert wh._position((1, 2), page) == result
 
 
 @pytest.mark.parametrize("counts", [(11, 11), (11, 12)])
@@ -1214,7 +1263,7 @@ async def test_delayed_thumb_advances_without_a_second_wheel_burst(monkeypatch):
     s.game.scroll = AsyncMock()
     s.controls.leave_card = AsyncMock()
     start = wh.Page(None, (7, 54), (), (1, 2))
-    late = wh.Page(None, (7, 54), (), (3, 4))
+    late = wh.Page(None, (9, 55), (), (3, 4))
     moved = wh.Page(None, (26, 73), (), (5, 6))
     monkeypatch.setattr(wh, "_page", AsyncMock(side_effect=[late, moved]))
     monkeypatch.setattr(wh.asyncio, "sleep", AsyncMock())
@@ -1356,7 +1405,7 @@ async def test_first_page_motion_only_rechecks_in_place(monkeypatch, case):
     b = a.copy()
     b[80:160] = 220
     first = wh.Page(None, (7, 54), (a, b), (11, 12))
-    fresh = wh.Page(None, (8, 55) if case == "moved" else first.marker, (a, a), (13, 14))
+    fresh = wh.Page(None, (10, 57) if case == "moved" else (8, 55), (a, a), (13, 14))
     read = AsyncMock(return_value=first if case == "exhausted" else fresh)
     monkeypatch.setattr(wh, "_page", read)
     monkeypatch.setattr(wh.asyncio, "sleep", AsyncMock())
@@ -1491,7 +1540,7 @@ async def test_only_plain_home_to_red_detail_can_wait_once(monkeypatch, case):
         second.append(hit("锁定", 0.5, 0.5))
     s.game.texts.side_effect = [home, second, home if case == "again" else card, card]
     monkeypatch.setattr(wh, "_totals", lambda *_: None if case == "assets" else totals)
-    monkeypatch.setattr(wh, "thumb", lambda *a, **kw: (8, 55) if case == "marker" else page.marker)
+    monkeypatch.setattr(wh, "thumb", lambda *a, **kw: (10, 57) if case == "marker" else (8, 55))
     monkeypatch.setattr(wh, "read_crop", lambda *_: ("出售", 0.99))
     detail = (name, 29977)
     next_detail = (name, 29978) if case == "changed" else detail
@@ -1662,7 +1711,7 @@ async def test_missed_initial_open_never_clicks_twice(monkeypatch, case):
         other[80:120] = 210
     fresh = wh.Page(
         wh.Stock(101, 90, 80) if case == "assets" else totals,
-        (8, 55) if case == "marker" else page.marker,
+        (10, 57) if case == "marker" else (8, 55),
         (other, other),
     )
     s = scan_session(())
@@ -1725,7 +1774,7 @@ async def test_detail_return_waits_for_labels_without_extra_clicks(monkeypatch, 
     wait = AsyncMock()
     monkeypatch.setattr(wh, "_scan_pair", read)
     monkeypatch.setattr(wh.asyncio, "sleep", wait)
-    monkeypatch.setattr(wh, "thumb", lambda f, **kwargs: (7 + f if case == "slider" else 7, 54))
+    monkeypatch.setattr(wh, "thumb", lambda f, **kwargs: (7 + 3 * f if case == "slider" else 7, 54))
     monkeypatch.setattr(wh, "_picture", lambda *_: stock_grid(0))
     action = wh._page(s, scan=True, after_detail=True)
     if case in ("missing", "alert", "slider"):
@@ -2037,7 +2086,7 @@ async def test_sparse_view_only_scrolls_up_until_independently_located(monkeypat
 
 
 @pytest.mark.parametrize("case", ["ok", "changed", "notice", "tight", "unsafe"])
-async def test_unlocated_stock_only_ends_optional_relief_on_verified_home(monkeypatch, case):
+async def test_unlocated_stock_only_ends_demand_relief_on_verified_home(monkeypatch, case):
     s = scan_session(())
     s.controls.leave_card = AsyncMock()
     s.settings = enabled(warehouse_on_demand=True, warehouse_min_free=40)
@@ -2055,9 +2104,9 @@ async def test_unlocated_stock_only_ends_optional_relief_on_verified_home(monkey
         wh, "_first_eligible", AsyncMock(side_effect=failure("auction_unconfirmed", "未能定位"))
     )
     work = wh.ensure_space(s, 1, hall, [])
-    if case == "ok":
+    if case in ("ok", "notice"):
         assert await work == (hall, [])
-        checks.assert_awaited_with(s, page.totals, check_organize=True)
+        checks.assert_awaited_with(s, page.totals, totals_only=True)
         s.lobby.assert_awaited_once_with(venue=None, assets=hall.assets, warehouse_return=True)
     else:
         with pytest.raises(TaskError, match="发生变化" if case == "changed" else "未能定位"):
@@ -2254,7 +2303,7 @@ def test_in_place_requires_same_view_and_exact_vacated_tile(change):
         a[50:66, 58:83] = 152
     after = wh.Page(
         wh.Stock(120, 0 if change == "zero" else 180, 80),
-        (45, 92) if change == "shift" else before.marker,
+        (47, 94) if change == "shift" else (45, 92),
         (a, b),
     )
     result = wh._sold_in_place((grid, grid), choice, after)
@@ -2443,8 +2492,10 @@ async def test_cash_recovery_uses_both_qualities_once_with_stricter_limit(
     s = scan_session(())
     s.controls.leave_card = AsyncMock()
     s.settings = enabled(
-        warehouse_on_demand=True, warehouse_nonred_first=first_nonred,
-        red_sell_below=600_000, protect_red_min=400_000,
+        warehouse_on_demand=True,
+        warehouse_nonred_first=first_nonred,
+        red_sell_below=600_000,
+        protect_red_min=400_000,
     )
     s.book = book(tmp_path)
     s.book.begin()
@@ -2465,7 +2516,9 @@ async def test_cash_recovery_uses_both_qualities_once_with_stricter_limit(
     )
     assert await wh.ensure_space(s, 1, entry, []) == (final, [])
     assert [c.kwargs["nonred"] for c in choices.await_args_list] == [
-        first_nonred, not first_nonred, not first_nonred,
+        first_nonred,
+        not first_nonred,
+        not first_nonred,
     ]
     assert all(c.args[3] == 400_000 for c in choices.await_args_list)
     assert [c.args[2] for c in s.controls.button.await_args_list] == ["藏品仓库", "出售"]
@@ -2475,7 +2528,10 @@ async def test_cash_recovery_uses_both_qualities_once_with_stricter_limit(
 @pytest.mark.parametrize(
     "name,price",
     [
-        ("普通", 400_000), ("普通", 500_000), ("普通", None), ("", 100),
+        ("普通", 400_000),
+        ("普通", 500_000),
+        ("普通", None),
+        ("", 100),
         *((n, 100) for n in wh.PROTECTED),
     ],
 )
@@ -2491,7 +2547,9 @@ async def test_cash_recovery_veto_before_reserving_any_sale(monkeypatch, name, p
 
 
 @pytest.mark.parametrize("cash,notice", [(True, False), (False, True), (True, True)])
-async def test_demand_stops_on_first_verified_sale_meeting_goals(tmp_path, monkeypatch, cash, notice):
+async def test_demand_stops_on_first_verified_sale_meeting_goals(
+    tmp_path, monkeypatch, cash, notice
+):
     s = scan_session(())
     s.controls.leave_card = AsyncMock()
     s.book = book(tmp_path)

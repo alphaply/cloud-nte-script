@@ -157,10 +157,14 @@ async def _peek(session, board, first):
     samples = []
     grids = []
     anchored = True
-    for i in range(2):
-        if i:
+    while len(samples) < 2:
+        if samples:
             await asyncio.sleep(0.22)
         frame = await session.game.frame(fresh=True)
+        if getattr(frame, "after_interruption", False):
+            grids.clear()
+            samples.clear()
+            anchored = True
         if not unchanged(frame, first, NOTICE_REGION) and not await check_notice(
             session.game, frame, None
         ):
@@ -230,7 +234,8 @@ async def refresh_panel(session, view, *, first=None, top=None):
             await asyncio.sleep(0.22)
         frame = await game.frame(fresh=True)
         if (
-            not unchanged(frame, notice, NOTICE_REGION)
+            getattr(frame, "after_interruption", False)
+            or not unchanged(frame, notice, NOTICE_REGION)
             or highlighted_seat(frame) != view.seat_no
             or not _same_anchors(frame, first, keypad=keypad)
         ):
