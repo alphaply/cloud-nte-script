@@ -15,10 +15,12 @@ from cloud_nte.game.modules.city.city_party import (
 )
 from cloud_nte.runtime.browser import TaskError
 
-TITLE = (0.35, 0.15, 0.16, 0.06)
+# Exclude the white logo ending at x=699. OCR can join its tail to “辅助雇员”.
+TITLE = (701 / 1920, 0.15, 0.095, 0.065)
 LIST = (380 / 1920, 434 / 1080, 1160 / 1920, 344 / 1080)
 CONFIRM = (0.42, 0.75, 0.16, 0.07)
-STAFF_ROW = (1010 / 1920, 815 / 1080, 640 / 1920, 120 / 1080)
+# Keep the name strips, excluding the portraits that interfere with short names.
+STAFF_ROW = (1010 / 1920, 877 / 1080, 640 / 1920, 62 / 1080)
 REPLACE = (0.53, 0.89, 0.15, 0.08)
 BLOCKED = ("未获得", "未拥有", "未解锁", "不可用", "无法使用", "需要解锁")
 

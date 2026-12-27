@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
-from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.common.visual import TextHit, pixel_roi
 from cloud_nte.game.inspection import actions
 from cloud_nte.game.modules.city import city, city_performance
 from cloud_nte.planning.routine import RoutineConfig
@@ -300,6 +300,25 @@ async def test_changed_cost_does_not_claim(monkeypatch):
         await city.owner_round(game, 4)
     assert error.value.code == "owner_cost_unconfirmed"
     assert [call.args[0] for call in game.click_text.call_args_list] == ["开始营业"]
+
+
+@pytest.mark.parametrize("width,height", [(1280, 720), (1920, 1080), (2560, 1440)])
+def test_settlement_cost_excludes_vitality_icon_but_keeps_the_digit(width, height):
+    left, top, span, rows = pixel_roi(city.COST, width, height)
+    scale = height / 1080
+    assert 1200 * scale <= left <= 1208 * scale
+    assert left + span >= 1224 * scale
+    assert top <= 888 * scale and top + rows >= 908 * scale
+
+
+@pytest.mark.parametrize("cost", [[hit("0", 0.636)], [hit("0"), hit("0")], [hit("6")]])
+async def test_zero_probe_still_rejects_unconfirmed_or_nonzero_cost(monkeypatch, cost):
+    game = setup_round(monkeypatch, before=0, after=0, reward=False)
+    game.texts.return_value = cost
+    with pytest.raises(TaskError) as error:
+        await city.settle_owner_round(game, {"before": 0}, minimum_stars=3)
+    assert error.value.code == "owner_cost_unconfirmed"
+    game.click_text.assert_not_awaited()
 
 
 async def test_late_settlement_name_is_rechecked_before_single_claim(monkeypatch):

@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.common.visual import TextHit, pixel_roi
 from cloud_nte.game.modules.city import city_staff_ui as ui
 from cloud_nte.game.modules.city.city_party import PortraitScope, StaffPortraitCatalog
 from cloud_nte.runtime.browser import TaskError
@@ -38,6 +38,37 @@ def replay(name):
 
 def catalog():
     return StaffPortraitCatalog(PortraitScope("test", 1920, 1080))
+
+
+@pytest.mark.parametrize("width,height", [(1280, 720), (1920, 1080), (2560, 1440)])
+def test_staff_title_excludes_logo_and_keeps_all_four_glyphs(width, height):
+    # In a live 1080p frame the logo and title were read together as “A辅助雇员”.
+    # The visible glyphs span x=702..857, y=181..218.
+    left, top, span, rows = pixel_roi(ui.TITLE, width, height)
+    assert round(700 * width / 1920) <= left <= round(702 * width / 1920)
+    assert left + span >= round(858 * width / 1920)
+    assert top <= round(181 * height / 1080)
+    assert top + rows >= round(219 * height / 1080)
+
+
+@pytest.mark.parametrize("height", [720, 1080, 1440])
+def test_staff_row_covers_the_name_strips_without_portrait_noise(height):
+    left, top, span, rows = pixel_roi(ui.STAFF_ROW, height * 16 // 9, height)
+    scale = height / 1080
+    assert left <= 1080 * scale and left + span >= 1580 * scale
+    assert 870 * scale <= top <= 895 * scale and top + rows >= 921 * scale
+
+
+@pytest.mark.parametrize("score,accepted", [(0.806, False), (0.999, True)])
+async def test_cropped_row_still_requires_three_confident_names(score, accepted):
+    names = [
+        TextHit("娜娜莉", 0.997, 0.584, 0.841, 0.04, 0.02),
+        TextHit("白藏", 0.999, 0.694, 0.841, 0.03, 0.02),
+        TextHit("海月", score, 0.802, 0.841, 0.03, 0.02),
+    ]
+    game = SimpleNamespace(texts=AsyncMock(return_value=names))
+    assert await ui.read_staff_row(game) == (["娜娜莉", "白藏", "海月"] if accepted else [])
+    game.texts.assert_awaited_once_with(ui.STAFF_ROW, fresh=True)
 
 
 @pytest.mark.parametrize(

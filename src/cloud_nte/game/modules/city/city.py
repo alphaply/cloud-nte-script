@@ -24,7 +24,8 @@ BUSINESS_STAGE = (0.787, 0.02, 0.20, 0.32)
 SETTLEMENT_STAGE = (0.29, 0.15, 0.42, 0.4)
 SETTLEMENT_NAME = (0.435, 0.286, 0.13, 0.054)
 CLAIM = (0.53, 0.74, 0.15, 0.07)
-COST = (1185 / 1920, 870 / 1080, 60 / 1920, 60 / 1080)
+# The vitality icon ends at x=1199. Keep it out of the one-digit cost crop.
+COST = (1200 / 1920, 870 / 1080, 45 / 1920, 60 / 1080)
 
 
 def stage_one(text):
@@ -153,16 +154,25 @@ async def teleport_owner_tower(game):
 async def navigate_owner_cafe(game, *, stop_at_door=False):
     await teleport_owner_tower(game)
     await recenter(game)
-    await walk_to(
-        game,
-        "minimap_tower",
-        map_legacy_minimap_bounds(93, 157, 99, 163),
-        "a",
-        motion_limit=15,
-        missing_limit=4,
-        route_label="店长路线",
-        arrival_tolerance=1,
-    )
+    try:
+        await walk_to(
+            game,
+            "minimap_tower",
+            map_legacy_minimap_bounds(93, 157, 99, 163),
+            "a",
+            motion_limit=15,
+            missing_limit=4,
+            route_label="店长路线",
+            arrival_tolerance=1,
+        )
+    except TaskError as error:
+        if error.code == "route_stalled":
+            # The side wall can trigger climbing. Drop only on a verified HUD,
+            # and never treat recovery as arrival at the door.
+            from cloud_nte.game.modules.overworld.overworld_field import release_wall
+
+            await release_wall(game)
+        raise
     await recenter(game)
     from cloud_nte.game.common.movement import align_landmark
 

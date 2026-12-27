@@ -87,6 +87,27 @@ async def test_only_owner_two_legs_opt_in_without_extending_motion_limits(monkey
     alignment.assert_awaited_once_with(game, 'minimap_tower', map_legacy_minimap_point(88, 142.5))
 
 
+@pytest.mark.parametrize("code", ["route_stalled", "route_landmark_missing", "account_in_use"])
+async def test_stall_checks_for_wall_without_restarting_or_entering(monkeypatch, code):
+    from cloud_nte.game.modules.overworld import overworld_field
+
+    monkeypatch.setattr(city, "teleport_owner_tower", AsyncMock())
+    monkeypatch.setattr(city, "recenter", AsyncMock())
+    walk = AsyncMock(side_effect=TaskError(code, "stop"))
+    monkeypatch.setattr(city, "walk_to", walk)
+    release = AsyncMock()
+    monkeypatch.setattr(overworld_field, "release_wall", release)
+    align = AsyncMock()
+    monkeypatch.setattr(movement, "align_landmark", align)
+    game = SimpleNamespace()
+    with pytest.raises(TaskError) as error:
+        await city.navigate_owner_cafe(game)
+    assert error.value.code == code
+    assert release.await_count == int(code == "route_stalled")
+    walk.assert_awaited_once()
+    align.assert_not_awaited()
+
+
 async def test_door_probe_releases_input_before_any_forward_entry(monkeypatch):
     monkeypatch.setattr(city, "teleport_owner_tower", AsyncMock())
     monkeypatch.setattr(city, "recenter", AsyncMock())
