@@ -3211,6 +3211,39 @@ async def test_south_ramp_partial_retreat_keeps_the_original_stop(monkeypatch):
     assert [call.kwargs["stop_at"] for call in reverse.await_args_list] == pytest.approx([.6462, .6462])
 
 
+@pytest.mark.parametrize("retreat,heading,low,high", [
+    ((.522, .647), 59., 55., 60.),
+    ((.520, .652), 29., 55., 60.),
+    ((.529, .637), 41., 35., 40.),
+    ((.536, .642), 23., 17., 21.),
+])
+async def test_south_ramp_turns_from_the_measured_retreat_west_of_rubble(
+        monkeypatch, retreat, heading, low, high):
+    leg = routes.build_demo_route()[-1]
+    car = camp_drive.CampCar(SimpleNamespace(ctx=SimpleNamespace(log=Mock())), None, (.541, .630), 39.)
+    clock = 0.
+
+    async def tick(_):
+        nonlocal clock
+        clock += 4. if car.position == (.541, .630) else .1
+
+    async def reverse(*args, **kwargs):
+        car.position, car.heading = retreat, heading
+        return 1, 1
+
+    monkeypatch.setattr(camp_drive, "time", SimpleNamespace(monotonic=lambda: clock))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", tick)
+    adjust = AsyncMock(side_effect=reverse)
+    monkeypatch.setattr(camp_drive, "reverse_past_obstacle", adjust)
+    car.measure, car.relocalize = AsyncMock(return_value="zero"), AsyncMock()
+    car.keys = AsyncMock(side_effect=RuntimeError("rejoined"))
+    with pytest.raises(RuntimeError, match="rejoined"):
+        await camp_drive.drive_leg(car, leg, (), 14, True, 5)
+    adjust.assert_awaited_once()
+    aim, _ = car.keys.await_args.args
+    assert low <= aim <= high
+
+
 async def test_south_ramp_two_collisions_do_not_count_four_reverse_attempts_as_impacts(monkeypatch):
     # 123305c3: wall at y=.658, .024 of clear lane behind the second impact.
     leg = routes.build_demo_route()[-1]

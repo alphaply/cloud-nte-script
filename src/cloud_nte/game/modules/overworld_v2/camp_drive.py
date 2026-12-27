@@ -2091,8 +2091,9 @@ async def drive_leg(car, leg, following, first, final, retries):
             # Keep the nose on the lane centre as the front wheels crest. Aiming
             # at the nearly coincident waypoint swung the car across the incline.
             lane_x = CAMP_SOUTH_RAMP_CREST[0]
-            if (last_generic_block and .530 <= last_generic_block[0] <= .545
-                    and .623 <= last_generic_block[1] <= .638 and .528 <= point[0] < .544):
+            after_rubble = (last_generic_block and .529 <= last_generic_block[0] <= .545
+                            and .623 <= last_generic_block[1] <= .638)
+            if after_rubble and .528 <= point[0] < .544:
                 # After reversing from the west rubble, steering left from
                 # (.536,.642), 23° clipped it again. Keep the wheels just
                 # east of the rock until the axle reaches the concrete.
@@ -2102,6 +2103,12 @@ async def drive_leg(car, leg, following, first, final, retries):
             if ramp_runup_used and point[0] > .558 and point[1] >= .640:
                 limit = 44.
             aim = max(-limit, min(limit, angle_diff_deg(lane, 0.)))
+            if after_rubble and .512 <= point[0] < .536 and .630 <= point[1] <= .660:
+                # A long retreat put the car back on dirt at (.522,.647),
+                # facing 59°. Clamping immediately to 30° hit the same rock
+                # at x=.530. Restore the eastward arc before aiming north.
+                remaining = .536 - point[0] - car.advance
+                aim = max(aim, min(60., 17. + 3000. * remaining))
         if east_apron or (east_turn and turn_checked and point[1] >= target[1]):
             # A late turn already level with the apron must align with the
             # deck. Aiming at the nearby guide can swing the nose past north.
