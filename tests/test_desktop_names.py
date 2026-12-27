@@ -21,6 +21,7 @@ IDENTIFIER = "io.github.alphaply.cloud-nte"
 def test_display_name_is_independent_of_the_executable_and_linux_resources():
     base = json.loads((DESKTOP / "tauri.conf.json").read_bytes())
     assert base["productName"] == NAME
+    assert base["version"] == release_assets.SHELL_VERSION
     assert base["bundle"]["publisher"] == NAME
     assert base["identifier"] == IDENTIFIER
     assert tomllib.loads((DESKTOP / "Cargo.toml").read_text())["package"]["name"] == BINARY
@@ -105,8 +106,11 @@ def test_collect_localized_bundles_preserves_all_nine_english_download_names(tmp
             (bundle / path).parent.mkdir(parents=True, exist_ok=True)
             (bundle / path).write_bytes(b"installer")
         release_assets.collect(bundle, target, output)
-    release_assets.index(output, "v0.1.5.9", "a" * 40)
-    files = json.loads((output / "desktop-latest.json").read_bytes())["files"]
+    tag = f"v{release_assets.SHELL_VERSION}"
+    release_assets.index(output, tag, "a" * 40)
+    meta = json.loads((output / "desktop-latest.json").read_bytes())
+    assert meta["version"] == release_assets.SHELL_VERSION and meta["tag"] == tag
+    files = meta["files"]
     suffixes = {
         "macos-arm64.dmg",
         "macos-arm64.app.zip",

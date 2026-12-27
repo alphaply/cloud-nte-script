@@ -177,6 +177,8 @@ def _init_git_repo(repo_dir: Path, *, branch: str = "main") -> None:
 
 def test_version_comparison_and_detection(tmp_path, monkeypatch):
     monkeypatch.delenv("CLOUD_NTE_APP_VERSION", raising=False)
+    assert is_newer("v1.0.0", "0.1.5.9")
+    assert not is_newer("v0.1.5.9", "1.0.0")
     assert compare_versions("v0.1.5.9", "0.1.5.8") == 1
     assert compare_versions("0.2.0", "0.1.5.8") == 1
     assert compare_versions("0.1.5.8", "v0.1.5.8") == 0
