@@ -233,6 +233,9 @@ def _xiaozhi_offer(settings, board, last, reds, gold, rows, reference, costs, av
         allowance = 900_000 if strong else 650_000 if rows >= 21 and reds >= 2 else 450_000
     else:
         allowance = 450_000 if rows >= 21 and reds >= 2 else 350_000
+    # Named targets take the separate premium path in fixed_offer.
+    if rd == 3 and not strong and allowance in (900_000, 1_100_000):
+        allowance -= 100_000
     value = shown + allowance
     if rd <= 2 and max(shown, last.get("estimate") or 0) < 1_000_000:
         base = settings.defense_bid
@@ -244,14 +247,18 @@ def _xiaozhi_offer(settings, board, last, reds, gold, rows, reference, costs, av
             # opening defense floor. This keeps the first two rounds
             # competitive while remaining independent of past-lot prices.
             opening_floor = floor + shown if profile == "red" else floor
-            base = max(opening_floor, min(floor + shown, 1_100_000, (shown + allowance) * 85 // 100))
+            base = max(
+                opening_floor, min(floor + shown, 1_100_000, (shown + allowance) * 85 // 100)
+            )
         gross = base * (100 + RISKS["red"].raises[rd - 1]) // 100
         reason = "小吱守到第三轮揭示"
     else:
         # A field multiplier is not a cash amount. Reprice from the actual
         # reveal each round, without a flat bonus or a ratchet on our last bid.
         stalled = (
-            rd >= 4 and not strong and last.get("estimate") is not None
+            rd >= 4
+            and not strong
+            and last.get("estimate") is not None
             and 0 <= shown - last["estimate"] < 100_000
         )
         if stalled:

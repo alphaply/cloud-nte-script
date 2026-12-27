@@ -25,8 +25,10 @@ from cloud_nte.game.modules.auction.controls import (
     paired_button,
 )
 from cloud_nte.game.modules.auction.evidence import (
+    TARGET_PRICES,
     AuctionLog,
     confirmed_targets,
+    settlement_targets,
     visible_gold,
     visible_red,
 )
@@ -1546,13 +1548,18 @@ class AuctionSession:
                 require(aligned is not None, "未核实结算首屏，停止操作")
                 end, pair = aligned
                 final_red = visible_red(pair)
-                # Never feed evidence from the final card back into bids.
-                if self.settings.red_scout and self.log.rounds:
-                    self.log.rounds[max(self.log.rounds)]["settlement_targets"] = confirmed_targets(
-                        pair, end.actual_value
-                    )
                 complete_grid = all(s.full_grid for s in pair)
                 debit = opening.assets - end.assets
+                if debit <= 0 and end.reward is None:
+                    continue
+                # Save the first page before sell_lot or inspect_loss changes it.
+                # This evidence is never passed to the bidder or used to authorize a sale.
+                observation = {}
+                if self.settings.mode == "red" and self.venue == "真珠场":
+                    names = settlement_targets(pair, self.settlement_grids, end.actual_value)
+                    observation["settlement_targets"] = names
+                    if self.log.rounds:
+                        self.log.rounds[max(self.log.rounds)]["settlement_targets"] = names
                 auto_exit = False
                 if debit > 0:
                     require(
@@ -1572,9 +1579,7 @@ class AuctionSession:
                             wallet=end.assets,
                         )
                         hall, pair, sale = await sell_lot(self, end, pair)
-                        return hall, pair, end, final_red, sale
-                elif end.reward is None:
-                    continue
+                        return hall, pair, end, final_red, {**sale, **observation}
                 else:
                     # The final-card wallet OCR can differ from the opening
                     # wallet by a unit or two even when the visible reward
@@ -1634,7 +1639,7 @@ class AuctionSession:
                     pair,
                     end,
                     final_red,
-                    {"red_total": final_red if complete_grid else None},
+                    {"red_total": final_red if complete_grid else None, **observation},
                 )
 
     def close_match(
@@ -1714,6 +1719,16 @@ class AuctionSession:
             receipt["aborted"] = True
         if sale.get("history_verified"):
             receipt["history_verified"] = True
+        target_note = ""
+        if self.settings.mode == "red" and self.venue == "真珠场":
+            names = sale.get("settlement_targets")
+            gaps = {name: max(0, price - hall.assets) for name, price in TARGET_PRICES.items()}
+            receipt.update(settlement_targets=names, target_funding_gaps=gaps)
+            if names:
+                target_note = f" · 结算首屏确认{'、'.join(names)}"
+            for name, gap in gaps.items():
+                if gap and (name == "碧波天垂" or name in (names or ())):
+                    target_note += f" · {name}参考价 {TARGET_PRICES[name]:,}，资金缺口 {gap:,}"
         self.book.close(index, receipt, recovery=recovery)
         if self.market is not None:
             self.market.observe(receipt)
@@ -1745,7 +1760,8 @@ class AuctionSession:
             f"第 {index} 局 · {'中标' if price else '未中标'} · 余额 {cash:+,} · {retained}｜"
             f"阶段性汇报 {progress} 局，耗时 {elapsed:.0f} 秒，均局 {average:.1f} 秒{eta} · "
             f"中标 {self.wins} 局（{rate:.1%}），核实留红 {self.reds} 件 · "
-            f"余额 {hall.assets:,}，累计现金 {total_cash:+,}{credit}，经济净收益 {self.income:+,}",
+            f"余额 {hall.assets:,}，累计现金 {total_cash:+,}{credit}，经济净收益 {self.income:+,}"
+            f"{target_note}",
             match_limit=limit,
             elapsed_seconds=round(elapsed, 3),
             average_seconds=round(average, 3),

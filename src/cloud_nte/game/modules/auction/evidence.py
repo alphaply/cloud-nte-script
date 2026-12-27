@@ -9,9 +9,16 @@ from collections import Counter
 from statistics import median
 
 from cloud_nte.game.modules.auction.config import VERSION
-from cloud_nte.game.modules.auction.templates import priced_targets
+from cloud_nte.game.modules.auction.templates import (
+    KEEPSAKE_TARGETS,
+    TARGETS,
+    keepsake_icons,
+    priced_targets,
+)
 from cloud_nte.game.modules.auction.vision import revealed_rivals
 from cloud_nte.runtime.browser import TaskError
+
+TARGET_PRICES = {name: spec[2] for name, spec in (TARGETS | KEEPSAKE_TARGETS).items()}
 
 
 def visible_red_origins(frame):
@@ -99,6 +106,30 @@ def confirmed_targets(pair, estimate):
     a, b = pair
     shared = set(a.icons).intersection(b.icons)
     return priced_targets({name for name, _, _ in shared}, estimate)
+
+
+def settlement_targets(pair, grids, value):
+    """Return names on the aligned first card, or None for an unavailable observation."""
+    if value is None:
+        return None
+    names = ()
+    try:
+        names = confirmed_targets(pair, value)
+        if value < min(TARGET_PRICES.values()):
+            return names
+        if len(grids) != 2 or any(grid is None for grid in grids):
+            return names or None
+        # Sample already includes the bidding icons. Only match the two extra
+        # keepsakes at identical cells, without another capture or scroll.
+        first, second = map(keepsake_icons, grids)
+        shared = {name for name, _, _ in set(first).intersection(second)}
+    except Exception:
+        # Optional telemetry cannot interrupt settlement. Sale protection
+        # independently checks every frame, even a single unpaired match.
+        return names or None
+    return names + tuple(
+        name for name in KEEPSAKE_TARGETS if name in shared and value >= TARGET_PRICES[name]
+    )
 
 
 def visible_red(pair):

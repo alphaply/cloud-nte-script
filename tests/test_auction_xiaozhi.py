@@ -182,6 +182,51 @@ def test_defend_then_reprice_and_do_not_turn_a_multiplier_into_cash():
     assert bid(3, 12_000_000, spend_limit=8_000_000).ceiling == 7_980_000
 
 
+@pytest.mark.parametrize(
+    "shown,rows,old,new,discount,quote",
+    [
+        (761_747, 21, 900_000, 800_000, 97, 1_484_894),
+        (1_196_858, 15, 1_100_000, 1_000_000, 98, 2_122_920),
+    ],
+)
+def test_only_ordinary_third_round_reduces_high_allowances(shown, rows, old, new, discount, quote):
+    ordinary = dict(reds=2, gold=3, rows=rows)
+    reduced = bid(3, shown, **ordinary)
+    assert reduced.value == shown + new
+    assert reduced.amount == reduced.ceiling == quote == (shown + new) * discount // 100 - 30_000
+    assert (
+        bid(3, shown, **ordinary, bid_aggressiveness="aggressive").ceiling == shown + new - 30_000
+    )
+    for rd in (1, 2, 4, 5):
+        assert bid(rd, shown, **ordinary).value == shown + old
+    strong = bid(3, shown, rows=21, reds=2, gold=4)
+    assert strong.value == shown + old
+    assert strong.ceiling == (shown + old) * 98 // 100 - 30_000
+
+
+def test_third_round_keeps_other_bands_wallet_and_tail():
+    assert bid(3, 538_973, rows=21, reds=3, gold=4).amount == 1_380_193
+    assert bid(3, 761_747, rows=20, reds=2).value == 761_747 + 550_000
+    assert bid(3, 1_100_000, rows=14, reds=2).value == 1_100_000 + 700_000
+    assert bid(3, 1_500_000, rows=21, reds=2).value == 1_500_000 + 800_000
+    limited = bid(3, 900_000, rows=21, reds=2, spend_limit=1_320_000)
+    assert (limited.ceiling, limited.amount) == (1_300_000, 1_299_999)
+    dark = bid(3, 761_747, rows=21, reds=2, field="天黑了")
+    assert (dark.ceiling, dark.amount) == (1_484_894, 1_480_000)
+
+
+@pytest.mark.parametrize(
+    "name,shown,ceiling",
+    [("永恒之心", 1_300_000, 2_212_432), ("碧波天垂", 11_000_000, 10_420_000)],
+)
+def test_third_round_preserves_current_and_prior_confirmed_premiums(name, shown, ceiling):
+    prior = dict(round_no=2, verified=True, estimate=shown, targets=[name])
+    current = bid(3, shown, rows=21, reds=2, targets=[name])
+    assert current.ceiling == ceiling
+    assert current == bid(3, shown, rows=21, reds=2, history=[prior])
+    assert current == bid(3, shown, rows=21, reds=2, targets=[name], red_scout=True)
+
+
 @pytest.mark.parametrize(("target", "shown"), [("碧波天垂", 11_000_000), ("永恒之心", 1_300_000)])
 def test_confirmed_targets_alone_enable_chasing_and_retain_financial_limits(target, shown):
     last = dict(

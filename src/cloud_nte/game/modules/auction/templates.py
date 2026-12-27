@@ -94,12 +94,13 @@ def target_icons(grid, *, offset_y=0):
     return _icons(grid, target_templates(), TARGETS, offset_y=offset_y)
 
 
+def keepsake_icons(grid, *, offset_y=0):
+    return _icons(grid, keepsake_templates(), KEEPSAKE_TARGETS, offset_y=offset_y)
+
+
 def protected_icons(grid, *, offset_y=0):
     """Find bidding targets and keepsakes that must never enter automatic sale."""
-    return (
-        *_icons(grid, target_templates(), TARGETS, offset_y=offset_y),
-        *_icons(grid, keepsake_templates(), KEEPSAKE_TARGETS, offset_y=offset_y),
-    )
+    return (*target_icons(grid, offset_y=offset_y), *keepsake_icons(grid, offset_y=offset_y))
 
 
 # Compare text *and* the luminance of the surrounding control. A disabled
@@ -361,18 +362,25 @@ TOOL_LINES = BOARD_HEADER[:4] + (
 # Pure static literal headers that never carry a clock, balance, estimate, lot,
 # field, tool name or bid amount. Frame 1 of a cropped pair may reuse Frame 0's
 # hit only when the exact crop pixels remain virtually identical.
-STATIC_LABEL_BOXES = frozenset({
-    BOARD_HEADER[1],  # 我的资产
-    BOARD_HEADER[4],  # 当前估价:
-    KEYPAD_LINES[6],  # 请输入你愿意出的价格
-    TOOL_LINES[4],    # 仪器列表
-    TOOL_LINES[5],    # 使用
-})
+STATIC_LABEL_BOXES = frozenset(
+    {
+        BOARD_HEADER[1],  # 我的资产
+        BOARD_HEADER[4],  # 当前估价:
+        KEYPAD_LINES[6],  # 请输入你愿意出的价格
+        TOOL_LINES[4],  # 仪器列表
+        TOOL_LINES[5],  # 使用
+    }
+)
 
 
 def _gray_960(frame):
     """Return a 960x540 grayscale view, cached only on immutable live captures."""
-    if frame is None or frame.pixels is None or frame.width < 960 or frame.width * 9 != frame.height * 16:
+    if (
+        frame is None
+        or frame.pixels is None
+        or frame.width < 960
+        or frame.width * 9 != frame.height * 16
+    ):
         return None
     if getattr(frame, "_immutable_pixels", False):
         cached = getattr(frame, "_gray_960", None)
@@ -409,7 +417,9 @@ def _control_present(plane, name, *, disabled=False):
 def board_controls_visible(frame) -> bool:
     """Fast template-only probe for the live bidding action bar."""
     plane = _gray_960(frame)
-    return plane is not None and all(_control_present(plane, name) for name in ("出价", "放弃", "仪器"))
+    return plane is not None and all(
+        _control_present(plane, name) for name in ("出价", "放弃", "仪器")
+    )
 
 
 def skip_animation_visible(frame) -> bool:
@@ -814,10 +824,7 @@ def history_numbers(frame, vision, hits):
             for h in hits
         ):
             continue
-        if any(
-            abs(h.x * 960 - 818) < 48 and 10 <= h.y * 540 - label_y <= 26
-            for h in result
-        ):
+        if any(abs(h.x * 960 - 818) < 48 and 10 <= h.y * 540 - label_y <= 26 for h in result):
             continue
         cell_y = round(label_y + 17.5)
         if _history_zero(frame, cell_y):
