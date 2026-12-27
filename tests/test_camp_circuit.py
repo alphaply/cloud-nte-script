@@ -931,6 +931,62 @@ def test_west_row_leaves_room_for_the_pole_before_returning_to_the_lane():
     assert all(.38 < x < .40 for x, y in row.points if .430 <= y <= .520)
 
 
+@pytest.mark.parametrize("index,point,heading,low,high", [
+    (6, (.374, .475), 151., 163., 165.),
+    (7, (.391, .485), 136., 180., 185.),
+    (8, (.402, .500), 147., 195., 202.),
+])
+async def test_west_fence_avoids_cutting_across_the_dirt_track(monkeypatch, index, point, heading, low, high):
+    leg = routes.build_demo_route()[15]
+    car = camp_drive.CampCar(SimpleNamespace(), None, point, heading)
+    car.measure = AsyncMock(return_value="20+")
+    car.keys = AsyncMock(side_effect=RuntimeError("captured"))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    with pytest.raises(RuntimeError, match="captured"):
+        await camp_drive.drive_leg(car, leg, (), index, False, 5)
+    aim, speed = car.keys.await_args.args
+    assert low <= aim <= high and speed <= 14.
+    assert car.guarded_steering()
+
+
+@pytest.mark.parametrize("cleared", [False, True])
+async def test_west_fence_rechecks_clearance_before_resuming_after_rubble(monkeypatch, cleared):
+    leg = routes.build_demo_route()[15]
+    start = (.419, .529)
+    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()), capture_evidence=AsyncMock(return_value="blocked.png"),
+                           last_parked_world_map=(0, None, object()))
+    car = camp_drive.CampCar(game, None, start, 176.)
+    car.keys = AsyncMock(side_effect=AssertionError("no forward drive without a new stopped position"))
+    clock = 0.
+
+    async def tick(_):
+        nonlocal clock
+        clock += 4.
+
+    async def measure(*, reverse):
+        if car.position != start:
+            assert car.waypoint == (leg, 7)
+            raise RuntimeError("rejoined")
+        return "zero"
+
+    async def back(car, aim, axis, *, stop_at, seconds, rock):
+        assert axis == 1 and .493 <= stop_at <= .495
+        if cleared and rock:
+            car.position = (.401, .490)
+
+    car.measure, car.relocalize = measure, AsyncMock()
+    monkeypatch.setattr(camp_drive, "time", SimpleNamespace(monotonic=lambda: clock, time_ns=lambda: 1))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", tick)
+    retreat = AsyncMock(side_effect=back)
+    monkeypatch.setattr(camp_drive, "back_to_clearance", retreat)
+    expected = RuntimeError if cleared else camp_drive.TaskError
+    with pytest.raises(expected, match="rejoined" if cleared else "停车地图未确认退够转向距离"):
+        await camp_drive.drive_leg(car, leg, (), 9, False, 3)
+    assert retreat.await_count == 3
+    assert retreat.await_args_list[0].args[1] == 176.
+    assert retreat.await_args_list[2].kwargs["rock"]
+
+
 @pytest.mark.parametrize("index, position, heading, desired_index, low, high", [
     (4, (.419, .632), 136., 4, 130., 139.),  # hold the outside arc past the barrels
     (4, (.453, .646), 106., 5, 65., 85.),   # clear of the rock, face away from the wall

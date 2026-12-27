@@ -556,6 +556,7 @@ class CampCar:
         leg, index = self.waypoint
         return (leg.index in (10, 11, 12) or (leg.index == 9 and index >= 2)
                 or (leg.index == 3 and 3 <= index <= 9)
+                or (leg.index == 16 and 4 <= index <= 9)
                 or (leg.index == 15 and index <= BAY_LANES[CAMP_NORTHEAST_BAY].last_index))
 
     def on_narrow_bridge(self):
@@ -968,7 +969,7 @@ async def back_to_east_apron(car, used, limit):
                              "evidence": scene, "map_evidence": map_scene})
 
 
-async def reverse_past_obstacle(car, target, used, limit, strikes, *, south_rock=False):
+async def reverse_past_obstacle(car, target, used, limit, strikes, *, south_rock=False, minimum_clearance=0.):
     """Measure reverse travel on the stopped map before putting power forward again."""
     origin = car.position
     nose = car.heading
@@ -981,7 +982,7 @@ async def reverse_past_obstacle(car, target, used, limit, strikes, *, south_rock
     # Increase the clearance only on a new collision. A short reverse can
     # need more time, but it must not move the goalposts while backing up.
     level = min(strikes - 1 + int(south_rock), len(CAMP_REVERSE_DISTANCES) - 1)
-    clearance = CAMP_REVERSE_DISTANCES[level]
+    clearance = max(minimum_clearance, CAMP_REVERSE_DISTANCES[level])
     stop_at = origin[axis] - forward[axis] * clearance
     while True:
         attempt = strikes + used - first_attempt
@@ -1851,8 +1852,12 @@ async def drive_leg(car, leg, following, first, final, retries):
                 await back_to_clearance(car, 193., axis=1)
                 index = 2
             elif blocked and west_fence and .412 <= point[0] <= .433 and .515 <= point[1] <= .553:
-                await back_to_clearance(car, 153., axis=1)
-                index = 7
+                # At (.419,.529), 176°, five steered reverses towards 153°
+                # gave the same parked map. Free the wheels straight first,
+                # then require measured clearance before resuming the lane.
+                recoveries, _ = await reverse_past_obstacle(
+                    car, target, recoveries, retries, 1, minimum_clearance=.035)
+                index = 7 if car.position[1] < .495 else 8
             elif (blocked and southwest_barracks and not backed_off_southwest_barracks and
                   .147 <= point[0] <= .164 and .821 <= point[1] <= .839 and 290. <= car.heading <= 345.):
                 # The nose at (.155,.831) is on the grass inside the corner. A short
@@ -1995,6 +2000,12 @@ async def drive_leg(car, leg, following, first, final, retries):
             ahead = leg.points[:-1]
         horizon = lead + car.advance
         aim = bearing_deg(point, driving_target(point, ahead, index, horizon))
+        if west_fence and 6 <= index <= 9 and .442 <= point[1] <= .530:
+            # Chasing 16.7 from x=.372 aimed at 137° and swung across
+            # the dirt track into the fence rubble. Ease back along the
+            # west half of the lane instead of cutting diagonally across.
+            lane = bearing_deg(point, (.390, point[1] + .033)) % 360.
+            aim = max(163., min(202., lane))
         if leg.index == 3 and 6 <= index <= 9 and point[0] < .065 and .580 <= point[1] <= .685:
             # Aiming all the way to 3.9 re-hit the tower even after .027
             # of confirmed reverse. Pass its eastern side before heading north.
@@ -2156,7 +2167,7 @@ async def drive_leg(car, leg, following, first, final, retries):
         elif leg.index == 8:
             desired = 23.
         elif west_fence:
-            desired = 21.
+            desired = 14. if 4 <= index <= 9 else 21.
         elif south_entry:
             # The westbound dirt road folds north in less than one normal
             # waypoint radius. Entering at 38 km/h carried the left wheels onto the rock.
