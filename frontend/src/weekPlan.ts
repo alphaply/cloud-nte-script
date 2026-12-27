@@ -114,8 +114,10 @@ export function moduleSummary(module: ModuleInstance, definition?: ModuleDefinit
   const p = module.params
   switch (module.kind) {
     case 'cloud_check': {
-      const checks = [p.cloud.claim_daily && '领免费时长', p.cloud.redeem_expiring && `临期 ${p.cloud.expiry_days} 天`].filter(Boolean)
-      return checks.length ? `每日首次 · ${checks.join(' · ')}` : '两项检查已关闭'
+      const gifts = p.cloud.redeem_play_card ? '直领畅玩卡 / 礼包'
+        : p.cloud.redeem_expiring && `临期 ${p.cloud.expiry_days} 天`
+      const checks = [p.cloud.claim_daily && '领免费时长', gifts].filter(Boolean)
+      return checks.length ? `每日首次 · ${checks.join(' · ')}` : '云游戏检查均已关闭'
     }
     case 'stamina': {
       const targets = (p.default_targets || []).map((t:{target_name?:string;runs:number})=>`${t.target_name || '指定副本'} ${t.runs} 份`)
@@ -138,7 +140,7 @@ export function moduleSummary(module: ModuleInstance, definition?: ModuleDefinit
         h.route==='C'?'路线 C · 1 号残虹点按 G · 3 号薄荷跑图 · 4 号早雾战斗':'路线 B · 1 号翳避战 · 3 号薄荷跑图 · 4 号早雾战斗', h.max_rounds===null?'持续连跑':`${h.max_rounds??1} 轮`].join(' · ')
     }
     case 'auction': return auctionSummary(p.auction)
-    case 'city_vitality': return `${p.city.stage_name} · 最多 ${p.city.max_rounds} 轮`
+    case 'city_vitality': return `${p.city.stage_name} · ${p.city.use_hammer === false ? '纯挂机' : '抢钱队自动用锤'} · 最多 ${p.city.max_rounds} 轮`
     case 'volleyball': {
       const v = p.volleyball ?? {}
       if ((v.mode ?? 'weekly') === 'weekly') {

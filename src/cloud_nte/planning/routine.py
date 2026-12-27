@@ -144,6 +144,7 @@ class CityConfig(StrictModel):
     # Kept for stored-config compatibility; now enables verified automatic staff selection.
     afk_build_ready: bool = False
     prefer_fast_team: bool = True
+    use_hammer: bool = True
 
 
 class BagelConfig(StrictModel):

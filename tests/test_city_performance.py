@@ -4,7 +4,25 @@ import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.game.modules.city.city_performance import estimate_700, settlement_stars
+from cloud_nte.game.modules.city.city_performance import (
+    business_stars,
+    estimate_700,
+    settlement_stars,
+)
+
+
+@pytest.mark.parametrize("height", [720, 1080, 1440])
+@pytest.mark.parametrize("stars, count", [
+    ((0, 0, 0), 0), ((1, 0, 0), 1), ((1, 1, 0), 2), ((1, 1, 1), 3), ((1, 0, 1), None),
+])
+def test_business_star_samples_at_native_resolution(height, stars, count):
+    pixels = np.zeros((1080, 1920, 3), np.uint8)
+    for y, gold in zip((185, 249, 312), stars):
+        pixels[y - 8:y + 8, 1820:1836] = (60, 210, 255) if gold else (150, 150, 150)
+    frame = SimpleNamespace(pixels=cv2.resize(pixels, (height * 16 // 9, height)))
+    assert business_stars(frame) == count
+    frame.pixels[:height // 5] = 0
+    assert business_stars(frame) is None
 
 
 @pytest.mark.parametrize("count", [0, 1, 2, 3])

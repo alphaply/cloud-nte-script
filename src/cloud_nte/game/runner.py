@@ -80,6 +80,8 @@ class StatusParams(RoutineParams):
 
 class RedeemParams(StatusParams):
     retry_failed: bool = Field(default=False, strict=True)
+    # An exact selector on the account's catalog, never a free-form submission.
+    only_code: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{2,64}$")
 
 
 FATAL_CODES = {
@@ -484,7 +486,7 @@ async def run_game(ctx, params, operation, *, recover_detention=False, sample_st
 
     config = RoutineConfig.model_validate(ctx.routine_config or {})
     if read_only_entry and (ctx.account_state or {}).get("party_recovery"):
-        raise TaskError("readonly_recovery", "存在待恢复的编队，轨外之境未进入游戏")
+        raise TaskError("readonly_recovery", "存在待恢复的编队，已停止只读进场")
     site = CloudSite(ctx.browser)
     game = None
     await site.open()
@@ -613,7 +615,7 @@ async def redeem_task(ctx, params):
     async def operation(game, config):
         return asdict(await redeem_codes(game, params))
 
-    return await run_game(ctx, params, operation)
+    return await run_game(ctx, params, operation, read_only_entry=params.only_code is not None)
 
 
 async def daily_task(ctx, params):

@@ -1680,6 +1680,11 @@ export interface components {
              * @default true
              */
             enabled: boolean;
+            /**
+             * Redeem Play Card
+             * @default true
+             */
+            redeem_play_card: boolean;
         };
         /** AccountView */
         AccountView: {
@@ -1701,6 +1706,11 @@ export interface components {
              * @default true
              */
             enabled: boolean;
+            /**
+             * Redeem Play Card
+             * @default true
+             */
+            redeem_play_card: boolean;
             /** Protagonist Suggestion */
             protagonist_suggestion?: string | null;
             /**
@@ -2116,6 +2126,11 @@ export interface components {
              * @default true
              */
             prefer_fast_team: boolean;
+            /**
+             * Use Hammer
+             * @default true
+             */
+            use_hammer: boolean;
         };
         /** CleanupResult */
         CleanupResult: {
@@ -2153,6 +2168,40 @@ export interface components {
             /** Refresh Error */
             refresh_error?: string | null;
         };
+        /** CloudManagementView */
+        CloudManagementView: {
+            /**
+             * Claim Daily
+             * @default true
+             */
+            claim_daily: boolean;
+            /**
+             * Redeem Play Card
+             * @default false
+             */
+            redeem_play_card: boolean;
+            /**
+             * Redeem Expiring
+             * @default true
+             */
+            redeem_expiring: boolean;
+            /**
+             * Expiry Days
+             * @default 3
+             */
+            expiry_days: number;
+            /**
+             * Timeout Seconds
+             * @default 180
+             */
+            timeout_seconds: number;
+            /** Timezone */
+            timezone: string;
+            /** Checked Today */
+            checked_today: boolean;
+            /** Waiting For Binding */
+            waiting_for_binding: boolean;
+        };
         /** CloudParams */
         CloudParams: {
             /**
@@ -2160,6 +2209,11 @@ export interface components {
              * @default true
              */
             claim_daily: boolean;
+            /**
+             * Redeem Play Card
+             * @default false
+             */
+            redeem_play_card: boolean;
             /**
              * Redeem Expiring
              * @default true
@@ -6967,7 +7021,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["CloudManagementView"];
                 };
             };
             /** @description Validation Error */
@@ -7002,7 +7056,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["CloudManagementView"];
                 };
             };
             /** @description Validation Error */

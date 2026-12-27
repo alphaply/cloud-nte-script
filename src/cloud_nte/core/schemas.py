@@ -12,9 +12,18 @@ class StrictModel(BaseModel):
 
 class CloudParams(StrictModel):
     claim_daily: bool = True
+    # Older accounts and saved slots only opted into the expiring-gift rule.
+    # AccountInput explicitly enables immediate redemption for new accounts.
+    redeem_play_card: bool = False
     redeem_expiring: bool = True
     expiry_days: int = Field(default=3, ge=1, le=30)
     timeout_seconds: int = Field(default=180, ge=30, le=600)
+
+
+class CloudManagementView(CloudParams):
+    timezone: str
+    checked_today: bool
+    waiting_for_binding: bool
 
 
 class AuthStatus(StrictModel):
@@ -30,6 +39,7 @@ class AccountInput(StrictModel):
     expected_uid: str | None = Field(default=None, pattern=r"^\d{1,40}$")
     login_phone: str | None = Field(default=None, pattern=r"^1\d{10}$")
     enabled: bool = True
+    redeem_play_card: bool = True
 
     @field_validator("protagonist_name")
     @classmethod

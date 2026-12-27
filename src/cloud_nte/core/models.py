@@ -6,7 +6,7 @@ from pydantic import Field
 from sqlalchemy import JSON, Boolean, CheckConstraint, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from cloud_nte.core.schemas import StrictModel
+from cloud_nte.core.schemas import CloudParams, StrictModel
 
 
 class OverworldV2Settings(StrictModel):
@@ -49,6 +49,32 @@ class Account(Base):
     cloud_balance: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     notification_settings: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+    @property
+    def cloud_params(self) -> CloudParams:
+        defaults = (self.week_settings or {}).get("module_defaults", {})
+        return CloudParams.model_validate({
+            **(self.routine_config or {}).get("cloud", {}),
+            **defaults.get("cloud_check", {}).get("cloud", {}),
+        })
+
+    def update_cloud_params(self, **changes):
+        settings = self.week_settings or {}
+        defaults = settings.get("module_defaults", {})
+        cloud = {**self.cloud_params.model_dump(), **changes}
+        self.week_settings = {
+            **settings, "module_defaults": {**defaults, "cloud_check": {"cloud": cloud}},
+        }
+
+    # Account forms edit the same module default as the week planner. Saved
+    # slots and already queued runs keep their own snapshots.
+    @property
+    def redeem_play_card(self) -> bool:
+        return self.cloud_params.redeem_play_card
+
+    @redeem_play_card.setter
+    def redeem_play_card(self, enabled: bool):
+        self.update_cloud_params(redeem_play_card=enabled)
 
 
 class RemoteRedeemCode(Base):

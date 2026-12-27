@@ -1,12 +1,12 @@
 import importlib
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
 from cloud_nte.game.common.visual import TextHit
 from cloud_nte.game.inspection import actions
-from cloud_nte.game.modules.city import city
+from cloud_nte.game.modules.city import city, city_performance
 from cloud_nte.planning.routine import RoutineConfig
 from cloud_nte.runtime.browser import TaskError
 
@@ -236,7 +236,7 @@ def setup_round(monkeypatch, *, before=4, after=0, reward=True):
     monkeypatch.setattr(city, "wait_owner_goal", AsyncMock(return_value={"revenue": 120}))
     monkeypatch.setattr(city, "selection_ready", AsyncMock(return_value=True))
     game = game_stub()
-    game.frame = AsyncMock()
+    game.frame = AsyncMock(return_value=SimpleNamespace(stale=False))
     game.texts.return_value = [hit(str(before))]
     game.find.return_value = reward
     return game
@@ -408,17 +408,100 @@ async def test_zero_vitality_settlement_is_not_emitted_as_a_reward(monkeypatch):
     game.ctx.emit.assert_not_called()
 
 
-async def test_high_revenue_without_goal_star_is_not_success(monkeypatch):
-    monkeypatch.setattr(city, "time", SimpleNamespace(monotonic=iter([0, 0, 0, 151]).__next__))
+def business_game(monkeypatch, observations, *, hammer=False):
+    """Replay fresh HUD frames with virtual timestamps and no real sleeps."""
+    frames = iter(observations)
+    clock = SimpleNamespace(now=0)
+
+    async def frame(*, fresh):
+        assert fresh
+        clock.now, stars = next(frames)
+        return SimpleNamespace(stale=stars == "stale", stars=stars)
+
+    monkeypatch.setattr(city, "time", SimpleNamespace(monotonic=lambda: clock.now))
     monkeypatch.setattr(city, "asyncio", SimpleNamespace(sleep=AsyncMock()))
-    monkeypatch.setattr(city, "require_stage", AsyncMock())
+    monkeypatch.setattr(city_performance, "business_stars", lambda frame: frame.stars)
     game = game_stub()
-    game.find.side_effect = lambda label, *a, **kw: label == "营业额"
-    game.texts.return_value = [hit("150/100")]
+    game.frame = AsyncMock(side_effect=frame)
+    game.owner_hammer_enabled = hammer
+    game.texts.return_value = [hit("1-1 新品练习I"), hit("150/100")]
+    return game
+
+
+@pytest.mark.parametrize("hammer", [False, True])
+async def test_waits_for_all_three_stars_then_exits_once_without_extra_ocr(monkeypatch, hammer):
+    game = business_game(monkeypatch, [
+        (0, 0), (.4, 1), (.51, 2), (1.2, "stale"), (63, 2), (64, 3),
+    ], hammer=hammer)
+    result = await city.wait_owner_goal(game)
+    assert result["observed_goal_stars"] == 3 and result["business_seconds"] == 64
+    assert result["revenue"] == 150
+    # 0, .51, 63. The stale frame and the first frame at three stars never get a hammer click.
+    hammers = [call(.0496, .4125, settle=.02)] * (3 if hammer else 0)
+    assert game.tap.await_args_list == [*hammers, call(.023, .0361, settle=.1)]
+    assert game.texts.await_args_list == [call(city.BUSINESS_STAGE, fresh=False)] * 2
+    game.find.assert_not_awaited()
+    game.capture_evidence.assert_awaited_once()
+    assert game.capture_evidence.await_args.kwargs["frame"].stars == 3
+
+
+async def test_high_revenue_without_goal_star_is_not_success(monkeypatch):
+    game = business_game(monkeypatch, [(5, 0), (150, 1)])
     with pytest.raises(TaskError) as error:
         await city.wait_owner_goal(game)
     assert error.value.code == "owner_goal_timeout"
     game.tap.assert_not_awaited()
+
+
+async def test_wrong_business_stage_never_exits_on_gold_pixels(monkeypatch):
+    game = business_game(monkeypatch, [(1, 3)], hammer=True)
+    game.texts.side_effect = [[hit("1-1 新品练习I")], [hit("1-10 新品练习I")]]
+    with pytest.raises(TaskError) as error:
+        await city.wait_owner_goal(game)
+    assert error.value.code == "owner_stage_unconfirmed"
+    game.tap.assert_not_awaited()
+
+
+@pytest.mark.parametrize("result, code", [
+    ("挑战成功", None), ("挑战失败", "owner_goal_failed"), (None, "owner_business_unconfirmed"),
+])
+async def test_missing_hud_never_causes_hammer_or_an_extra_exit(monkeypatch, result, code):
+    game = business_game(monkeypatch, [(4, None), (8, None)], hammer=True)
+    game.find.side_effect = lambda label, *args: label == result
+    if code:
+        with pytest.raises(TaskError) as error:
+            await city.wait_owner_goal(game)
+        assert error.value.code == code
+    else:
+        assert await city.wait_owner_goal(game) == {"elapsed_seconds": 4}
+    game.tap.assert_not_awaited()
+
+
+@pytest.mark.parametrize("member, settings, expected", [
+    ("娜娜莉", {}, True), ("娜娜莉", {"use_hammer": False}, False), ("早雾", {}, False),
+])
+async def test_hammer_requires_the_actual_pair_and_respects_opt_out(monkeypatch, member, settings, expected):
+    game = setup_round(monkeypatch)
+    monkeypatch.setattr(city, "open_owner_selection", AsyncMock())
+    monkeypatch.setattr(city, "select_owner_stage", AsyncMock())
+    monkeypatch.setattr(city, "read_vitality", AsyncMock(side_effect=[4, 4, 4, 0]))
+    city.require_afk_staff.return_value = ["白藏", "海月", member]
+    result = await city.city_vitality(game, configured(**settings))
+    assert game.owner_hammer_enabled is expected
+    assert result.details["city_rounds"][0]["hammer_enabled"] is expected
+
+
+@pytest.mark.parametrize("stars, stale", [(2, False), (3, True)])
+async def test_claim_requires_three_fresh_settlement_stars(monkeypatch, stars, stale):
+    game = setup_round(monkeypatch)
+    city.wait_owner_goal.return_value = {"observed_goal_stars": 3, "elapsed_seconds": 12}
+    game.frame.return_value.stale = stale
+    monkeypatch.setattr(city_performance, "settlement_stars", lambda frame: stars)
+    with pytest.raises(TaskError) as error:
+        await city.owner_round(game, 4, minimum_stars=3)
+    assert error.value.code == "owner_three_stars_unconfirmed"
+    game.click_text.assert_awaited_once_with("开始营业", city.START)
+    game.ctx.emit.assert_not_called()
 
 
 @pytest.mark.parametrize("scale", [1, 2 / 3])

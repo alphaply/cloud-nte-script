@@ -190,16 +190,37 @@ def test_ignore_after_dispatch_blocks_submit_and_wins_over_late_receipt(client, 
         assert run.status == "skipped" and run.result["verified"]
 
 
-@pytest.mark.parametrize("checklist", [False, True])
-def test_offline_run_from_web_to_worker_and_committed_ledger(client, account, app, monkeypatch, checklist):
+def test_single_code_selection_never_falls_back_to_a_batch(client, account, app, monkeypatch):
+    with app.state.sessions.begin() as db:
+        db.add(RemoteRedeemCode(**CODE))
+        db.add(RemoteRedeemCode(**{**CODE, "code": "Other", "region": "国际服"}))
+    run = client.post("/api/v1/runs", json={"account_id": account["id"], "task_id": "redeem_codes",
+        "params": {"only_code": "Other"}}).json()
+    assert not dispatch_receipt(app, account, run["id"], CODE, pending=True)
+    monkeypatch.setattr(controller, "mp", Mock(get_context=Mock(side_effect=AssertionError("worker started"))))
+    with app.state.sessions.begin() as db:
+        stored = db.get(Run, run["id"])
+        app.state.controller._start_worker(db, stored, db.get(Account, account["id"]), 0)
+        assert stored.status == "skipped" and stored.result["verified"]
+        assert not db.scalar(select(AccountRedeemCodeState))
+
+
+@pytest.mark.parametrize("mode", ["batch", "checklist", "single"])
+def test_offline_run_from_web_to_worker_and_committed_ledger(client, account, app, monkeypatch, mode):
     from tests.test_redeem_module import ENTRY, mock_game, pending, typed
 
     path = ledger(account)
     with app.state.sessions.begin() as db:
         db.add_all([RemoteRedeemCode(**CODE), RemoteRedeemCode(**{**CODE, "region": "国际服"})])
-    if checklist:
+    if mode == "checklist":
         run_id = client.post("/api/v1/runs", json={"account_id": account["id"], "task_id": "routine_plan",
             "params": {"modules": [{"kind": "redeem"}]}}).json()["id"]
+    elif mode == "single":
+        run_id = client.post("/api/v1/runs", json={"account_id": account["id"], "task_id": "redeem_codes",
+            "params": {"only_code": CODE["code"]}}).json()["id"]
+        # A sync may add more eligible national codes while the task is queued.
+        with app.state.sessions.begin() as db:
+            db.add(RemoteRedeemCode(**{**CODE, "code": "NewAfterQueueing"}))
     else:
         run_id = client.post(path + "/run").json()["id"]
 
@@ -217,6 +238,8 @@ def test_offline_run_from_web_to_worker_and_committed_ledger(client, account, ap
     game = mock_game(monkeypatch, [*ENTRY, typed(CODE["code"]), typed(CODE["code"]), []], ["兑换成功，请前往邮件"])
 
     async def offline_game(ctx, params, operation, **kwargs):
+        if mode == "single":
+            assert kwargs["read_only_entry"] is True
         game.ctx = ctx
         return await operation(game, None)
 
@@ -241,4 +264,8 @@ def test_offline_run_from_web_to_worker_and_committed_ledger(client, account, ap
         receipts = [e.details["redeem_outcome"] for e in db.scalars(select(RunEvent)) if "redeem_outcome" in e.details]
         assert len(receipts) == 1 and receipts[0]["code"] == CODE["code"]
     rows = client.get(path).json()["codes"]
-    assert {r["region"]: r["status"] for r in rows} == {"国服": "redeemed", "国际服": "unredeemed"}
+    assert {r["region"]: r["status"] for r in rows if r["code"] == CODE["code"]} == {
+        "国服": "redeemed", "国际服": "unredeemed",
+    }
+    if mode == "single":
+        assert next(r for r in rows if r["code"] == "NewAfterQueueing")["status"] == "unredeemed"

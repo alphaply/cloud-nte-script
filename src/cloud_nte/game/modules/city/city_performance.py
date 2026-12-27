@@ -6,11 +6,15 @@ import math
 def read_stars(frame, centers):
     import cv2
 
-    pixels = cv2.resize(frame.pixels, (1920, 1080), interpolation=cv2.INTER_AREA)
-    hsv = cv2.cvtColor(pixels, cv2.COLOR_BGR2HSV)
+    # Scale the three 1080p samples, not the entire frame on every poll.
+    height, width = frame.pixels.shape[:2]
     result = []
     for x, y in centers:
-        crop = hsv[y - 8 : y + 8, x - 8 : x + 8]
+        pixels = frame.pixels[
+            round((y - 8) * height / 1080) : round((y + 8) * height / 1080),
+            round((x - 8) * width / 1920) : round((x + 8) * width / 1920),
+        ]
+        crop = cv2.cvtColor(pixels, cv2.COLOR_BGR2HSV)
         gold = (
             (crop[:, :, 0] >= 15)
             & (crop[:, :, 0] <= 40)

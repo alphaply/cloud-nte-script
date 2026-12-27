@@ -247,9 +247,7 @@ class Controller:
             raise ConsoleConflict("该账号正在诊断台使用，请先结束诊断")
         explicit_timeout = "timeout_seconds" in params
         if task_id == "cloud_management":
-            from cloud_nte.web.cloud_management import cloud_defaults
-
-            saved = cloud_defaults(account).model_dump()
+            saved = account.cloud_params.model_dump()
             params = {**saved, **params}
         request_signature = None
         if task_id == "routine_plan" and params.get("modules") is not None and params.get("request_id"):
@@ -475,6 +473,8 @@ class Controller:
         details = event["details"]
         code = details["code"]
         status = "failed" if pending else details["status"]
+        if run.params.get("only_code") is not None and code != run.params["only_code"]:
+            return False
         if details["region"] != "国服" or status not in {"redeemed", "already_used", "expired", "failed"}:
             return False
         account = db.get(Account, run.account_id)
@@ -782,6 +782,10 @@ class Controller:
             m["kind"] == "redeem" and m.get("enabled", True) for m in (plan or {}).get("modules", [])
         ):
             pending = pending_redeem_codes(db, account.id, retry_failed=run.params.get("retry_failed", False))
+            if run.task_id == "redeem_codes" and run.params.get("only_code") is not None:
+                # Filter the final snapshot after queueing. If the selected code
+                # disappeared, never fall back to the rest of the catalog.
+                pending = [row for row in pending if row["code"] == run.params["only_code"]]
             if not pending and run.task_id == "redeem_codes":
                 from cloud_nte.game.modules.daily.redeem import NO_CODES
 

@@ -3,7 +3,7 @@ import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, provide, re
 import {
   ArrowUpCircle, ArrowUpRight, CalendarCheck, CalendarDays, CalendarRange, ChartColumn, Clock3, Gamepad2, History, LayoutDashboard, ListOrdered, Settings,
 } from 'lucide-vue-next'
-import { NAlert, NButton, NEmpty, NForm, NFormItem, NInput, NModal, NSelect, NSwitch, NTag, useMessage, useDialog } from 'naive-ui'
+import { NAlert, NButton, NCheckbox, NEmpty, NForm, NFormItem, NInput, NModal, NSelect, NSwitch, NTag, useMessage, useDialog } from 'naive-ui'
 import { api, bootstrapShare, shareId, defaults, statusLabels, timeLabel, type Account, type AuthStatus, type Run, type RunPage, type RunSummary, type Schedule, type Task, type QueueStats, type UpdateStatus } from './api'
 import { inspectionLabels, samePlayer, type InspectionStatus } from './inspection'
 import ReadOnlyPreview from './ReadOnlyPreview.vue'
@@ -18,6 +18,7 @@ import CloudQueue from './QueueStats.vue'
 import type { WeekPlan, WeekTarget } from './weekPlan'
 import type { ModuleCatalog } from './plans'
 import AccountBalance from './AccountBalance.vue'
+import { accountDraft } from './accountForm'
 import NotificationSettings from './NotificationSettings.vue'
 import RunPerformance from './RunPerformance.vue'
 import RunReport from './RunReport.vue'
@@ -53,7 +54,7 @@ provide(staminaForAccount, id => accounts.value.find(account => account.id === i
 const updateStatus = ref<UpdateStatus | null>(null), updateModalOpen = ref(false)
 const recent = ref<RunSummary[]>([]), lastByAccount = ref<RunSummary[]>([]), historyRevision = ref(0)
 const dailyTotal = ref(0), dailyCompleted = ref(0)
-const accountModal = ref(false), accountEdit = ref<string | null>(null), accountForm = ref({ name: '', note: '', protagonist_name: '', login_phone: '', enabled: true })
+const accountModal = ref(false), accountEdit = ref<string | null>(null), accountForm = ref(accountDraft())
 const taskModal = ref(false), selectedAccount = ref<string | null>(null), selectedTask = ref('daily_routine'), params = ref<Record<string, any>>({})
 const scheduleModal = ref(false), scheduleEdit = ref<Schedule | null>(null), scheduleAccount = ref<string | null>(null)
 const planTarget = ref<WeekTarget | null>(null), weekDirty = ref(false)
@@ -214,7 +215,13 @@ async function signIn() {
 }
 async function signOut() { await api('/auth/logout', 'POST'); expire() }
 function expire() { authenticated.value = false; authRequired.value = true; detail.value = null; defaultsEditor.value = undefined; accountModal.value=false; redeemAccount.value=null; composer.value=undefined; shareTarget.value=null; navOpen.value = false; ++detailRequest }
-function editAccount(account?: Account) { shareTarget.value=null; accountSection.value='基本信息'; accountEdit.value = account?.id || null; accountForm.value = { name: account?.name || '', note: account?.note || '', protagonist_name: account?.protagonist_name || '', login_phone: account?.login_phone || '', enabled: account?.enabled ?? true }; accountModal.value = true }
+function editAccount(account?: Account) {
+  shareTarget.value = null
+  accountSection.value = '基本信息'
+  accountEdit.value = account?.id || null
+  accountForm.value = accountDraft(account)
+  accountModal.value = true
+}
 async function bindProtagonist(account: Account) {
   await perform(async () => {
     await api(`/accounts/${account.id}`, 'PUT', { name: account.name, protagonist_name: account.protagonist_suggestion })
@@ -287,6 +294,10 @@ async function saveAccountDefault(kind: string, params: Record<string, any>) {
   editor.week = await api<WeekPlan>('/accounts/' + editor.account.id + '/week-plan', 'PATCH', {
     revision: editor.week.revision, module: { kind, params },
   })
+  if (kind === 'cloud_check' && accountEdit.value === editor.account.id) {
+    accountForm.value.redeem_play_card = editor.week.module_defaults.cloud_check.cloud.redeem_play_card
+    await refresh()
+  }
   message.success('已保存到「' + editor.account.name + '」的模块默认值')
 }
 function latestFinishedFor(account: Account) {
@@ -741,6 +752,8 @@ onBeforeUnmount(() => {
       <NFormItem label="备注（可选）"><NInput v-model:value="accountForm.note" :maxlength="200" placeholder="例如常用角色或账号用途"/></NFormItem>
       <NFormItem label="登录手机号（可选，自动填入官方登录框）"><NInput v-model:value="accountForm.login_phone" placeholder="11 位手机号" :maxlength="11" :input-props="{ inputmode: 'tel', autocomplete: 'tel' }"/></NFormItem>
       <NFormItem label="启用账号"><NSwitch v-model:value="accountForm.enabled"/></NFormItem>
+      <NCheckbox v-model:checked="accountForm.redeem_play_card">云游戏自动兑换畅玩卡 / 礼包</NCheckbox>
+      <p class="helper">运行「云游戏检查」时直接领取官网免费赠品，不购买或续费。关闭后按临期礼包设置执行。已保存的时段沿用原配置。</p>
     </NForm>
     <NButton type="primary" block :loading="busy" :disabled="!accountForm.name.trim()" @click="saveAccount()">保存账号</NButton>
     <NButton block secondary type="primary" style="margin-top:10px" :loading="busy" :disabled="!accountForm.name.trim()" @click="saveAccount(true)">{{editing?'保存并重新登录':'保存并登录'}}</NButton>

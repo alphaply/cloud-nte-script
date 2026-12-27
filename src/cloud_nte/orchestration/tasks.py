@@ -586,7 +586,7 @@ TASKS = {
         "params": TimeParams, "run": cloud_balance_task, "schedulable": False,
     },
     "cloud_management": {
-        "name": "云游戏检查", "description": "在官网按此账号的常用配置领取免费时长和临期礼包，每个自然日检查一次。",
+        "name": "云游戏检查", "description": "按账号配置领取官网免费时长、畅玩卡和礼包，每个自然日检查一次。",
         "params": CloudParams, "run": cloud_task, "schedulable": False,
     },
     "routine_plan": {

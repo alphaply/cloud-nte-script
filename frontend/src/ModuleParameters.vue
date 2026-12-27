@@ -49,8 +49,11 @@ function addGift() {
     <aside v-if="help" class="module-help"><b>{{ help.summary }}</b><p>{{ help.description }}</p></aside>
     <template v-if="kind==='cloud_check'">
       <NCheckbox v-model:checked="model.cloud.claim_daily">领取每日免费时长</NCheckbox>
-      <NCheckbox v-model:checked="model.cloud.redeem_expiring">领取临期礼包</NCheckbox>
-      <label v-if="model.cloud.redeem_expiring">领取几天内到期的礼包<NInputNumber v-model:value="model.cloud.expiry_days" :min="1" :max="30"/></label>
+      <NCheckbox v-model:checked="model.cloud.redeem_play_card">自动兑换畅玩卡 / 礼包（无需等到临期）</NCheckbox>
+      <template v-if="!model.cloud.redeem_play_card">
+        <NCheckbox v-model:checked="model.cloud.redeem_expiring">领取临期礼包</NCheckbox>
+        <label v-if="model.cloud.redeem_expiring">领取几天内到期的礼包<NInputNumber v-model:value="model.cloud.expiry_days" :min="1" :max="30"/></label>
+      </template>
     </template>
     <StaminaConfigEditor v-else-if="kind==='stamina'" v-model="model" :catalog="catalog" :preview-day="previewDay" :weekly-focus="weeklyFocus"/>
     <template v-else-if="kind==='gifts'">
@@ -91,7 +94,8 @@ function addGift() {
         <label>模块累计用时上限（分钟）<NInputNumber v-model:value="model.city.max_minutes" :min="1" :max="240"/></label>
       </div>
       <NCheckbox v-model:checked="model.city.prefer_fast_team">优先尝试快速挂机队</NCheckbox>
-      <p class="helper">当前适配 1-1，优先达芙蒂尔、安魂曲、海月，其次白藏、娜娜莉、海月。</p>
+      <NCheckbox v-model:checked="model.city.use_hammer">白藏和娜娜莉同队时连点锤子（抢钱流）</NCheckbox>
+      <p class="helper">1-1 达到三星就退出结算。快速队优先达芙蒂尔、安魂曲、海月，其次白藏、娜娜莉、海月。抢钱流请先确认白藏和娜娜莉均达 3 级。保留现有抢钱队时请关闭「优先尝试快速挂机队」。</p>
     </template>
     <template v-else-if="kind==='volleyball'">
       <label>排球玩法<NSelect v-model:value="model.volleyball.mode" :options="[{label:'周常联赛',value:'weekly'},{label:'自动闯关',value:'challenge'},{label:'刷经验',value:'experience'}]"/></label>
