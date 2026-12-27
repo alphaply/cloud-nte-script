@@ -1,0 +1,344 @@
+{
+  "schema": 2,
+  "version": "a749e311787870013db2fbb14a5b6cf3c202a449f496298ad1e176c5b6f2c2b8",
+  "updated_at": "2026-12-27T11:58:58Z",
+  "presets": [
+    {
+      "id": "free-pc-daily",
+      "name": "零氪 · 每日清体满日活",
+      "audience": "家用 PC，周一至周六每天约 10.8 分钟，周日另排周常",
+      "description": "先在官网领免费时长。跟随游戏内培养，普通本优先双倍，最多用 180 体力。没有培养缺口时可在本地选「刷培养推荐空幕」。用击敌、一咖舍、家具和赠礼凑满 100 活跃，最后领奖。赠礼消耗库存，请核对对象。",
+      "weekdays": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "modules": [
+        {
+          "kind": "cloud_check"
+        },
+        {
+          "kind": "mail"
+        },
+        {
+          "kind": "redeem"
+        },
+        {
+          "kind": "stamina",
+          "params": {
+            "auto_weekly_first": false,
+            "prefer_game_cultivation": true,
+            "prefer_double_claim": true,
+            "stamina_budget": 180,
+            "stamina_reserve": 0
+          }
+        },
+        {
+          "kind": "coffee"
+        },
+        {
+          "kind": "furniture"
+        },
+        {
+          "kind": "gifts"
+        },
+        {
+          "kind": "activity_rewards"
+        }
+      ]
+    },
+    {
+      "id": "free-pc-sunday",
+      "name": "零氪 · 周日周常与排球周赛",
+      "audience": "家用 PC，周日一次跑完，含日常约 26.6 分钟",
+      "description": "周日用这套替代平日日常。优先清剩余周本，最多 3 份共 180 体力，再领展柜收益、送礼并打排球。请在本地选「周常联赛」，周赛最多场数留空，打到最终名次争取拿满激励金。先核对累计免费余额和礼物库存。",
+      "weekdays": [
+        7
+      ],
+      "modules": [
+        {
+          "kind": "cloud_check"
+        },
+        {
+          "kind": "mail"
+        },
+        {
+          "kind": "redeem"
+        },
+        {
+          "kind": "stamina",
+          "params": {
+            "auto_weekly_first": true,
+            "prefer_game_cultivation": false,
+            "prefer_double_claim": true,
+            "stamina_budget": 180,
+            "stamina_reserve": 0
+          }
+        },
+        {
+          "kind": "coffee"
+        },
+        {
+          "kind": "furniture"
+        },
+        {
+          "kind": "pearls"
+        },
+        {
+          "kind": "gifts"
+        },
+        {
+          "kind": "volleyball"
+        },
+        {
+          "kind": "activity_rewards"
+        }
+      ]
+    },
+    {
+      "id": "free-nas-daily",
+      "name": "零氪 · NAS 防溢出极简版",
+      "audience": "低占用 NAS，周一至周六每天约 10.8 分钟",
+      "description": "领时长、邮件，跟随游戏内培养清体力，再收一咖舍和家具，最后领活跃奖励。普通本优先双倍，最多用 180 体力。把兑换码留到周日，省去赠礼和物流。首次试跑请核对培养后备设置与实际活跃度。",
+      "weekdays": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "modules": [
+        {
+          "kind": "cloud_check"
+        },
+        {
+          "kind": "mail"
+        },
+        {
+          "kind": "stamina",
+          "params": {
+            "auto_weekly_first": false,
+            "prefer_game_cultivation": true,
+            "prefer_double_claim": true,
+            "stamina_budget": 180,
+            "stamina_reserve": 0
+          }
+        },
+        {
+          "kind": "coffee"
+        },
+        {
+          "kind": "furniture"
+        },
+        {
+          "kind": "activity_rewards"
+        }
+      ]
+    },
+    {
+      "id": "free-nas-sunday",
+      "name": "零氪 · NAS 周日周常与排球",
+      "audience": "低占用 NAS，配合极简版，周日约 29.7 分钟",
+      "description": "周日替代极简日常，优先周本，补兑换码和展柜收益，再跑一次排球周赛。先核对累计余额，在本地选「周常联赛」，周赛最多场数留空。时长紧张时先保清体和领奖，排球挪到余额充足的时段。",
+      "weekdays": [
+        7
+      ],
+      "modules": [
+        {
+          "kind": "cloud_check"
+        },
+        {
+          "kind": "mail"
+        },
+        {
+          "kind": "redeem"
+        },
+        {
+          "kind": "stamina",
+          "params": {
+            "auto_weekly_first": true,
+            "prefer_game_cultivation": false,
+            "prefer_double_claim": true,
+            "stamina_budget": 180,
+            "stamina_reserve": 0
+          }
+        },
+        {
+          "kind": "coffee"
+        },
+        {
+          "kind": "furniture"
+        },
+        {
+          "kind": "pearls"
+        },
+        {
+          "kind": "volleyball"
+        },
+        {
+          "kind": "activity_rewards"
+        }
+      ]
+    },
+    {
+      "id": "pass-daily",
+      "name": "98 元畅玩卡 · 每日全清含锄大地 v2",
+      "audience": "28 天畅玩卡有效期内，周三、周六另选带展柜的全清版",
+      "description": "先领免费时长，再清周本和体力，收一咖舍、家具、物流，送礼、跑呗果和警车版锄大地，最后领奖。赠礼消耗库存，呗果会公开发帖。周一排球请另开时段，避免连跑超过 1 小时。卡到期后先查余额。",
+      "weekdays": [
+        1,
+        2,
+        4,
+        5,
+        7
+      ],
+      "modules": [
+        {
+          "kind": "cloud_check"
+        },
+        {
+          "kind": "mail"
+        },
+        {
+          "kind": "redeem"
+        },
+        {
+          "kind": "stamina",
+          "params": {
+            "auto_weekly_first": true,
+            "prefer_game_cultivation": false,
+            "prefer_double_claim": true,
+            "stamina_budget": 180,
+            "stamina_reserve": 0
+          }
+        },
+        {
+          "kind": "coffee"
+        },
+        {
+          "kind": "furniture"
+        },
+        {
+          "kind": "courier"
+        },
+        {
+          "kind": "gifts"
+        },
+        {
+          "kind": "bagel"
+        },
+        {
+          "kind": "overworld_v2"
+        },
+        {
+          "kind": "activity_rewards"
+        }
+      ]
+    },
+    {
+      "id": "pass-showcase",
+      "name": "98 元畅玩卡 · 周三周六全清加展柜",
+      "audience": "配合畅玩卡每日全清，周三、周六多收一次展览柜收益",
+      "description": "含全部日常和锄大地 v2，收展柜收益后继续送礼、呗果和警车巡场。只领展柜收益，不竞价。赠礼消耗库存，呗果会公开发帖。同一天只排一个全清时段。",
+      "weekdays": [
+        3,
+        6
+      ],
+      "modules": [
+        {
+          "kind": "cloud_check"
+        },
+        {
+          "kind": "mail"
+        },
+        {
+          "kind": "redeem"
+        },
+        {
+          "kind": "stamina",
+          "params": {
+            "auto_weekly_first": true,
+            "prefer_game_cultivation": false,
+            "prefer_double_claim": true,
+            "stamina_budget": 180,
+            "stamina_reserve": 0
+          }
+        },
+        {
+          "kind": "coffee"
+        },
+        {
+          "kind": "furniture"
+        },
+        {
+          "kind": "courier"
+        },
+        {
+          "kind": "pearls"
+        },
+        {
+          "kind": "gifts"
+        },
+        {
+          "kind": "bagel"
+        },
+        {
+          "kind": "overworld_v2"
+        },
+        {
+          "kind": "activity_rewards"
+        }
+      ]
+    },
+    {
+      "id": "auction-collection",
+      "name": "即刻落槌 · 收益与藏品",
+      "audience": "周三、周六收展览柜收益，想按自己的预算收集藏品",
+      "description": "先领收益，再按账号的竞价设置进场。请先核对模式、局数、支出上限和留红方式。付费场会扣金贝铢，已授权的清仓可能卖掉旧藏品。只想收菜就删掉竞价模块。",
+      "weekdays": [
+        3,
+        6
+      ],
+      "modules": [
+        {
+          "kind": "pearls"
+        },
+        {
+          "kind": "auction"
+        }
+      ]
+    },
+    {
+      "id": "volleyball-weekly",
+      "name": "排球周赛单跑",
+      "audience": "周一错峰打排球，适合畅玩卡全清用户",
+      "description": "在本地确认排球玩法为「周常联赛」，周赛最多场数留空。每周一次，打到最终名次，争取拿满激励金。单跑会另计进场时间，周日方案已有排球时无需重复追加。",
+      "weekdays": [
+        1
+      ],
+      "modules": [
+        {
+          "kind": "volleyball"
+        }
+      ]
+    },
+    {
+      "id": "city-vitality-fast",
+      "name": "都市活力 1-1 速刷",
+      "audience": "周六另开时段，使用店长特供消耗都市活力",
+      "description": "请在本地核对 1-1 关卡，开启自动配置挂机队并营业，按需勾选优先尝试快速挂机队。设置轮数和分钟上限，先试一轮，再按余额增加。",
+      "weekdays": [
+        6
+      ],
+      "modules": [
+        {
+          "kind": "city_vitality"
+        }
+      ]
+    }
+  ]
+}

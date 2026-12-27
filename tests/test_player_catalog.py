@@ -8,6 +8,7 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
+from cloud_nte.core import remote_catalog
 from cloud_nte.core.catalog_schema import (
     NoticesCatalog,
     PlayerNotice,
@@ -15,10 +16,10 @@ from cloud_nte.core.catalog_schema import (
     RemoteManifest,
     RoutinePreset,
 )
-from cloud_nte.planning.plans import ModuleInstance
+from cloud_nte.planning.plans import PENDING_MODULES, ModuleInstance, PlanInput
 from cloud_nte.web.player_catalog import builtin_presets
 from tests.test_catalog_schema import HEADER, manifest
-from tests.test_remote_catalog import SETTINGS, mock_http, snapshot
+from tests.test_remote_catalog import SETTINGS, SOURCES, mock_http, snapshot
 from tests.test_sharing import share
 
 PRESET = {
@@ -69,6 +70,8 @@ def test_optional_snapshot_and_no_implicit_writes(keys, client, account, monkeyp
     def respond(request):
         name = request.url.path.split("/")[-1]
         requested.append(name)
+        if name == "presets.json" and name not in docs:
+            return httpx.Response(404)
         return httpx.Response(200, content=docs[name])
 
     mock_http(monkeypatch, respond)
@@ -76,7 +79,7 @@ def test_optional_snapshot_and_no_implicit_writes(keys, client, account, monkeyp
     before = client.get(path).json()
     result = client.post(SETTINGS + "/sync").json()
     assert result["ok"]
-    assert sorted(requested) == sorted(docs)
+    assert sorted(requested) == sorted({*docs, "presets.json"})
     for key in packs:
         response = client.get(f"/api/v1/catalog/{key}")
         assert response.status_code == 200
@@ -90,16 +93,18 @@ def test_optional_snapshot_and_no_implicit_writes(keys, client, account, monkeyp
         assert [row["id"] for row in body[key]] == [
             item.id if isinstance(item, RoutinePreset) else item["id"] for item in expected
         ]
-    assert sorted(requested) == sorted(docs)
+    assert sorted(requested) == sorted({*docs, "presets.json"})
     assert client.get(path).json() == before
 
 
 def test_first_launch_offline_and_owner_only(client, account):
     result = client.get("/api/v1/catalog/presets").json()
     assert result["status"] == {"source": "builtin", "version": None, "synced_at": None}
-    assert len(result["presets"]) >= 3
+    assert len(result["presets"]) == 9
+    assert sum(len(row["weekdays"]) for row in result["presets"]) == 25
     for row in result["presets"]:
         preset = RoutinePreset.model_validate(row)
+        PlanInput(name=preset.name, modules=row["modules"])
         for module in preset.modules:
             ModuleInstance.model_validate(module.model_dump())
     assert not client.get("/api/v1/catalog/notices").json()["notices"]
@@ -109,6 +114,108 @@ def test_first_launch_offline_and_owner_only(client, account):
         assert client.post("/api/v1" + path).status_code == 405
     client.post("/api/v1/auth/logout")
     assert client.get("/api/v1/catalog/presets").status_code == 401
+
+
+def test_unlisted_presets_use_committed_source_and_local_cache(client, settings, monkeypatch):
+    docs = snapshot()
+    raw = player_snapshot(presets=[PRESET])["presets.json"]
+    requests = []
+    committed = []
+
+    def respond(request):
+        url = str(request.url)
+        requests.append(url)
+        if url.startswith(SOURCES[0]["url"]):
+            return httpx.Response(503)
+        name = request.url.path.split("/")[-1]
+        if name == "presets.json":
+            committed.append(remote_catalog.load_sync_status(settings.data_dir)["version"])
+            return httpx.Response(200, content=raw)
+        return httpx.Response(200, content=docs[name])
+
+    mock_http(monkeypatch, respond)
+    client.put(SETTINGS, json={"sources": SOURCES})
+    result = client.post(SETTINGS + "/sync").json()
+    assert result["ok"] and result["presets_count"] == 1
+    assert committed == [HEADER["version"]]
+    assert requests[-1] == SOURCES[1]["url"] + "downloads/presets.json"
+    assert client.get(SETTINGS).json()["status"]["presets_count"] == 1
+    cache = settings.data_dir / "remote-catalog"
+    assert (cache / "manifest.json").read_bytes() == docs["manifest.json"]
+    assert (cache / "presets.json").read_bytes() == raw
+    body = client.get("/api/v1/catalog/presets").json()
+    assert body["status"] == {
+        "source": "remote", "version": HEADER["version"], "synced_at": result["synced_at"],
+    }
+    assert body["presets"] == [PRESET]
+    (cache / "presets.json").write_bytes(raw.replace(b"weekend", b"changed"))
+    assert client.get("/api/v1/catalog/presets").json()["status"]["source"] == "builtin"
+    assert sum(url.endswith("/presets.json") for url in requests) == 1
+
+
+@pytest.mark.parametrize("fault", ["404", "timeout", "json", "schema", "forbidden", "plan",
+                                   "version", "oversize", "redirect"])
+def test_optional_failure_never_rolls_back_main_sync(
+    fault, client, settings, monkeypatch, caplog,
+):
+    first = player_snapshot(presets=[PRESET])
+    if fault in {"timeout", "json", "version"}:
+        first["manifest.json"] = snapshot()["manifest.json"]
+    mock_http(monkeypatch, first)
+    assert client.post(SETTINGS + "/sync").json()["ok"]
+    before = client.get("/api/v1/catalog/presets").json()
+    assert before["status"]["source"] == "remote"
+    docs = snapshot(version="second", codes=[])
+    newer = {**PRESET, "name": "不应生效"}
+    if fault == "schema":
+        newer["automatic"] = True
+    if fault == "forbidden":
+        newer["modules"] = [{"kind": "auction", "params": {"max_rounds": 1}}]
+    if fault == "plan":
+        monkeypatch.setitem(PENDING_MODULES, "mail", "尚未开放")
+        newer["modules"] = [{"kind": "mail"}]
+    raw = json.dumps({
+        **HEADER, "version": "old" if fault == "version" else "second", "presets": [newer],
+    }).encode()
+    attempted = []
+
+    def respond(request):
+        name = request.url.path.split("/")[-1]
+        if name != "presets.json":
+            return httpx.Response(200, content=docs[name])
+        attempted.append(request.url.host)
+        if fault == "404":
+            return httpx.Response(404)
+        if fault == "timeout":
+            raise httpx.ReadTimeout("secret proxy")
+        if fault == "redirect":
+            return httpx.Response(302, headers={"location": "https://other.example.org/presets.json"})
+        if fault == "json":
+            return httpx.Response(200, content=b"{")
+        if fault == "oversize":
+            return httpx.Response(200, content=raw.ljust(PresetsCatalog.max_bytes + 1))
+        return httpx.Response(200, content=raw)
+
+    mock_http(monkeypatch, respond)
+    result = client.post(SETTINGS + "/sync").json()
+    assert result["ok"] and result["version"] == "second" and result["changes"]["removed"] == 1
+    assert result["presets_count"] == 1 and len(attempted) == 1
+    assert remote_catalog.load_cached_profiles_v2(settings.data_dir).version == "second"
+    assert client.get("/api/v1/catalog/presets").json() == before
+    assert (settings.data_dir / "remote-catalog/presets.json").read_bytes() == first["presets.json"]
+    assert caplog.text.count("补取推荐预设失败") == 1 and "secret proxy" not in caplog.text
+
+
+def test_listed_presets_must_pass_manifest_even_with_previous_fallback(client, monkeypatch):
+    docs = player_snapshot(presets=[PRESET])
+    mock_http(monkeypatch, {**docs, "manifest.json": snapshot()["manifest.json"]})
+    assert client.post(SETTINGS + "/sync").json()["ok"]
+    before = client.get("/api/v1/catalog/presets").json()
+    docs["presets.json"] = docs["presets.json"].replace(b"weekend", b"changed")
+    mock_http(monkeypatch, docs)
+    result = client.post(SETTINGS + "/sync").json()
+    assert not result["ok"] and "SHA-256" in result["error"]
+    assert client.get("/api/v1/catalog/presets").json() == before
 
 
 @pytest.mark.parametrize(

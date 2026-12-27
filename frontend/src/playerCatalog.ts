@@ -4,12 +4,32 @@ import { cloneData, instanceId, type ModuleCatalog, type ModuleInstance } from '
 import { createSlot, slotsForDays, type WeekPlan } from './weekPlan'
 
 export type Preset = components['schemas']['RoutinePreset']
+export type PresetTarget = 'recommended' | 'cultivation' | 'account'
 export type PresetsView = components['schemas']['PresetsView']
 export type Notice = components['schemas']['PlayerNotice']
 export type NoticesView = components['schemas']['NoticesView']
 
 export function presetAvailable(preset: Preset, catalog: ModuleCatalog) {
   return preset.modules.every(m => catalog.modules.some(d => d.kind === m.kind && d.available === true))
+}
+
+// Only override target selection. Budget, reserve and claim settings stay visible
+// in the same preview that will be copied to every selected weekday.
+export function withPresetTarget(preset: Preset, target: PresetTarget): Preset {
+  if (target === 'recommended') return preset
+  const modules = preset.modules.map(module => {
+    if (module.kind !== 'stamina') return module
+    const params = { ...module.params }
+    if (target === 'cultivation') {
+      params.auto_weekly_first = false
+      params.prefer_game_cultivation = true
+    } else {
+      delete params.auto_weekly_first
+      delete params.prefer_game_cultivation
+    }
+    return { ...module, params }
+  })
+  return { ...preset, modules }
 }
 
 export function presetModules(preset: Preset, week: WeekPlan, catalog: ModuleCatalog): ModuleInstance[] {

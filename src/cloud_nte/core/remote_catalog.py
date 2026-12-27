@@ -1,6 +1,8 @@
 """Verified data-only catalog snapshots shared by the controller and combat workers."""
 
+import hashlib
 import json
+import logging
 import shutil
 import tempfile
 import time
@@ -29,6 +31,7 @@ from cloud_nte.core.models import AppPreference, RemoteRedeemCode
 from cloud_nte.core.schemas import StrictModel
 
 PREFERENCE = "remote_catalog"
+logger = logging.getLogger(__name__)
 DEFAULT_SOURCES = tuple({"label": label, "url": url} for label, url in DOCS_SITES)
 _DOCUMENTS = {
     "profiles_v2": (ProfilesV2Pack, "profiles"),
@@ -250,7 +253,7 @@ def _fetch(settings, source):
         docs = {}
         for key in _DOCUMENTS:
             if key not in manifest.files:
-                # Old v2 sites have no optional player-facing packs. Do not even probe them.
+                # Unlisted presets are handled separately after the main commit.
                 continue
             entry = manifest.files[key]
             raw = _download(client, source.url + entry.path, entry.bytes)
@@ -298,12 +301,17 @@ def load_cached_synergies(data_dir):
 
 def load_player_pack(data_dir, key):
     """Read the pack and its public sync metadata under the same snapshot lock."""
+    pack, status, _ = _read_player_pack(data_dir, key)
+    return pack, status
+
+
+def _read_player_pack(data_dir, key):
     if key not in ("presets", "notices"):
         raise ValueError("不支持的玩家目录")
     root = Path(data_dir)
     status = {"version": None, "synced_at": None, "source": "builtin"}
     if not root.is_dir():
-        return None, status
+        return None, status, None
     try:
         with _snapshot_lock(root):
             cache = _cache_dir(root)
@@ -320,11 +328,20 @@ def load_player_pack(data_dir, key):
             entry = manifest.files.get(key)
             if entry:
                 with (cache / Path(entry.path).name).open("rb") as stream:
-                    doc = _verify(manifest, key, stream.read(entry.bytes + 1))
-                return doc, {**status, "source": "remote"}
+                    raw = stream.read(entry.bytes + 1)
+                return _verify(manifest, key, raw), {**status, "source": "remote"}, raw
+            if key == "presets" and status["version"] and state.get("presets_sha256"):
+                with (cache / "presets.json").open("rb") as stream:
+                    raw = stream.read(PresetsCatalog.max_bytes + 1)
+                if hashlib.sha256(raw).hexdigest() == state["presets_sha256"]:
+                    doc = PresetsCatalog.model_validate_json(raw)
+                    return doc, {
+                        "source": "remote", "version": doc.version,
+                        "synced_at": state.get("presets_synced_at"),
+                    }, raw
     except (OSError, ValueError, Timeout):
         pass
-    return None, status
+    return None, status, None
 
 
 def load_sync_status(data_dir):
@@ -358,6 +375,43 @@ def _replace_codes(db, catalog):
     return {"added": added, "updated": changed, "removed": len(existing)}
 
 
+def _stage_presets(stage, raw, pack, synced_at):
+    # A local digest detects subsequent cache damage. Never invent or edit a
+    # manifest entry for a file the publisher did not include in its checksums.
+    (stage / "presets.json").write_bytes(raw)
+    return {
+        "presets_count": len(pack.presets),
+        "presets_sha256": hashlib.sha256(raw).hexdigest(),
+        "presets_synced_at": synced_at,
+    }
+
+
+def _refresh_presets(settings, source, root, result):
+    """The main catalog is already committed. Only refresh the optional pack."""
+    try:
+        with _client(settings) as client:
+            raw = _download(client, source.url + "downloads/presets.json", PresetsCatalog.max_bytes)
+        pack = PresetsCatalog.model_validate_json(raw)
+        if pack.version != result["version"]:
+            raise ValueError("推荐预设版本与本次清单不符")
+        with tempfile.TemporaryDirectory(dir=root, prefix=".presets-") as temp:
+            stage = Path(temp)
+            fields = _stage_presets(stage, raw, pack, result["synced_at"])
+            with _snapshot_lock(root):
+                cache = _cache_dir(root)
+                state = json.loads((cache / "sync_state.json").read_bytes())
+                state.update(fields)
+                (stage / "sync_state.json").write_text(
+                    json.dumps(state, ensure_ascii=False), encoding="utf-8"
+                )
+                (stage / "presets.json").replace(cache / "presets.json")
+                (stage / "sync_state.json").replace(cache / "sync_state.json")
+            result.update(fields)
+    except Exception as exc:
+        fallback = "上次有效预设" if result["presets_count"] else "内置预设"
+        logger.warning("主目录已同步，补取推荐预设失败（%s），沿用%s", _error(exc), fallback)
+
+
 def _publish(db, root, manifest, files, codes, source):
     previous = root / ".remote-catalog.previous"
     with tempfile.TemporaryDirectory(dir=root, prefix=".catalog-") as temp:
@@ -369,6 +423,15 @@ def _publish(db, root, manifest, files, codes, source):
             "label": source.label,
             "synced_at": datetime.now(UTC).isoformat(),
         }
+        if "presets" not in manifest.files:
+            # Keep the last verified pack visible while the optional request
+            # is pending, even when the previous manifest listed it explicitly.
+            previous_pack, status, raw = _read_player_pack(root, "presets")
+            if previous_pack:
+                try:
+                    state.update(_stage_presets(stage, raw, previous_pack, status["synced_at"]))
+                except OSError:
+                    logger.warning("未能保留旧推荐预设，将在主目录同步完成后重新获取")
         files["sync_state.json"] = json.dumps(state, ensure_ascii=False).encode()
         for name, data in files.items():
             (stage / name).write_bytes(data)
@@ -407,7 +470,10 @@ def sync_now(db, data_dir, settings):
                 except Exception as exc:
                     errors.append(f"{source.label}：{_error(exc)}")
                     continue
-                return _publish(db, root, *batch, source)
+                result = _publish(db, root, *batch, source)
+                if "presets" not in batch[0].files:
+                    _refresh_presets(settings, source, root, result)
+                return result
     except Exception as exc:
         db.rollback()
         errors.append("已有同步正在进行" if isinstance(exc, Timeout) else _error(exc))

@@ -46,7 +46,7 @@ async function execute(action: 'save' | 'sync' | 'probe') {
 </script>
 <template>
   <section class="panel online-catalog" aria-label="在线资源">
-    <h3>角色策略、兑换码与玩家推荐</h3>
+    <h3>角色策略、兑换码与推荐预设</h3>
     <p v-if="error" role="alert">{{ error }}</p>
     <template v-if="form">
       <p v-if="form.status.version" class="summary">
@@ -55,6 +55,7 @@ async function execute(action: 'save' | 'sync' | 'probe') {
         上次同步：{{ new Date(form.status.synced_at!).toLocaleString() }} · {{ form.status.label }}
       </p>
       <p v-else class="summary">尚未同步，当前使用内置角色档案和推荐预设。同步只更新可选方案，保留已有排班。</p>
+      <p class="helper">在「执行计划 → 每周排班 → 套用推荐预设」选择方案。同步不会改动已有排班。</p>
       <b>文档站来源</b>
       <p class="helper">填写站点根地址，不含 downloads/。同步按顺序尝试，某个来源不可用时自动尝试下一项。</p>
       <div v-for="(row, index) in form.sources" :key="index" class="source">

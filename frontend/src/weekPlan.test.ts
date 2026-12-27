@@ -34,6 +34,7 @@ describe('每周计划', ()=>{
     expect(moduleSummary(mod)).toContain('抢钱队自动用锤')
     city.use_hammer = false
     expect(moduleSummary(mod)).toBe('1-1 · 纯挂机 · 最多 1 轮')
+    expect(moduleSummary({...mod,params:{city:{...city,afk_build_ready:false}}})).toContain('未开启自动营业，运行时跳过')
   })
   it('starts manual and copies account settings per instance', ()=>{
     const morning=createSlot(week,1), evening=createSlot(week,1)

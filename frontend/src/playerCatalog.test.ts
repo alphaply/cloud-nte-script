@@ -1,6 +1,7 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import type { ModuleCatalog } from './plans'
-import { noticeGuide, noticeKey, presetAvailable, presetModules, presetSlots, unreadNotices,
+import { noticeGuide, noticeKey, presetAvailable, presetModules, presetSlots, unreadNotices, withPresetTarget,
   type Notice, type Preset } from './playerCatalog'
 import { createSlot, type WeekPlan } from './weekPlan'
 
@@ -24,6 +25,50 @@ function weekFixture() {
 }
 
 describe('推荐预设', () => {
+  it('把九套官网方案分别套用到临时清单和 25 个独立手动时段', () => {
+    const file = new URL('../../src/cloud_nte/web/builtin_presets.json', import.meta.url)
+    const presets = JSON.parse(readFileSync(file, 'utf8')).presets as Preset[]
+    const kinds = new Set(presets.flatMap(p => p.modules.map(m => m.kind)))
+    const available = { modules: [...kinds].map(kind => ({ kind, available:true })) } as ModuleCatalog
+    const week = weekFixture()
+    const before = JSON.stringify(week)
+    expect(presets.map(p => p.id)).toEqual([
+      'free-pc-daily', 'free-pc-sunday', 'free-nas-daily', 'free-nas-sunday',
+      'pass-daily', 'pass-showcase', 'auction-collection', 'volleyball-weekly', 'city-vitality-fast',
+    ])
+    const all = presets.flatMap(p => {
+      const slots = presetSlots(p, week, available)
+      const temporary = presetModules(p, week, available)
+      expect(slots.map(s => s.weekday)).toEqual(p.weekdays)
+      expect(temporary.map(m => m.kind)).toEqual(p.modules.map(m => m.kind))
+      for (const slot of slots) {
+        expect(slot).toMatchObject({name:p.name, enabled:true, automatic:false, time:null})
+        expect(slot.modules.map(m => m.kind)).toEqual(p.modules.map(m => m.kind))
+        expect(slot.modules.map(m => m.params)).toEqual(temporary.map(m => m.params))
+      }
+      return slots
+    })
+    expect(all).toHaveLength(25)
+    const ids = all.flatMap(slot => [slot.id, ...slot.modules.map(m => m.id)])
+    expect(new Set(ids).size).toBe(ids.length)
+    expect(JSON.stringify(week)).toBe(before)
+  })
+  it('允许在套用时统一选择游戏内培养或账号目标，保留预算和原始方案', () => {
+    const week = weekFixture()
+    Object.assign(week.module_defaults.stamina, {
+      auto_weekly_first:false, prefer_game_cultivation:false, default_targets:[{target_name:'目标'}],
+    })
+    const before = JSON.stringify(preset)
+    const targets = {recommended:[true,false], cultivation:[false,true], account:[false,false]}
+    for (const mode of ['recommended', 'cultivation', 'account'] as const) {
+      const draft = withPresetTarget(preset, mode)
+      const params = presetModules(draft, week, catalog)[1].params
+      expect([params.auto_weekly_first, params.prefer_game_cultivation]).toEqual(targets[mode])
+      expect(params).toMatchObject({stamina_budget:100, stamina_reserve:10, default_targets:[{target_name:'目标'}]})
+      for (const slot of presetSlots(draft, week, catalog)) expect(slot.modules[1].params).toEqual(params)
+    }
+    expect(JSON.stringify(preset)).toBe(before)
+  })
   it('creates independent manual drafts without changing overlapping schedules, defaults or the preview', () => {
     const week = weekFixture()
     const before = JSON.stringify(week)

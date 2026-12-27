@@ -140,7 +140,9 @@ export function moduleSummary(module: ModuleInstance, definition?: ModuleDefinit
         h.route==='C'?'路线 C · 1 号残虹点按 G · 3 号薄荷跑图 · 4 号早雾战斗':'路线 B · 1 号翳避战 · 3 号薄荷跑图 · 4 号早雾战斗', h.max_rounds===null?'持续连跑':`${h.max_rounds??1} 轮`].join(' · ')
     }
     case 'auction': return auctionSummary(p.auction)
-    case 'city_vitality': return `${p.city.stage_name} · ${p.city.use_hammer === false ? '纯挂机' : '抢钱队自动用锤'} · 最多 ${p.city.max_rounds} 轮`
+    case 'city_vitality':
+      if (p.city.afk_build_ready === false) return `${p.city.stage_name} · 未开启自动营业，运行时跳过`
+      return `${p.city.stage_name} · ${p.city.use_hammer === false ? '纯挂机' : '抢钱队自动用锤'} · 最多 ${p.city.max_rounds} 轮`
     case 'volleyball': {
       const v = p.volleyball ?? {}
       if ((v.mode ?? 'weekly') === 'weekly') {

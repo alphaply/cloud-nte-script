@@ -18,7 +18,7 @@ from pydantic import (
 
 from cloud_nte.core.schemas import StrictModel
 from cloud_nte.planning.combat_profiles import CharacterProfile, RoleTuning, SkillMechanic
-from cloud_nte.planning.plans import ModuleInstance, ModuleKind
+from cloud_nte.planning.plans import ModuleInstance, ModuleKind, PlanInput
 from cloud_nte.planning.routine import RoutineConfig
 
 # Paths are relative to the handbook root, never arbitrary URLs supplied by a manifest.
@@ -383,6 +383,12 @@ class PresetsCatalog(_Document):
     def unique_presets(cls, presets: list[RoutinePreset]) -> list[RoutinePreset]:
         if len({p.id for p in presets}) != len(presets):
             raise ValueError("预设 id 不能重复")
+        # The remote allowlist is narrower than the local plan schema. Apply both
+        # before accepting a pack, including modules without any parameters.
+        for preset in presets:
+            PlanInput.model_validate({
+                "name": preset.name, "modules": [m.model_dump() for m in preset.modules],
+            })
         return presets
 
 
