@@ -268,20 +268,41 @@ def northeast_bridge_guidance(point, heading):
     trim = math.degrees(math.atan2(lateral + .003, .040))
     course = NORTHEAST_BRIDGE_AXIS - max(-10., min(10., trim))
     centered_entry = -.003 <= along <= .026 and abs(lateral) <= .008
-    return along, course, abs(lateral) <= .013 and abs(yaw) <= (36. if centered_entry else 28.)
+    aligned = abs(lateral) <= .013 and abs(yaw) <= (36. if centered_entry else 28.)
+    return along, course, aligned
+
+
+def northeast_approach(point, heading):
+    """Look along the left half of the lane instead of chasing the painted stop."""
+    along, lateral, yaw, _ = _bridge_line(point, heading, NORTHEAST_BRIDGE_ENTRY, NORTHEAST_BRIDGE_EXIT)
+    trim = math.degrees(math.atan2(lateral + .006, .045))
+    course = NORTHEAST_BRIDGE_AXIS - max(-9., min(9., trim))
+    projected = lateral + .020 * math.sin(math.radians(yaw))
+    # With the nose across the verge a second W command can put the car
+    # below the rail. Brake on the apron and decide from the stopped map.
+    unsafe = along >= -.020 and (abs(yaw) > 28. or abs(projected) > .014)
+    return course, unsafe
+
+
+def northeast_parked_on_lane(point, heading):
+    along, lateral, yaw, _ = _bridge_line(point, heading, NORTHEAST_BRIDGE_ENTRY, NORTHEAST_BRIDGE_EXIT)
+    # At rest there is no braking travel. Check only the first crawl,
+    # preserving the measured 123° departure from the centre of the deck.
+    projected = lateral + .014 * math.sin(math.radians(yaw))
+    return (-.003 <= along <= .026 and abs(projected) <= .013
+            and northeast_bridge_guidance(point, heading)[2])
 
 
 def bridge_adjustment(point, heading, *, entrance):
     """Only request a crawl if the projected short move stays inside the approach or lane."""
     along, lateral, yaw, _ = _bridge_line(point, heading, NORTHEAST_BRIDGE_ENTRY, NORTHEAST_BRIDGE_EXIT)
     if entrance:
-        if not (-.012 <= along <= .035 and abs(lateral) <= .013 and abs(yaw) <= 46.):
+        if not (-.022 <= along <= .035 and abs(lateral) <= .013 and abs(yaw) <= 48.):
             return None
-        if along < -.003:
-            if abs(yaw) > 20. or abs(lateral + .010 * math.sin(math.radians(yaw))) > .013:
-                return None
+        if (along < -.003 and abs(yaw) <= 20.
+                and abs(lateral + .010 * math.sin(math.radians(yaw))) <= .013):
             return False, northeast_bridge_guidance(point, heading)[1], .010
-        travel = min(.012, along + .009)
+        travel = .010 if along < -.003 else min(.012, along + .009)
         if abs(lateral - travel * math.sin(math.radians(yaw))) > .013:
             return None
         return True, NORTHEAST_BRIDGE_AXIS, travel
@@ -306,7 +327,7 @@ async def adjust_on_bridge(car, adjustment, *, entrance):
                 break
             _, lateral, yaw, _ = _bridge_line(car.position, car.observed_heading,
                                               NORTHEAST_BRIDGE_ENTRY, NORTHEAST_BRIDGE_EXIT)
-            if abs(lateral) > (.013 if entrance else .016) or abs(yaw) > (46. if entrance else 22.):
+            if abs(lateral) > (.013 if entrance else .016) or abs(yaw) > (48. if entrance else 22.):
                 break
     finally:
         await car.game.browser.input.release()
@@ -482,6 +503,7 @@ class CampCar:
 
     def reset_clock(self):
         self.period = CONTROL_PERIOD
+        self.frame_age = 0.
         self.slow_until = self.straight_until = self.turn_until = 0.
         self.turn_key = None
         self.advance = 0.
@@ -498,6 +520,7 @@ class CampCar:
 
     def update_timing(self, dt, frame_age):
         self.period += .25 * (dt - self.period)
+        self.frame_age = max(0., frame_age)
         # The normal 130 ms loop can briefly miss a frame. Sustained slow
         # feedback on the north descent left W+D down past the hairpin.
         if self.period >= .205 or frame_age >= .18:
@@ -535,23 +558,44 @@ class CampCar:
                 or (leg.index == 3 and 3 <= index <= 9)
                 or (leg.index == 15 and index <= BAY_LANES[CAMP_NORTHEAST_BAY].last_index))
 
+    def on_narrow_bridge(self):
+        return bool(self.waypoint and (
+            self.waypoint[0].index == 11 or (self.waypoint[0].index == 9 and self.waypoint[1] >= 3)
+        ))
+
     async def driving_feedback(self):
         # A slow but successful video read used to keep W/D down until the
         # next control decision. Release during the read, not just after it.
-        if not self.guarded_steering():
+        if self.waypoint is None or self.game is None:
             return await driving_sample(self.game, self.source, self.previous, self.position)
         ctl = self.game.browser.input
         if not ctl.held.intersection({"w", "s", "a", "d"}):
             return await driving_sample(self.game, self.source, self.previous, self.position)
-        deadline = self.previous + .40
+        feedback_deadline = self.previous + .40
+        # Consecutive fresh frames can all command the same key. The
+        # continuous steering deadline must not slide with each capture.
         read = asyncio.create_task(driving_sample(self.game, self.source, self.previous, self.position))
         try:
-            done, _ = await asyncio.wait({read}, timeout=max(0., deadline - time.monotonic()))
-            if (not done or time.monotonic() >= deadline) and ctl.held.intersection({"w", "s", "a", "d"}):
+            if self.turn_key in ctl.held and self.turn_until < feedback_deadline:
+                await asyncio.wait({read}, timeout=max(0., self.turn_until - time.monotonic()))
+                now = time.monotonic()
+                if self.turn_until <= now < feedback_deadline and self.turn_key in ctl.held:
+                    # A 130 ms trim must not also chop the throttle into
+                    # 130 ms taps on the uphill deck (observed 0–2 km/h).
+                    if self.on_narrow_bridge() and self.speed < 8. and "w" in ctl.held:
+                        await ctl.key_up(self.turn_key)
+                    else:
+                        await ctl.release()
+                    self.turn_limits += 1
+                    self.straight_until = now + .22
+            if not read.done():
+                await asyncio.wait({read}, timeout=max(0., feedback_deadline - time.monotonic()))
+            if time.monotonic() >= feedback_deadline and ctl.held.intersection({"w", "s", "a", "d"}):
                 held = sorted(ctl.held)
                 await ctl.release()
-                self.straight_until = time.monotonic() + .35
-                self.slow_until = time.monotonic() + 1.5
+                now = time.monotonic()
+                self.straight_until = now + .35
+                self.slow_until = now + 1.5
                 self.game.ctx.log(f"第 {self.waypoint[0].index} 段驾驶反馈超过 0.40 秒，已松键 {held} 等待新帧")
             return await read
         finally:
@@ -714,8 +758,7 @@ class CampCar:
             stop["map_evidence"] = await self.game.capture_evidence(label+"_map", frame=self.game.last_parked_world_map[2])
             stop["map_pose"] = {"position": self.position, "heading": self.heading}
             if leg.points[index] == CAMP_NORTHEAST_BRIDGE_STOP:
-                along, _, aligned = northeast_bridge_guidance(self.position, self.heading)
-                if not aligned or not -.003 <= along <= .026:
+                if not northeast_parked_on_lane(self.position, self.heading):
                     if allow_reverse_correction and bridge_adjustment(self.position, self.heading, entrance=True):
                         self.reset_clock()
                         return False
@@ -765,7 +808,6 @@ class CampCar:
             self.last_road = self.previous
 
     async def keys(self, aim, desired, *, reverse=False):
-        error = angle_diff_deg(aim, self.heading + min(14., max(-14., .19 * self.yaw_rate)))
         ctl = self.game.browser.input
         keys = set()
         gas = "s" if reverse else "w"
@@ -775,20 +817,39 @@ class CampCar:
         # Coast on narrow bridges and reserve braking for stationary
         # checks with steering released.
         on_se_bridge = bool(self.waypoint and self.waypoint[0].index == 11)
-        on_narrow_bridge = bool(self.waypoint and (
-            self.waypoint[0].index == 11 or (self.waypoint[0].index == 9 and self.waypoint[1] >= 3)
-        ))
+        on_narrow_bridge = self.on_narrow_bridge()
+        apron = bool(self.waypoint and self.waypoint[0].index == 9 and self.waypoint[1] == 2)
+        precision = not reverse and (apron or on_narrow_bridge or slow)
+        lag = min(.55, .22 + self.frame_age + self.period / 2) if precision else .19
+        error = angle_diff_deg(aim, self.heading + min(14., max(-14., lag * self.yaw_rate)))
         guarded = self.guarded_steering() and (self.waypoint[0].index != 10 or self.waypoint[1] >= 2)
+        if apron:
+            desired = min(desired, 8. if slow else 10.)
         if on_se_bridge:
             desired = min(desired, 8. if slow or reverse else 10.)
         if slow:
             desired = min(desired, 20.)
         deadband = 2.5 if on_narrow_bridge and not reverse else 4.
         side = ("d" if (error > 0) != reverse else "a") if abs(error) > deadband else None
-        if side and (side != self.turn_key or side not in ctl.held):
-            self.turn_until = now + _turn_seconds(error, self.speed)
-        if slow and side and now >= self.turn_until:
-            self.straight_until = now + .45
+        if side:
+            seconds = _turn_seconds(error, self.speed)
+            if precision:
+                # Reserve time for the cloud steering to unwind. A 14°
+                # trim at 18 km/h used to allow over a second of lock.
+                rate = max(35., 2.5 * self.speed, abs(self.yaw_rate))
+                cap = .38 if slow else .52
+                if apron and abs(error) > 28. and self.speed < 12.:
+                    # From rest the wheels take time to turn. Allow the
+                    # initial arc only while fresh observations still show
+                    # a large error. The .40 s feedback deadline still applies.
+                    cap = .62 if slow else 1.
+                seconds = max(.13, min(cap, .75 * abs(error) / rate))
+            if side != self.turn_key or side not in ctl.held:
+                self.turn_until = now + seconds
+            elif precision:
+                self.turn_until = min(self.turn_until, now + seconds)
+        if precision and side and now >= self.turn_until:
+            self.straight_until = now + (.22 if apron or on_narrow_bridge else .45)
             self.turn_limits += 1
         self.turn_key = side if not reverse else None
         if side:
@@ -797,18 +858,19 @@ class CampCar:
         if self.speed < desired or (not guarded and gas in ctl.held and self.speed < desired + 2.):
             if reverse or not coast:
                 keys.add(gas)
-        elif self.speed > desired + 7. and not on_narrow_bridge:
-            if guarded:
+        elif self.speed > desired + (4. if apron else 7.) and not on_narrow_bridge:
+            if guarded or slow:
                 # At 10.4/5 a delayed turn under braking sent the nose
                 # around the rock island and back north up the wrong fork.
                 keys.clear()
             keys.add("Space")
-        if guarded and not reverse and abs(error) > 60. and self.speed >= 7.:
+        if (guarded or slow) and not reverse and abs(error) > 60. and self.speed >= 7.:
             keys.discard("w")
         # A correction that hasn't appeared on screen yet can still take
         # effect. Allow braking, but don't accelerate or turn again immediately.
         if not reverse and now < self.straight_until:
-            keys.intersection_update({"Space"})
+            crawl = on_narrow_bridge and self.speed < 8. and "w" in ctl.held
+            keys.intersection_update({"Space", "w"} if crawl else {"Space"})
         changes = keys.symmetric_difference(ctl.held)
         for key in sorted(ctl.held - keys):
             await ctl.key_up(key)
@@ -1259,9 +1321,9 @@ async def drive_leg(car, leg, following, first, final, retries):
         if bridge_entry or northeast_entry or ramp or south_bend or south_climb or stone_corner or exiting or red_wall_turn or west_fence or ridge_bend or pivot or backing:
             radius = .008
         if northeast_apron:
-            # At approach speed braking from x=.813 stopped at x=.856,
-            # beyond the turn onto the deck. Begin near x=.803 instead.
-            radius = .027
+            # The leg-end capture and coast from x=.801 at 19 km/h
+            # produced a stopped map at x=.843, past the turn.
+            radius = .035
         if northwest_turn:
             radius = .006
         northwest_stop = target == CAMP_NORTHWEST_BAY
@@ -1378,7 +1440,8 @@ async def drive_leg(car, leg, following, first, final, retries):
             outgoing = segment_progress(point, target, exit_point)
             reached |= outgoing["t_raw"] >= .5 and outgoing["deviation"] <= radius
         if target == CAMP_NORTHEAST_BRIDGE_STOP:
-            reached = reached or at_northeast_stop(point, stalled=now - last_progress > 3.8)
+            approach_course, unsafe = northeast_approach(point, car.heading)
+            reached = reached or unsafe or at_northeast_stop(point, stalled=now - last_progress > 3.8)
         if southeast_deck and index == 2:
             reached = reached or at_southeast_stop(point, target, advance=car.advance)
         if target == SOUTHEAST_BRIDGE_EXIT:
@@ -1482,8 +1545,8 @@ async def drive_leg(car, leg, following, first, final, retries):
                 await car.relocalize()
                 # The stopped map can put us beyond the turn after the leg-end
                 # capture. Back along the approach before steering onto the deck.
-                if car.position[0] > target[0] + .016 and recoveries < retries:
-                    await back_to_clearance(car, car.heading, axis=0, stop_at=target[0] + .007)
+                if car.position[0] > .823 and recoveries < retries:
+                    await back_to_clearance(car, car.heading, axis=0, stop_at=.817)
                     recoveries += 1
             elif target == CAMP_NORTHEAST_BRIDGE_STOP:
                 while True:
@@ -2036,10 +2099,8 @@ async def drive_leg(car, leg, following, first, final, retries):
             # Past the drums, follow the bridge axis. Chasing the offset
             # marker at the west end steered the left wheels onto the rail.
             aim = southeast_bridge_course(point) if index <= 2 else southeast_exit_course(point)
-        if target == CAMP_NORTHEAST_BRIDGE_STOP and distance(point, target) < .023:
-            # In 5be68219 the last aim swung to 131° chasing the painted stop.
-            # Straighten along the deck before braking, clear of the right drums.
-            aim = northeast_bridge_guidance(point, car.heading)[1]
+        if target == CAMP_NORTHEAST_BRIDGE_STOP:
+            aim = approach_course
         if northeast_deck:
             aim = bridge_course
         if exiting:
@@ -2070,8 +2131,10 @@ async def drive_leg(car, leg, following, first, final, retries):
             desired = 20. if index == 1 or index >= 4 else 25.
         elif northeast_deck:
             desired = 7. if turn > 18. else 12.
+        elif target == CAMP_NORTHEAST_BRIDGE_STOP:
+            desired = 8. if turn > 18. or now < car.slow_until else 10.
         elif northeast_entry:
-            desired = 16.
+            desired = 11. if northeast_apron or index >= 5 else 16.
         elif leg.index == 4 and index >= 13:
             # The downhill starts before the final two markers. Entering
             # at 37 let the car reach 57 before the first brake took effect.
@@ -2161,6 +2224,7 @@ async def drive_leg(car, leg, following, first, final, retries):
                               "aim": aim, "kmh": car.speed, "target_kmh": desired,
                               "commanded_gear": "reverse" if backing else "forward", "keys": sorted(game.browser.input.held),
                               "turn_limits": car.turn_limits, "period": round(car.period, 3),
+                              "frame_age": round(car.frame_age, 3), "yaw_rate": round(car.yaw_rate, 2),
                               **({"ramp": "south"} if south_ramp else {})})
         if now - last_log >= 1.4:
             game.ctx.log(f"营内 {leg.index}.{index}，车位 {point[0]:.3f},{point[1]:.3f}，车头 {car.heading:.0f}°，"
