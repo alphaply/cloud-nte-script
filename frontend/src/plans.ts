@@ -12,6 +12,7 @@ export function newModuleParams(kind: string, defaults: ModuleInstance['params']
   const params = cloneData(defaults)
   if (kind === 'auction') params.auction = newAuctionSettings(params.auction)
   if (kind === 'trackless_realm') params.trackless_realm = newRealmSettings(params.trackless_realm)
+  if (kind === 'volleyball') params.volleyball = { ...params.volleyball, mode: 'weekly', weekly_matches: null }
   return params
 }
 export const instanceId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte=>byte.toString(16).padStart(2,'0')).join('')

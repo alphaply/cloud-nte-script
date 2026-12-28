@@ -51,7 +51,7 @@ async function execute(action: 'save' | 'sync' | 'probe') {
     <template v-if="form">
       <p v-if="form.status.version" class="summary">
         本地版本 {{ form.status.version }} · {{ form.status.profiles_count }} 位角色 · {{ form.status.codes_count }} 条兑换码<br>
-        {{ form.status.presets_count ? form.status.presets_count + ' 套推荐预设' : '内置推荐预设' }} · {{ form.status.notices_count ?? 0 }} 条公告（首页只显示当前有效的公告）<br>
+        {{ form.status.presets_count ? form.status.presets_count + ' 条预设数据' : '内置推荐预设' }} · {{ form.status.notices_count ?? 0 }} 条公告（首页只显示当前有效的公告）<br>
         上次同步：{{ new Date(form.status.synced_at!).toLocaleString() }} · {{ form.status.label }}
       </p>
       <p v-else class="summary">尚未同步，当前使用内置角色档案和推荐预设。同步只更新可选方案，保留已有排班。</p>

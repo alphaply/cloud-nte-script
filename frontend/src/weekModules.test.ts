@@ -8,6 +8,24 @@ const week = {
 } as unknown as WeekPlan
 
 describe('按模块排一周', () => {
+  it('新增排球默认联赛，手选模式、已有和恢复的玩法及阵容不变', () => {
+    const params = { volleyball:{ mode:'challenge', weekly_matches:2, players:['a','b'] } }
+    const base = { ...week, module_defaults:{ ...week.module_defaults, volleyball:params } }
+    const days = moduleDays([], 'volleyball')
+    days[0].selected = true
+    const slots = mergeWeekModule(base, 'volleyball', days)
+    expect(slots[0].modules[0].params.volleyball).toEqual({ mode:'weekly', weekly_matches:null, players:['a','b'] })
+    const explicit = {volleyball:{mode:'experience'}}
+    const edited = mergeWeekModule(base, 'volleyball', days, explicit)
+    expect(edited[0].modules[0].params).toEqual(explicit)
+    edited[0].modules[0].enabled = false
+    const restore = moduleDays(edited, 'volleyball')
+    restore[0].selected = true
+    const restored = mergeWeekModule({...base,slots:edited}, 'volleyball', restore)
+    expect(restored[0].modules[0].params).toEqual(explicit)
+    expect(params.volleyball.mode).toBe('challenge')
+  })
+
   it('仅新建竞拍模块默认为免费一局，已有时段不升级为实际匹配', () => {
     const inactive = { auction: { mode: 'observe', spend_limit: 100_000 } }
     const base = { ...week, module_defaults: { ...week.module_defaults, auction: inactive } }

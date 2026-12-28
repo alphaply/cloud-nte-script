@@ -6,7 +6,7 @@ import { NAlert, NButton, NCheckbox, NCheckboxGroup, NEmpty, NInput, NModal, NSe
 import { api, type Account, type Run } from './api'
 import { cloneData, type ModuleCatalog } from './plans'
 import { dayLabels } from './schedule'
-import { copyDay, createSlot, createUniformWeekSlots, createDefaultDailyWeek, moduleSummary, planForPreview, slotsForDays, weekdayIn, weekBody, type WeekArchive, type WeekPlan, type WeekSlot, type WeekTarget } from './weekPlan'
+import { compareWeekSlots, copyDay, createSlot, createUniformWeekSlots, createDefaultDailyWeek, moduleSummary, planForPreview, slotsForDays, weekdayIn, weekBody, type WeekArchive, type WeekPlan, type WeekSlot, type WeekTarget } from './weekPlan'
 import WeekModules from './WeekModules.vue'
 import SlotModuleList from './SlotModuleList.vue'
 import ModuleIcon from './ModuleIcon.vue'
@@ -14,9 +14,9 @@ import WeekSlotEditor from './WeekSlotEditor.vue'
 import PlanEditor from './PlanEditor.vue'
 import StaminaBalance from './StaminaBalance.vue'
 import PresetPicker from './PresetPicker.vue'
-import { presetSlots, type Preset } from './playerCatalog'
 
 const WeekModulePlanner = defineAsyncComponent(() => import('./WeekModulePlanner.vue'))
+const WeekBulkRemove = defineAsyncComponent(() => import('./WeekBulkRemove.vue'))
 const props=defineProps<{accounts:Account[];target?:WeekTarget|null}>()
 const emit=defineEmits<{open:[run:Run];compose:[accountId:string];saved:[];dirty:[value:boolean]}>()
 const message=useMessage(), dialog=useDialog()
@@ -24,6 +24,7 @@ const accountId=ref(''), day=ref(1), week=ref<WeekPlan>(), catalog=ref<ModuleCat
 watchModuleExpiry(catalog)
 const saveError=ref('')
 const batchOpen=ref(false), presetOpen=ref(false)
+const removeOpen=ref(false), lastRemoval=ref<{before:string; after:string}>()
 const extras=ref<string[]>([])
 const original=ref(''), busy=ref(false), error=ref(''), focusId=ref('')
 const slotEditor=ref<WeekSlot>(), panel=ref<{mode:'account';initialKind?:string}>()
@@ -34,9 +35,10 @@ const archives=computed<WeekArchive[]>(()=>week.value?.archives || [])
 const account=computed(()=>props.accounts.find(a=>a.id===accountId.value))
 const accountName=computed(()=>account.value?.name || '')
 const activeAccount=computed(()=>account.value?.enabled)
-const dirty=computed(()=>!!week.value && JSON.stringify(weekBody(week.value))!==original.value)
-const slots=computed(()=>(week.value?.slots || []).filter(s=>s.weekday===day.value).sort((a,b)=>
-  Number(b.automatic)-Number(a.automatic) || (a.time||'').localeCompare(b.time||'')))
+const draft=computed(()=>week.value ? JSON.stringify(weekBody(week.value)) : '')
+const dirty=computed(()=>!!week.value && draft.value!==original.value)
+const canUndoRemoval=computed(()=>lastRemoval.value?.after === draft.value)
+const slots=computed(()=>(week.value?.slots || []).filter(s=>s.weekday===day.value).sort(compareWeekSlots))
 const runSlot=computed(()=>week.value?.slots.find(s=>s.id===runId.value))
 const defs=computed(()=>Object.fromEntries((catalog.value?.modules||[]).map(m=>[m.kind,m])))
 const runnable=(s:WeekSlot)=>s.enabled && s.modules.some(m=>m.enabled && defs.value[m.kind]?.available !== false)
@@ -52,6 +54,7 @@ onMounted(()=>window.addEventListener('beforeunload',guard))
 onBeforeUnmount(()=>{request++;window.removeEventListener('beforeunload',guard);emit('dirty',false)})
 function accept(value:WeekPlan){
   saveError.value=''
+  lastRemoval.value=undefined
   week.value=value
   original.value=JSON.stringify(weekBody(value))
   if(archiveId.value && !(value.archives||[]).some(a=>a.id===archiveId.value)) archiveId.value=null
@@ -93,7 +96,7 @@ async function load(id:string,target?:WeekTarget|null){
   const token=++request
   accountId.value=id;week.value=undefined;original.value='';error.value='';busy.value=true
   panel.value=undefined;moreOpen.value=false;legacyId.value='';runOpen.value=false;slotEditor.value=undefined;copyTargets.value=null
-  batchOpen.value=false;presetOpen.value=false
+  batchOpen.value=false;presetOpen.value=false;removeOpen.value=false;lastRemoval.value=undefined
   try{
     const [data,modules,choices]=await Promise.all([api<WeekPlan>('/accounts/'+id+'/week-plan'),
       catalog.value||api<ModuleCatalog>('/modules'),targets.value||api('/routine/catalog')])
@@ -155,9 +158,8 @@ function applyDailyWeek(){
   presetOpen.value=false
   message.success('已生成七天手动时段，请核对模块和关卡后保存')
 }
-function appendPreset(preset: Preset) {
-  if (!week.value || !catalog.value || busy.value || slotEditor.value) return
-  const added = presetSlots(preset, week.value, catalog.value)
+function appendPreset(added: WeekSlot[]) {
+  if (!week.value || !added.length || busy.value || slotEditor.value) return
   week.value.slots.push(...added)
   day.value = added[0].weekday
   focusId.value = added[0].id
@@ -167,6 +169,19 @@ function applyBatch(slots:WeekSlot[]){
   week.value!.slots=slots
   batchOpen.value=false
   message.success('已应用到草稿，保存周计划后生效')
+}
+function applyRemoval(slots: WeekSlot[]) {
+  if (!week.value || busy.value || slotEditor.value) return
+  const before = draft.value
+  week.value.slots = slots
+  lastRemoval.value = { before, after: draft.value }
+  removeOpen.value = false
+  message.success('已从草稿删除，可撤销本次操作')
+}
+function undoRemoval() {
+  if (!week.value || !lastRemoval.value || !canUndoRemoval.value || busy.value || slotEditor.value) return
+  week.value.slots = JSON.parse(lastRemoval.value.before).slots
+  lastRemoval.value = undefined
 }
 function fillUniformWeek(){
   if(!week.value)return
@@ -279,6 +294,8 @@ async function estimate(){
     <template v-else-if="catalog && targets">
       <WeekModulePlanner v-if="batchOpen" :week="week" :catalog="catalog" :targets="targets" :account-name="accountName"
                          @close="batchOpen=false" @apply="applyBatch"/>
+      <WeekBulkRemove v-if="removeOpen" :key="accountId" :slots="week.slots" :catalog="catalog" :account-name="accountName"
+                      @close="removeOpen=false" @apply="applyRemoval"/>
       <NModal v-model:show="presetOpen" preset="card" title="套用默认日常" class="week-modal">
         <div class="daily-template">
           <NAlert v-if="week.slots.length" type="warning">这会替换草稿中七天的全部时段。只改个别模块请使用「按模块排一周」。</NAlert>
@@ -305,6 +322,8 @@ async function estimate(){
         </button>
       </div>
       <div class="week-day-heading"><h2>{{dayLabels[day-1]}}<small>{{slots.length ? slots.length + ' 个时段' : '休息日'}}</small></h2><div class="week-actions">
+        <NButton v-if="canUndoRemoval" size="small" text type="primary" :disabled="busy||!!slotEditor" @click="undoRemoval">撤销批量删除</NButton>
+        <NButton size="small" secondary :disabled="!week.slots.length||busy||!!slotEditor" @click="removeOpen=true">批量删除时段</NButton>
         <NButton v-if="slots.length" size="small" secondary @click="copyTargets=[]">复制当天安排…</NButton>
         <NButton type="primary" size="small" @click="slotEditor=createSlot(week,day)">＋ 添加时段</NButton>
       </div></div>
@@ -539,7 +558,9 @@ async function estimate(){
 
 .week-day-heading {
   margin: 26px 0 16px;
+  flex-wrap: wrap;
 }
+.week-day-heading .week-actions { flex-wrap:wrap; }
 
 .week-day-heading h2 {
   display: flex;

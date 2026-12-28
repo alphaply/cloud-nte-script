@@ -7,6 +7,7 @@ import {
   createDefaultDailyWeek,
   moduleSummary,
   planForPreview,
+  selectWeekSlots,
   slotsForDays,
   weekdayIn,
   type WeekPlan,
@@ -18,6 +19,24 @@ const week = {
 } as unknown as WeekPlan
 
 describe('每周计划', ()=>{
+  it('按时段标识跨天选择，保留同名时段及未选参数，全选包含停用、定时和手动时段', () => {
+    const slots = createUniformWeekSlots(week)
+    const morning = { ...createSlot(week,1), name:slots[0].name, automatic:true, time:'08:30' }
+    const other = { ...createSlot(week,1), name:slots[0].name, enabled:false }
+    slots.push(morning, other)
+    const before = JSON.stringify(slots)
+    const all = slots.map(s => s.id)
+    const partial = selectWeekSlots(slots, [slots[6].id, other.id, morning.id])
+    expect(partial.days).toEqual([1,7])
+    expect(partial.selected).toEqual([morning,other,slots[6]])
+    expect(partial.remaining).toEqual(slots.slice(0,6))
+    expect(partial.remaining[0]).toBe(slots[0])
+    expect(selectWeekSlots(slots, all).remaining).toEqual([])
+    expect(selectWeekSlots(slots, all.slice(1)).remaining).toEqual([slots[0]])
+    expect(selectWeekSlots(slots, []).remaining).toEqual(slots)
+    expect(selectWeekSlots([], all)).toEqual({ selected:[], days:[], remaining:[] })
+    expect(JSON.stringify(slots)).toBe(before)
+  })
   it('直领优先，关闭后沿用临期天数，已有时段不随账号默认值改变', () => {
     const cloud = {claim_daily:false, redeem_expiring:true, expiry_days:5, redeem_play_card:true}
     const account = {...week, module_defaults:{cloud_check:{cloud}}}
