@@ -13,15 +13,21 @@ const dailyParts: Record<string, { days: number[]; extras: string[] }> = {
   'pass-showcase':   { days: [3,6], extras: ['courier', 'pearls', 'gifts', 'bagel', 'overworld_v2'] },
 }
 
+function freePlanEstimate(daily: number, sunday: number) {
+  const total = (daily * 6 + sunday).toFixed(1)
+  return `周一至周六每天约 ${daily} 分钟\n周日约 ${sunday} 分钟，全周约 ${total} 分钟`
+}
+
 const weeklyChoices = [
   {
     ids: ['free-pc-daily', 'free-pc-sunday'], name: '零氪 · PC',
-    audience: '周一至周六约 10.8 分钟，周日约 26.6 分钟',
+    audience: freePlanEstimate(10.8, 26.6),
     description: '周日改跑周常，收展柜、打排球。请核对免费时长和赠礼库存。',
   },
   {
     ids: ['free-nas-daily', 'free-nas-sunday'], name: '零氪 · NAS',
-    audience: '周一至周六约 10.8 分钟，周日约 29.7 分钟',
+    // NAS weekdays include the added 0.6-minute code check. Sunday's estimate already included it.
+    audience: freePlanEstimate(11.4, 29.7),
     description: '省去赠礼和物流。周日改跑周常，收展柜、打排球。请核对免费时长。',
   },
   {

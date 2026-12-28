@@ -173,6 +173,7 @@ small { display:block; margin-top:3px; }
 .target { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:8px; margin:10px 0; }
 .preview { overflow-wrap:anywhere; }
 .preview p { margin:5px 0 12px; }
+.choices small,.mobile-audience { white-space:pre-line; }
 .mobile-audience { display:none; }
 .preview-days { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:4px; margin-bottom:10px; }
 .preview-days button { padding:5px 0; text-align:center; font-size:13px; border-radius:7px; }
