@@ -3,9 +3,13 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from cloud_nte.game.combat import automatic_combat, continuous_combat
 from cloud_nte.game.combat.combat_resume import CombatResume
+from cloud_nte.game.combat.rotation import RotationPlanner
 from cloud_nte.game.common.visual import TextHit
+from cloud_nte.planning.routine import CombatConfig
 from cloud_nte.runtime.browser import TaskError
+from tests.test_automatic_combat import fake_observer, hud
 
 
 def frame(at):
@@ -102,3 +106,95 @@ async def test_different_dialogs_do_not_share_one_confirmation(game):
     ]
     await watch.update(game, frame(4), HUD, False, 4)
     game.tap.assert_not_awaited()
+
+
+@pytest.mark.parametrize("title,button", [
+    ("使用复活道具", "取消"),
+    ("目前无法使用复活道具", "关闭"),
+    ("由于挑战限制当前无法使用复活道具！", "我知道了"),
+])
+async def test_stalled_switch_declines_revive_even_with_visible_arena_hud(game, title, button):
+    watch = CombatResume(continue_combat=True)
+    await watch.update(game, frame(1), HUD, True, 1)
+    game.texts.assert_not_awaited()
+    watch.stalled_switch = True
+    game.texts.return_value = [
+        TextHit(title, 0.99, 0.5, 0.235, 0.2, 0.04),
+        TextHit(button, 0.99, 0.39, 0.742, 0.08, 0.03),
+        TextHit("使用", 0.99, 0.61, 0.742, 0.08, 0.03),
+    ]
+    await watch.update(game, frame(2), HUD, True, 2)
+    await watch.update(game, frame(2), HUD, True, 2.5)
+    game.tap.assert_not_awaited()
+    assert await watch.update(game, frame(2.6), HUD, True, 2.6) == "revive_declined"
+    game.browser.input.release.assert_awaited_once()
+    game.tap.assert_awaited_once_with(0.39, 0.742, settle=0)
+    watch.stalled_switch = False
+    for at in (3.1, 3.2):
+        await watch.update(game, frame(at), HUD, True, at)
+    assert watch.confirmed == 0 and watch.pending_at is not None
+    game.texts.return_value = []
+    for at in (3.7, 3.8):
+        await watch.update(game, frame(at), HUD, True, at)
+    assert watch.confirmed == 1 and watch.pending_at is None
+    assert game.tap.await_count == 1
+
+
+@pytest.mark.parametrize("buttons", [
+    (), ("确认",), ("使用",), ("知道了", "关闭"), ("取消", "确认记录"), ("关闭", "取消比较"),
+])
+async def test_denial_toast_ambiguous_action_or_score_comparison_is_never_clicked(game, buttons):
+    watch = CombatResume(seen_battle=True, stalled_switch=True, continue_combat=True)
+    game.texts.return_value = [TextHit("目前无法使用复活道具", 0.99, 0.5, 0.41, 0.2, 0.04)] + [
+        TextHit(label, 0.99, 0.4 + i * 0.2, 0.65, 0.08, 0.03)
+        for i, label in enumerate(buttons)
+    ]
+    for at in (1, 2, 3):
+        await watch.update(game, frame(at), HUD, True, at)
+    game.tap.assert_not_awaited()
+
+
+async def test_changing_dismissal_label_requires_new_confirmation(game):
+    watch = CombatResume(seen_battle=True, stalled_switch=True, continue_combat=True)
+    for at, button in enumerate(("关闭", "知道了", "取消"), 1):
+        game.texts.return_value = dialog("目前无法使用复活道具", button)
+        await watch.update(game, frame(at), HUD, True, at)
+    game.tap.assert_not_awaited()
+
+
+async def test_blocked_switch_waits_for_recovery_then_uses_next_slot(game, monkeypatch):
+    game.ctx.combat_party = ("甲", "乙", "丙")
+    game.ctx.log = Mock()
+    game.capture_evidence = AsyncMock()
+    prompt = dialog("目前无法使用复活道具", "知道了")
+    game.texts.side_effect = [prompt, prompt, []]
+    planner = RotationPlanner(game.ctx.combat_party, CombatConfig(auto_dodge=False))
+    observer = fake_observer(fresh=False, hud=hud(health=0.1))
+    times = iter((101, 101.5, 101.6, 102, 102.1))
+    observer.latest.captured_at = 100
+    sent = []
+
+    async def advance(_):
+        observer.latest.captured_at = next(times)
+        observer.latest.frame_id += 1
+
+    async def send(_, decision):
+        assert len(sent) < 3
+        sent.append((decision.kind, decision.slot, observer.latest.captured_at))
+        if decision.slot == 3:
+            observer.hud = hud(3)
+            if decision.kind == "skill":
+                observer.outcome = "cleared"
+
+    clock = SimpleNamespace(monotonic=lambda: observer.latest.captured_at)
+    monkeypatch.setattr(continuous_combat, "time", clock)
+    monkeypatch.setattr(continuous_combat, "asyncio", SimpleNamespace(sleep=advance))
+    monkeypatch.setattr(automatic_combat, "execute_input", send)
+    result = await continuous_combat.fight(
+        game, planner.config, evidence_prefix="decline", observer=observer, planner=planner,
+        progress_reader=AsyncMock(return_value=(0, 1)), advance=False,
+    )
+    game.tap.assert_awaited_once_with(0.4, 0.65, settle=0)
+    assert sent == [("switch", 2, 100), ("switch", 3, 102.1), ("skill", 3, 102.1)]
+    assert planner.slots[2].health == 0 and planner.slots[1].health > 0
+    assert result["pages_resumed"] == result["switches_confirmed"] == 1

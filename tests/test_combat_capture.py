@@ -193,6 +193,12 @@ async def test_subpixel_hp_needs_same_slot_and_fresh_unambiguous_number(case):
         await observer.critical_task
     assert vision.text.call_count == (2 if case == "late" else 1)
     frame.tile.assert_called_with("health")
+    if case == "zero":
+        frame.captured_at = 101.0
+        assert observer.refine_critical_health(frame, reading).health_ratio is None
+        await observer.critical_task
+        frame.captured_at = 101.1
+        assert observer.refine_critical_health(frame, reading).health_ratio == 0
 
 
 def test_combat_portrait_motion_is_not_misreported_as_a_fallen_teammate():

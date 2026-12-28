@@ -291,6 +291,7 @@ class CombatObserver:
         self.missing_since = None
         self.health_cache = None
         self.critical_task = self.critical_frame = self.critical_health = None
+        self.zero_read = None
         self.next_critical_read = 0.
         self.critical_reads = self.critical_confirmed = 0
         self.ocr_task = None
@@ -366,7 +367,7 @@ class CombatObserver:
             self.critical_task = None
         if (reading.health_ratio is not None or slot is None
                 or reading.party_usable[slot - 1] is not False):
-            self.critical_frame = self.critical_health = None
+            self.zero_read = self.critical_frame = self.critical_health = None
             return reading
         if self.critical_frame is None or self.critical_frame[0] != slot:
             self.critical_frame = (slot, now)
@@ -390,7 +391,14 @@ class CombatObserver:
             return
         hits = text_hits(result, "health")
         hp, maximum = parse_health([hit for hit in hits if hit.score >= .9])
-        if hp is not None and 0 < hp <= maximum * .03:
+        # A cached zero must not count as independent evidence of a death.
+        previous = self.zero_read
+        self.zero_read = (key, maximum, tiles.captured_at) if hp == 0 else None
+        if hp == 0 and not (
+            previous and previous[:2] == (key, maximum) and previous[2] < tiles.captured_at
+        ):
+            return
+        if hp is not None and 0 <= hp <= maximum * .03:
             self.critical_confirmed += 1
             self.critical_health = (hp, maximum, tiles.captured_at)
 
@@ -566,7 +574,7 @@ class CombatObserver:
                 if self.hud and self.hud.health_approximate:
                     _, health_hits = await self.read_tile(tiles, "health")
                     hp, maximum = parse_health(health_hits)
-                    if hp is not None:
+                    if hp is not None and hp > 0:
                         observed = observe_fast(tiles)
                         self.health_cache = (observed.active_slot, hp, maximum, tiles.captured_at)
                 # Limit OCR under an ambiguous overlay, even if many new frames arrive.

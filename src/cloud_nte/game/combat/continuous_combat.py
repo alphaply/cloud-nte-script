@@ -69,6 +69,22 @@ class DepletionWatch:
 
     observations: dict[int, tuple[float, int]] = field(default_factory=dict)
     last_frame: float | None = None
+    zero_since: tuple[int, float, float] | None = None
+
+    def rechecking_zero(self, tiles, hud):
+        # A fading HUD can show zero fill, no digits and four missing arcs.
+        # Yield to the result observer while waiting for a new same-slot frame.
+        if not hud or hud.health_ratio != 0:
+            self.zero_since = None
+            return False
+        if not tiles or not hud.active_slot:
+            self.zero_since = None
+            return True
+        if self.zero_since is None or self.zero_since[0] != hud.active_slot:
+            self.zero_since = (hud.active_slot, tiles.frame_id, tiles.captured_at)
+        _, first, since = self.zero_since
+        reserve = any(ok is True and i != hud.active_slot for i, ok in enumerate(hud.party_usable, 1))
+        return tiles.frame_id == first or tiles.captured_at - since < (0.2 if reserve else 1.0)
 
     def update(self, frame_id, hud, slots, now):
         if frame_id != self.last_frame:
@@ -447,6 +463,9 @@ async def fight(
                 if trace:
                     trace.mark("special")
                 reading = observer.mechanic_reading
+                if depletion.rechecking_zero(tiles, hud):
+                    await asyncio.sleep(0.02)
+                    continue
                 if hud and hud.health_ratio == 0:
                     raise TaskError("combat_party_down", "特殊技能期间已确认倒下，停止输入后恢复")
                 action = takeover.decide(reading, now, hud.party_usable if hud else ())
@@ -494,10 +513,16 @@ async def fight(
                     event("special_input", action.reason, interface=takeover.spec.interface)
                 await asyncio.sleep(0.02)
                 continue
+            # The arena timer and old portrait can remain visible behind a revive dialog.
+            resume.stalled_switch = (
+                planner.pending_switch is not None
+                and (not hud or hud.active_slot != planner.pending_switch)
+                and now - planner.switch_sent_at >= 0.95
+            )
             resumed = await resume.update(game, tiles, hud, observer.gate, now)
-            if resumed == "revive_declined" and planner.pending_switch is not None:
-                planner.switch_blocked_until[planner.pending_switch] = float("inf")
-                planner.pending_switch = None
+            if resumed == "revive_declined":
+                planner.decline_revive()
+                resume.pending_at = time.monotonic()
             # Recovery OCR may have taken hundreds of milliseconds. Reacquire
             # both the gate and HUD rather than deciding from the pre-await frame.
             observer.check()
@@ -506,7 +531,8 @@ async def fight(
             if observer.outcome == "cleared":
                 continue
             # A recovery click must be followed by two fresh, normal frames.
-            if resume.pending_at is not None:
+            if resume.pending_at is not None or resume.dialog_seen:
+                depletion.zero_since = None
                 if trace:
                     trace.mark("recovery")
                 await asyncio.sleep(0.02)
@@ -524,6 +550,7 @@ async def fight(
                 or not observer.gate
                 or now - tiles.captured_at > max_age
             ):
+                depletion.zero_since = None
                 if trace:
                     trace.mark("stale_frame" if tiles is None or now - tiles.captured_at > max_age
                                else "gate" if not observer.gate else "missing_hud")
@@ -536,6 +563,7 @@ async def fight(
                     game.ctx.log(f"战斗画面已确认 {slot} 号位，{name} 使用通用策略继续战斗")
                 names = planner.names
             if hud.active_slot not in planner.slots or hud.health_ratio is None:
+                depletion.zero_since = None
                 if trace:
                     trace.mark("missing_hud")
                 missing_since = missing_since or now
@@ -545,12 +573,9 @@ async def fight(
                 continue
             missing_since = None
             depleted = depletion.update(tiles.frame_id, hud, planner.slots, now)
-            if hud.health_ratio == 0:
-                raise TaskError(
-                    "combat_party_down",
-                    "当前角色生命值已归零，停止战斗输入",
-                    details={"depleted_slots": [hud.active_slot]},
-                )
+            if depletion.rechecking_zero(tiles, hud):
+                await asyncio.sleep(0.02)
+                continue
             if depleted and set(depleted) != degraded_slots:
                 degraded_slots = set(depleted)
                 event(
@@ -558,7 +583,7 @@ async def fight(
                     "部分队友血量弧未显示，继续使用当前可用角色",
                     unavailable_slots=depleted,
                 )
-            if advance and progress_reader is None and observer.progress is not None:
+            if hud.health_ratio and advance and progress_reader is None and observer.progress is not None:
                 count = observer.progress
                 if count != last_progress:
                     last_progress, next_search = count, now + 20
@@ -644,6 +669,14 @@ async def fight(
                       elements=list(elements), partners=partners)
             decision = planner.decide(hud, now)
             t_decide = time.monotonic()
+            if decision.kind == "party_down":
+                if any(s not in depleted and planner.switch_blocked_until.get(s) != float("inf")
+                       for s in planner.slots):
+                    await asyncio.sleep(0.02)
+                    continue
+                raise TaskError(
+                    "combat_party_down", decision.reason, details={"depleted_slots": list(planner.slots)}
+                )
             if decision.kind == "switch_failed":
                 raise TaskError(
                     "combat_switch_unconfirmed",

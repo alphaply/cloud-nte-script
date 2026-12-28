@@ -72,6 +72,7 @@ class RotationPlanner:
     pending_switch: int | None = None
     switch_sent_at: float = 0
     switch_retries: int = 0
+    fallen_target: int | None = None
     enhanced_used: bool = False
     settle_until: float = 0
     profile_metadata: dict = field(init=False)
@@ -141,9 +142,64 @@ class RotationPlanner:
         self.elements = tuple(observed[i] if i < len(observed) and observed[i] else previous
                               for i, previous in enumerate(self.elements))
 
+    def decline_revive(self):
+        # The attempted substitute, not the active survivor, caused the dialog.
+        target = self.pending_switch
+        if target in self.slots:
+            self.switch_blocked_until[target] = float("inf")
+            self.slots[target].health = 0
+            self.fallen_target = target
+            self.pending_switch = None
+            self.switch_retries = 0
+            self.reaction_handoff = self.reaction_window = None
+
+    def survivor_switch(self, hud, now):
+        """Only enter after a confirmed zero or a declined revive prompt."""
+        current = hud.active_slot
+        down = hud.health_ratio == 0
+        if down:
+            self.switch_blocked_until[current] = float("inf")
+            self.slots[current].health = 0
+            if self.pending_switch not in (None, current):
+                if now - self.switch_sent_at < 1.5:
+                    return Decision("wait", "", "等待存活队员换入")
+                if self.switch_retries >= 2:
+                    self.switch_blocked_until[self.pending_switch] = now + 5
+                    self.pending_switch = None
+                    self.switch_retries = 0
+        origin = self.fallen_target or current
+        remaining = [
+            s for s in self.slots if s != current
+            and self.switch_blocked_until.get(s) != float("inf")
+            and hud.party_usable[s - 1] is not False
+        ]
+        ready = [
+            s for s in remaining if hud.party_usable[s - 1] is True
+            and (not hud.switch_ready or hud.switch_ready[s - 1] is True)
+            and now >= self.switch_blocked_until.get(s, 0)
+        ]
+        if ready:
+            target = min(ready, key=lambda s: (s - origin) % len(self.slots))
+            return Decision("switch", str(target), "跳过倒下队员，顺切存活队友", target, cause="survivor")
+        self.fallen_target = None
+        if down:
+            if remaining:
+                return Decision("wait", "", "等待队员恢复可切换")
+            return Decision("party_down", "", "生命归零且没有可用队友", current)
+
     def decide(self, hud, now):
         if hud.active_slot not in self.slots or hud.health_ratio is None:
             return Decision("wait", "", "等待清晰的角色与生命值画面")
+        if hud.health_ratio and self.switch_blocked_until.get(hud.active_slot) == float("inf"):
+            del self.switch_blocked_until[hud.active_slot]
+            if self.fallen_target == hud.active_slot:
+                self.fallen_target = None
+        if hud.health_ratio == 0 or self.fallen_target is not None:
+            if decision := self.survivor_switch(hud, now):
+                return decision
+        return self._decide_active(hud, now)
+
+    def _decide_active(self, hud, now):
         self.observe_elements(hud.elements)
         current = hud.active_slot
         state = self.slots[current]
@@ -398,7 +454,8 @@ class RotationPlanner:
         source = hud.active_slot
         known = reaction_neighbors(self.elements, source)
         return tuple(
-            slot for slot in self.slots if slot != source and (
+            slot for slot in self.slots if slot != source
+            and self.switch_blocked_until.get(slot) != float("inf") and (
                 slot in known or (
                     (not elements.get(source) or not elements.get(slot))
                     and hud.reaction_ready[slot - 1] is True
@@ -431,6 +488,7 @@ class RotationPlanner:
             else:
                 self.basic_count += 1
         if decision.kind == "switch":
+            self.fallen_target = None
             if self.pending_switch != decision.slot:
                 self.pending_switch_cause = decision.cause
             self.switch_retries = (

@@ -45,10 +45,8 @@ class FieldRotation(RotationPlanner):
         self.basics = self.rounds = 0
         self.visited_slots = set()
 
-    def decide(self, hud, now):
+    def _decide_active(self, hud, now):
         slot = hud.active_slot
-        if slot not in self.slots or not (hud.health_ratio or 0):
-            return Decision("wait", "", "等待队伍界面")
         self.observe_elements(getattr(hud, "elements", ()))
         if getattr(hud, "cycle_full", None) is False:
             self.reaction_latched = False

@@ -129,6 +129,35 @@ def test_delayed_switch_confirmation_ends_retries_before_target_skill():
     assert planner.pending_switch is None and planner.switch_retries == 0
 
 
+def test_survivor_switch_skips_fallen_and_dark_slots_then_wraps_after_decline():
+    planner = RotationPlanner(("甲", "乙", "丙", "丁"), CombatConfig())
+    planner.decide(hud(slot=2), 100)
+    dead = replace(hud(slot=2, health=0), switch_ready=(True, False, False, True))
+    switch = planner.decide(dead, 101)
+    assert (switch.cause, switch.slot) == ("survivor", 4)
+    planner.sent(switch, 101)
+    assert planner.decide(dead, 101.2).kind == "wait"
+    planner.decline_revive()
+    after = planner.decide(replace(dead, switch_ready=(True,) * 4), 102)
+    assert (after.cause, after.slot) == ("survivor", 1)
+    planner.sent(after, 102)
+    assert planner.decide(hud(slot=1), 102.5).kind == "skill"
+    assert planner.pending_switch is None
+    full = replace(hud(slot=1), cycle_full=True, reaction_ready=(False, True, False, True))
+    assert not planner.reaction_partners(full)
+    assert planner.decide(hud(slot=1, health=0.1), 104).slot == 3
+
+
+def test_declined_substitute_does_not_disable_the_last_survivor():
+    planner = RotationPlanner(("甲", "乙"), CombatConfig())
+    planner.decide(hud(), 100)
+    planner.sent(Decision("switch", "2", "换人", 2), 101)
+    planner.decline_revive()
+    assert planner.decide(hud(), 102).kind == "skill"
+    assert planner.slots[1].health > 0 and planner.slots[2].health == 0
+    assert planner.decide(hud(health=0), 103).kind == "party_down"
+
+
 def test_transform_ultimate_is_not_toggled_off_and_skill_is_not_repeated_blindly():
     planner = RotationPlanner(("黑羽",), CombatConfig(auto_dodge=False))
     reading = hud(q=True)
@@ -210,6 +239,67 @@ def fake_observer(*, fresh=True, **changes):
         ocr_calls=1,
     )
     return SimpleNamespace(**(values | changes))
+
+
+@pytest.mark.parametrize("result", ["flash", "survivor", "trackless_defeat", "combat_party_down"])
+async def test_recheck_042112_zero_bar_before_switch_or_party_down(monkeypatch, result):
+    # Station 10 upper lane, 04:21:12. No HP digits, zero fill, slot 1 switch still lit.
+    start = 2510.812855472
+    first = replace(
+        hud(slot=2, usable=(False, None, False, False), e=False),
+        observed_at=start, hp=None, hp_max=None, health_fraction=0,
+        active_scores=(0, 0.1813, 0, 0), switch_ready=(True, False, False, False),
+        skill=SkillReading(False, None, 0.0004), reaction_ready=(None, False, None, None),
+        cycle_full=False, elements=("红", "紫", "蓝", "红"),
+    )
+    observer = fake_observer(fresh=False, hud=first)
+    observer.latest.captured_at = start
+    planner = RotationPlanner(("甲", "乙", "丙", "丁"), CombatConfig(auto_dodge=False))
+    game = SimpleNamespace(
+        ctx=SimpleNamespace(combat_party=planner.names, emit=Mock(), log=Mock()),
+        browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
+        capture_evidence=AsyncMock(),
+    )
+    elapsed = iter((0.1, 0.3, 0.6, 1.1, 1.3))
+
+    async def next_frame(_):
+        at = start + next(elapsed)
+        observer.latest.captured_at = at
+        observer.latest.frame_id += 1
+        if result == "flash":
+            observer.hud = replace(hud(1), observed_at=at)
+        elif result == "survivor":
+            observer.hud = replace(first, observed_at=at, party_usable=(True, False, False, False))
+        elif result == "trackless_defeat":
+            observer.check.side_effect = TaskError("trackless_defeat", "本行未通关")
+        else:
+            observer.hud = replace(first, observed_at=at, switch_ready=(False,) * 4)
+
+    async def send(_, decision):
+        assert observer.latest.captured_at > start
+        assert decision.slot == 1
+        assert (result, decision.kind) in {("flash", "skill"), ("survivor", "switch")}
+        observer.outcome = "cleared"
+
+    clock = SimpleNamespace(monotonic=lambda: observer.latest.captured_at)
+    monkeypatch.setattr(continuous_combat, "time", clock)
+    monkeypatch.setattr(continuous_combat, "asyncio", SimpleNamespace(sleep=next_frame))
+    monkeypatch.setattr(automatic_combat, "execute_input", send)
+    run = continuous_combat.fight(
+        game, planner.config, evidence_prefix="recheck", observer=observer, planner=planner,
+        progress_reader=AsyncMock(return_value=(0, 1)), advance=False,
+    )
+    if result in {"flash", "survivor"}:
+        assert (await run)["cleared"]
+        if result == "flash":
+            assert not planner.switch_blocked_until and planner.slots[2].health > 0
+    else:
+        with pytest.raises(TaskError) as failure:
+            await run
+        assert failure.value.code == result
+        if result == "combat_party_down":
+            assert observer.latest.captured_at - start >= 1
+    game.browser.input.release.assert_awaited_once()
 
 
 async def test_victory_keeps_last_unconfirmed_skill_in_the_totals(monkeypatch):
