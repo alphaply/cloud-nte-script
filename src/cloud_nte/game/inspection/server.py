@@ -7,6 +7,7 @@ import secrets
 import socket
 import time
 from contextlib import nullcontext
+from html import escape
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -14,6 +15,8 @@ import uvicorn
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
+
+from cloud_nte import __version__
 
 from . import presets, studio_tools
 
@@ -143,6 +146,7 @@ class InspectionServer:
                     headers=HEADERS,
                 )
             html = (STATIC / "console.html").read_text("utf-8")
+            html = html.replace("</title>", f" v{escape(__version__)}</title>", 1)
             return HTMLResponse(html.replace("./control.js", script), headers=HEADERS)
 
         @app.get(base + script)

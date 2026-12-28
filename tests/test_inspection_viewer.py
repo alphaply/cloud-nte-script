@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from cloud_nte import __version__
 from cloud_nte.core.config import Settings
 from cloud_nte.game.inspection.viewer import InspectionViewer
 from cloud_nte.runtime.browser import BrowserSession
@@ -151,6 +152,7 @@ async def test_control_url_serves_interactive_console_and_schedules_primitive_ma
             # Control URL serves interactive console + JS + HTTP API.
             cpage = await client.get(viewer.control_url)
             assert cpage.status_code == 200 and 'src="control.js"' in cpage.text
+            assert f" v{__version__}</title>" in cpage.text
             cjs = await client.get(viewer.control_url + "control.js")
             assert cjs.status_code == 200 and "拾取画面坐标" in cjs.text
 
