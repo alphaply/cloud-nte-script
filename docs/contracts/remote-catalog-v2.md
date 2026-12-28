@@ -68,7 +68,7 @@
     },
     "presets": {
       "path": "downloads/presets.json",
-      "sha256": "42f643ebeadfe35b74257f509b46aa74c7627e11c100c5fb787faf90e2370dab",
+      "sha256": "48979ad1668d4fecd275e3d450942d4660dd85a9ba180d6d1d99573a0eccc1b6",
       "bytes": 1203, "count": 3, "updated_at": "2026-12-12T08:00:00Z"
     },
     "notices": {
