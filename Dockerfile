@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 FROM node:24.23.0-bookworm-slim AS playwright-node
 FROM node:22.14.0-bookworm-slim AS web
 WORKDIR /web
@@ -30,7 +31,8 @@ RUN .venv/bin/python scripts/prepare_runtime.py && \
     groupadd -g 10001 cloudnte && useradd -u 10001 -g cloudnte -m cloudnte && \
     mkdir /data && chown cloudnte:cloudnte /data
 COPY scripts/inspect_game_ui.py scripts/record_game_video.py ./scripts/
-COPY src ./src
+# The editable install reads this tree as cloudnte, even with a private build context.
+COPY --chmod=u=rwX,go=rX src ./src
 COPY README.md ./
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --extra vision --no-dev
 # Validate the installed models before a deployment mounts its persistent data volume.
@@ -53,6 +55,7 @@ LABEL org.opencontainers.image.title="Cloud NTE" \
       org.opencontainers.image.version=${APP_VERSION} \
       org.opencontainers.image.revision=${BUILD_SHA}
 USER cloudnte
+RUN /app/.venv/bin/cloud-nte --help > /dev/null
 EXPOSE 8765
 VOLUME ["/data"]
 HEALTHCHECK --interval=30s --timeout=3s --start-period=20s CMD ["/app/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/api/v1/health', timeout=2)"]
