@@ -257,7 +257,7 @@
       "description": "优先周本，再收取活跃奖励。执行前请核对体力和队伍。",
       "weekdays": [6, 7],
       "modules": [
-        {"kind": "stamina", "params": {"auto_weekly_first": true, "stamina_budget": 180}},
+        {"kind": "stamina", "params": {"auto_weekly_first": true, "stamina_budget": 240}},
         {"kind": "activity_rewards"}
       ]
     },

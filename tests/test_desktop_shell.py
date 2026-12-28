@@ -283,10 +283,10 @@ def test_shutdown_reaps_only_owned_processes(engine):
 def test_shell_update_advisory_is_bounded_and_numeric_only(engine, monkeypatch):
     from io import BytesIO
 
-    monkeypatch.setenv("CLOUD_NTE_DESKTOP_VERSION", "1.0.0")
+    monkeypatch.setenv("CLOUD_NTE_DESKTOP_VERSION", "1.0.1")
     for raw, expected in [
-        (b'{"version":"1.0.1","url":"file:///bad"}', "1.0.1"),
-        (b'{"version":"1.0.0"}', None),
+        (b'{"version":"1.0.2","url":"file:///bad"}', "1.0.2"),
+        (b'{"version":"1.0.1"}', None),
         (b'{"version":"2.0.0;bad"}', None),
         (b'{"version":"2.0.0"}' + b" " * 4096, None),
         (b"{}", None),

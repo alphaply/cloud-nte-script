@@ -502,6 +502,18 @@ async def test_stamina_falls_back_to_recommended_console_when_configured_or_list
     assert result.details["cultivation_snapshot"]["recommended_console"]["set_name"] == "失落光芒"
 
 
+@pytest.mark.parametrize("remaining, expected", [(3, [60, 60, 60, 40]), (0, [40] * 6)])
+async def test_default_budget_covers_weeklies_then_affordable_domains(farming_sim, remaining, expected):
+    game, state, _ = farming_sim
+    state.stamina, state.remaining = 360, remaining
+    game.ensure_map = AsyncMock()
+    config = RoutineConfig(auto_weekly_first=True)
+    assert config.stamina_budget == 240
+    result = await checklist_stamina(game, config)
+    assert [claim["cost"] for claim in result.details["claims"]] == expected
+    assert result.details["stamina_spent"] == sum(expected)
+
+
 @pytest.mark.parametrize("remaining, weekly_runs, normal_runs", [(0, 0, 3), (1, 1, 2), (None, 0, 0)])
 async def test_default_stamina_uses_weekly_allowance_before_random_domains(
     farming_sim, remaining, weekly_runs, normal_runs

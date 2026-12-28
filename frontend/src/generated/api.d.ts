@@ -3592,7 +3592,7 @@ export interface components {
             hunter_respawn_timeout_seconds: number;
             /**
              * Stamina Budget
-             * @default 200
+             * @default 240
              */
             stamina_budget: number;
             /**
