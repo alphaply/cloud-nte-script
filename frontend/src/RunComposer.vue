@@ -9,7 +9,6 @@ import { moduleSummary, weekdayIn, type WeekSlot, type WeekPlan } from './weekPl
 import WeekModules from './WeekModules.vue'
 import ModuleIcon from './ModuleIcon.vue'
 import PresetPicker from './PresetPicker.vue'
-import { presetModules, type Preset } from './playerCatalog'
 
 const props=defineProps<{accounts:Account[]; accountId:string; previous?:Run}>()
 const emit=defineEmits<{close:[]; plan:[id:string]; open:[run:Run]}>()
@@ -37,9 +36,9 @@ function shortcut(kind:string) {
   if(definitions.value[kind]?.fields.length) edit.value={kind}
   else apply(kind, week.value.module_defaults[kind] || {})
 }
-function fillPreset(preset: Preset) {
+function fillPreset(items: ModuleInstance[]) {
   if (!week.value || !catalog.value || modules.value.length || sending.value) return
-  modules.value = presetModules(preset, week.value, catalog.value)
+  modules.value = items
   today.value = false
   requestId = instanceId()
 }
@@ -112,7 +111,7 @@ async function run(){
         <NButton :type="today?'primary':'default'" @click="today=true">按今日计划运行</NButton>
         <NButton :type="!today?'primary':'default'" @click="today=false">临时运行 / 自由组合</NButton>
         <PresetPicker v-if="!modules.length" :key="selected" immediate :week="week" :catalog="catalog"
-          :disabled="sending" @choose="fillPreset"/>
+          :disabled="sending" @fill="fillPreset"/>
       </div>
       <template v-if="today">
         <p class="helper">按账号时区 {{week.timezone}} 显示。立即执行不会取消后续定时任务。</p>

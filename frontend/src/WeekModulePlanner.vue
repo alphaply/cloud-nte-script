@@ -123,6 +123,7 @@ function close() {
         </div>
         <div v-if="selected.fields.length && enabled.length" class="batch-params">
           <span v-if="shared">选中日期将统一使用 {{ moduleSummary(initial, selected) }}</span>
+          <span v-else-if="kind === 'volleyball'">新增排球默认打完周常联赛。已有和恢复的排球保留原设置。</span>
           <span v-else>保留原参数。新增项使用账号默认，恢复项使用原设置。</span>
           <NButton v-if="shared" text size="small" type="primary" @click="shared = undefined">撤销统一设置</NButton>
         </div>

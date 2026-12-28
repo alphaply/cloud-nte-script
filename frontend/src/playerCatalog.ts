@@ -1,6 +1,6 @@
 import type { components } from './generated/api'
 import { handbook } from './guides'
-import { cloneData, instanceId, type ModuleCatalog, type ModuleInstance } from './plans'
+import { cloneData, instanceId, newModuleParams, type ModuleCatalog, type ModuleInstance } from './plans'
 import { createSlot, slotsForDays, type WeekPlan } from './weekPlan'
 
 export type Preset = components['schemas']['RoutinePreset']
@@ -36,7 +36,10 @@ export function presetModules(preset: Preset, week: WeekPlan, catalog: ModuleCat
   if (!presetAvailable(preset, catalog)) throw new Error('方案中有不可用的模块，请选择其他方案')
   return preset.modules.map(({ kind, params }) => ({
     id: instanceId(), kind, enabled: true,
-    params: { ...cloneData(week.module_defaults[kind] ?? {}), ...params },
+    // Schema 2 cannot carry a volleyball mode. Other modules, including auction,
+    // keep their account settings unless the catalog explicitly overrides them.
+    params: { ...(kind === 'volleyball' ? newModuleParams(kind, week.module_defaults[kind])
+      : cloneData(week.module_defaults[kind] ?? {})), ...params },
   }))
 }
 

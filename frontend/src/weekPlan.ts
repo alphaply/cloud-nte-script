@@ -2,7 +2,7 @@ import { describeChess } from './modules/anomaly_chess/settings'
 import { describeRealm } from './modules/trackless_realm/settings'
 import { auctionSummary } from './auction'
 import type { Routine } from './api'
-import { cloneData, instanceId, type ModuleInstance, type ModuleDefinition } from './plans'
+import { cloneData, instanceId, newModuleParams, type ModuleInstance, type ModuleDefinition } from './plans'
 import { days } from './schedule'
 
 export type WeekSlot = {
@@ -22,6 +22,16 @@ export type WeekPlan = {
   archives?: WeekArchive[]
 }
 export type WeekTarget = {accountId?:string;planId?:string;timingId?:string;at?:number;runToday?:boolean;settings?:boolean}
+export function compareWeekSlots(a: WeekSlot, b: WeekSlot) {
+  return a.weekday - b.weekday || Number(b.automatic) - Number(a.automatic)
+    || (a.time || '').localeCompare(b.time || '')
+}
+export function selectWeekSlots(slots: WeekSlot[], ids: string[]) {
+  const checked = new Set(ids)
+  const selected = slots.filter(s => checked.has(s.id)).sort(compareWeekSlots)
+  const days = [...new Set(selected.map(s => s.weekday))]
+  return { selected, days, remaining: slots.filter(s => !checked.has(s.id)) }
+}
 export function weekdayIn(zone: string, at = new Date()): number {
   const day = new Intl.DateTimeFormat('en-US', {timeZone:zone, weekday:'short'}).format(at).toLowerCase()
   return days.findIndex(d=>d===day) + 1
@@ -87,14 +97,13 @@ export function createDefaultDailyWeek(week: WeekPlan, extras: string[] = []): W
     if (extras.includes('gifts')) kinds.push('gifts')
     kinds.push('activity_rewards')
     slot.modules = kinds.map(kind => {
-      const params = cloneData(week.module_defaults[kind] || {})
+      const params = newModuleParams(kind, week.module_defaults[kind])
       if (kind === 'stamina' && params.auto_weekly_first == null && !params.default_targets?.length
           && !params.weekly?.targets?.length && !params.clear_remaining
           && (!params.after_cultivation || params.after_cultivation === 'stop')) {
         params.auto_weekly_first = true
       }
       if (kind === 'gifts' && (!params.gifts?.length || params.auto_gift_recipients == null)) params.auto_gift_recipients = true
-      if (kind === 'volleyball') params.volleyball = {...params.volleyball, mode:'weekly'}
       return {id:instanceId(), kind, enabled:true, params}
     })
     return slot
