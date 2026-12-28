@@ -158,12 +158,13 @@ function applyDailyWeek(){
   presetOpen.value=false
   message.success('已生成七天手动时段，请核对模块和关卡后保存')
 }
-function appendPreset(added: WeekSlot[]) {
+function applyPreset(added: WeekSlot[], replace: boolean) {
   if (!week.value || !added.length || busy.value || slotEditor.value) return
-  week.value.slots.push(...added)
+  if (replace) week.value.slots = added
+  else week.value.slots.push(...added)
   day.value = added[0].weekday
   focusId.value = added[0].id
-  message.success('已追加 ' + added.length + ' 个手动时段，核对草稿后请保存周计划')
+  message.success((replace ? '已替换为 ' : '已追加 ') + added.length + ' 个手动时段，核对草稿后请保存周计划')
 }
 function applyBatch(slots:WeekSlot[]){
   week.value!.slots=slots
@@ -281,7 +282,7 @@ async function estimate(){
       <strong v-else>{{accountName}}</strong><span v-if="week" class="week-zone">{{week.timezone}}</span></div>
       <div class="week-actions">
         <PresetPicker v-if="week && catalog" :key="accountId" :week="week" :catalog="catalog"
-          :disabled="busy || !!slotEditor" @choose="appendPreset"/>
+          :disabled="busy || !!slotEditor" @choose="applyPreset"/>
         <NButton size="small" type="primary" :disabled="!week||busy||!!slotEditor" @click="batchOpen=true">按模块排一周</NButton>
         <NButton size="small" :disabled="!week||busy||!!slotEditor" @click="extras=[];presetOpen=true">套用默认日常</NButton>
         <NButton size="small" :disabled="!week||busy" @click="panel={mode:'account'}">常用配置</NButton>

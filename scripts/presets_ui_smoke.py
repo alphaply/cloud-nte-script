@@ -97,28 +97,30 @@ def check(downloads, screenshots=None):
             preview = page.locator(".picker .preview")
             league = "周常联赛 · 打完本周赛程"
 
+            free, full = "零氪 / 免费时长", "98 元畅玩卡 · 全清"
+
             def check_estimates(source):
-                plans = [("PC", "10.8", "26.6", "91.4"), ("NAS", "11.4", "29.7", "98.1")]
                 for mobile in (False, True):
                     if mobile:
                         page.set_viewport_size({"width": 390, "height": 844})
                     label = preview.locator(".mobile-audience") if mobile else choices.locator('[aria-pressed="true"] small')
-                    for plan, daily, sunday, total in plans:
-                        choices.get_by_text("零氪 · " + plan, exact=True).click()
+                    for name, pc, nas in [(free, "109.1", "148.1"), (full, "237.1", "298.1")]:
+                        choices.get_by_text(name, exact=True).click()
                         expect(label).to_be_visible()
-                        expect(label).to_have_text(f"周一至周六每天约 {daily} 分钟 周日约 {sunday} 分钟，全周约 {total} 分钟")
+                        expect(label).to_contain_text(f"PC {pc} 分钟 NAS {nas} 分钟")
                         expect(preview.locator("li b")).to_contain_text(["云游戏检查", "自动领兑换码", "领取邮件"])
-                        if mobile or plan == "NAS":
-                            screenshot(f"{source}-{plan.lower()}" + ("-mobile" if mobile else ""))
+                        expect(preview).to_contain_text("本轮体力预算 240")
+                        expect(preview).to_contain_text(league)
+                        screenshot(f"{source}-{pc}" + ("-mobile" if mobile else ""))
                 page.set_viewport_size({"width": 1340, "height": 900})
 
             button("套用推荐预设").click()
-            expect(choices.locator("button")).to_have_count(4)
+            expect(choices.locator("button")).to_have_count(3)
             expect(page.locator(".source")).to_contain_text("内置方案")
             screenshot("builtin")
             check_estimates("builtin")
             preview.get_by_text("周日", exact=True).click()
-            expect(preview).to_contain_text(league)
+            expect(preview).to_contain_text("抢钱队自动用锤")
             button("取消").click()
             expect(choices).to_have_count(0)
             button("系统设置").click()
@@ -136,45 +138,56 @@ def check(downloads, screenshots=None):
             check_estimates("synced")
             button("取消").click()
             expect(choices).to_have_count(0)
-            expected = [
-                ("零氪 · PC", ["free-pc-daily", "free-pc-sunday"]),
-                ("零氪 · NAS", ["free-nas-daily", "free-nas-sunday"]),
-                ("畅玩卡", ["pass-daily", "pass-showcase", "volleyball-weekly"]),
-                ("都市活力 1-1 速刷", ["city-vitality-fast"]),
-            ]
+
+            def daily(day, *, pass_holder):
+                kinds = ["cloud_check", "redeem", "mail", "stamina", "coffee", "furniture"]
+                if not pass_holder and day == 7:
+                    kinds.append("pearls")
+                kinds.append("courier")
+                if day == 7:
+                    kinds.append("city_vitality")
+                if pass_holder:
+                    if day in (3, 6):
+                        kinds.append("pearls")
+                    kinds.extend(["gifts", "overworld_v2"])
+                elif day == 1:
+                    kinds.append("volleyball")
+                modules = [{"kind": kind} for kind in kinds + ["activity_rewards"]]
+                modules[3]["params"] = {
+                    "stamina_budget": 240, "auto_weekly_first": day == 1,
+                    "prefer_game_cultivation": day != 1,
+                }
+                return modules
+
+            expected = {
+                free: {day: [daily(day, pass_holder=False)] for day in range(1, 8)},
+                full: {day: [daily(day, pass_holder=True)] for day in range(1, 8)},
+                "都市活力 1-1 速刷": {6: [[{"kind": "city_vitality"}]]},
+            }
+            expected[full][1].append([{"kind": "volleyball"}])
             definitions = {m["kind"]: m["name"] for m in client.get("/api/v1/modules").json()["modules"]}
             composer = page.locator(".run-composer")
             bulk = page.locator(".week-remove-modal")
-            for name, ids in expected:
-                parts = [p for p in presets if p["id"] in ids]
-                by_day = {}
-                for part in parts:
-                    modules = part["modules"]
-                    if any(m["kind"] == "stamina" for m in modules):
-                        core = {"cloud_check", "redeem", "mail"}
-                        modules = [{"kind": k} for k in ("cloud_check", "redeem", "mail")] + [
-                            m for m in modules if m["kind"] not in core
-                        ]
-                    for day in part["weekdays"]:
-                        by_day.setdefault(day, []).append(modules)
+            for name, by_day in expected.items():
+                weekly = len(by_day) == 7
                 button("套用推荐预设").click()
-                expect(choices.locator("button")).to_have_count(4)
+                expect(choices.locator("button")).to_have_count(3)
                 choices.get_by_text(name, exact=True).click()
                 for day, groups in sorted(by_day.items()):
-                    if len(parts) > 1:
+                    if weekly:
                         preview.locator(".preview-days button").nth(day - 1).click()
                     names = [definitions[m["kind"]] for group in groups for m in group]
                     expect(preview.locator("li b")).to_have_text(names)
                     if any(m["kind"] == "volleyball" for group in groups for m in group):
                         expect(preview).to_contain_text(league)
                         preview.get_by_text(league).scroll_into_view_if_needed()
-                        screenshot(ids[0])
-                    if name == "畅玩卡" and day in (3, 6):
+                        screenshot("league-free" if name == free else "league-full")
+                    if name == full and day in (3, 6):
                         expect(preview.locator("li b")).not_to_contain_text([definitions["auction"]])
                         preview.get_by_text(definitions["pearls"], exact=True).scroll_into_view_if_needed()
                         if day == 3:
                             screenshot("pass-showcase")
-                if len(parts) == 1:
+                if not weekly:
                     expect(preview).to_contain_text("未开启自动营业")
                 button("追加到周计划草稿").click()
                 expect(choices).to_have_count(0)
@@ -191,6 +204,10 @@ def check(downloads, screenshots=None):
                     assert [m["kind"] for m in slot["modules"]] == [m["kind"] for m in modules]
                     for src, dst in zip(modules, slot["modules"], strict=True):
                         assert src.get("params", {}).items() <= dst["params"].items()
+                        if weekly and src["kind"] == "city_vitality":
+                            city = dst["params"]["city"]
+                            assert city["stage_name"] == "1-1" and city["afk_build_ready"] and city["use_hammer"]
+                            assert city["max_rounds"] == 10 and city["max_minutes"] == 30
                         if src["kind"] == "volleyball":
                             expected_league = {**defaults["volleyball"]["volleyball"],
                                                "mode": "weekly", "weekly_matches": None}
@@ -202,13 +219,24 @@ def check(downloads, screenshots=None):
                             assert actual == expected_league
                 assert not any(by_day.values())
                 page.reload()
-                if len(parts) > 1:
-                    page.locator(".week-strip button").nth(0 if name == "畅玩卡" else 6).click()
+                if weekly:
+                    page.locator(".week-strip button").first.click()
                     expect(page.locator(".week-workspace")).to_contain_text(league)
+                    button("套用推荐预设").click()
+                    expect(page.get_by_label("追加到当前草稿")).to_be_checked()
+                    choices.get_by_text(full if name == free else free, exact=True).click()
+                    expect(button("追加到周计划草稿")).to_be_disabled()
+                    page.get_by_label("替换当前账号整周草稿").check()
+                    expect(preview).to_contain_text("替换为 8" if name == free else "替换为 7")
+                    button("替换整周草稿").click()
+                    expect(page.locator(".week-save-bar")).to_be_visible()
+                    assert client.get(week).json()["slots"] == slots
+                    page.reload()
+                    expect(page.locator(".week-save-bar")).to_have_count(0)
                 button("运行任务").click()
                 composer.get_by_role("button", name="套用推荐预设").click()
                 choices.get_by_text(name, exact=True).click()
-                if len(parts) > 1:
+                if weekly:
                     preview.get_by_text("周日", exact=True).click()
                     preview.locator(".target .n-base-selection").click()
                     page.get_by_text("沿用游戏内培养目标", exact=True).click()
@@ -216,13 +244,13 @@ def check(downloads, screenshots=None):
                 count = preview.locator("li").count()
                 button("填入临时清单").click()
                 expect(composer.locator(".compose-list li")).to_have_count(count)
-                if len(parts) > 1:
+                if weekly:
                     expect(composer.locator(".compose-list")).to_contain_text("培养优先")
                 composer.get_by_role("button", name="取消", exact=True).click()
                 expect(composer).to_have_count(0)
                 assert client.get(week).json()["slots"] == slots
 
-                if name == "畅玩卡":
+                if name == full:
                     page.set_viewport_size({"width": 390, "height": 844})
                     button("批量删除时段").click()
                     rows = bulk.locator(".rows .n-checkbox")
@@ -251,13 +279,13 @@ def check(downloads, screenshots=None):
 
                 button("批量删除时段").click()
                 bulk.get_by_text(re.compile("全选一周")).click()
-                if name == "畅玩卡":
+                if name == full:
                     expect(bulk.locator(".impact")).to_contain_text("将删除 8 个时段")
                     screenshot("select-week")
                 button("核对选择").click()
                 expect(bulk.locator(".rows .n-checkbox")).to_have_count(len(slots))
                 expect(bulk).to_contain_text("删除后整周为空")
-                if name == "畅玩卡":
+                if name == full:
                     screenshot("remove-week")
                 button("确认删除").click()
                 expect(bulk).to_have_count(0)

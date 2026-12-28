@@ -9,9 +9,10 @@ import type { ModuleCatalog, ModuleInstance } from './plans'
 import { moduleSummary, weekdayIn, type WeekPlan, type WeekSlot } from './weekPlan'
 import { presetAvailable, type PresetsView, type PresetTarget } from './playerCatalog'
 import { presetChoices, presetDraft, type PresetChoice } from './weeklyPresets'
+import { sessionMinutes } from './presetMinutes'
 
 const props = defineProps<{ week: WeekPlan; catalog: ModuleCatalog; immediate?: boolean; disabled?: boolean }>()
-const emit = defineEmits<{ choose: [slots: WeekSlot[]]; fill: [modules: ModuleInstance[]] }>()
+const emit = defineEmits<{ choose: [slots: WeekSlot[], replace: boolean]; fill: [modules: ModuleInstance[]] }>()
 const show = ref(false)
 const error = ref('')
 const result = ref<PresetsView>()
@@ -20,6 +21,7 @@ const weeklyCount = computed(() => choices.value.filter(c => c.parts.length > 1)
 const selectedId = ref('')
 const selected = computed(() => choices.value.find(c => c.id === selectedId.value))
 const weekly = computed(() => (selected.value?.parts.length ?? 0) > 1)
+const replace = ref(false)
 const day = ref(1)
 const slotIndex = ref(0)
 const target = ref<PresetTarget>('recommended')
@@ -34,6 +36,7 @@ function selectDay(value: number) {
 }
 function selectPreset(choice: PresetChoice) {
   selectedId.value = choice.id
+  if (choice.parts.length === 1) replace.value = false
   target.value = 'recommended'
   if (props.immediate && choice.parts.length > 1) selectDay(weekdayIn(props.week.timezone))
   else selectDay(slots.value[0]?.weekday ?? choice.parts[0].weekdays[0])
@@ -43,22 +46,29 @@ const available = (choice: PresetChoice) => choice.parts.every(part => presetAva
 const unavailable = computed(() => [...new Set(selected.value?.parts.flatMap(p => p.modules)
   .filter(m => !definitions.value[m.kind]?.available).map(m => definitions.value[m.kind]?.name ?? m.kind))])
 const draft = computed(() => selected.value && available(selected.value)
-  ? presetDraft(selected.value, props.week, props.catalog, target.value, props.immediate) : undefined)
+  ? presetDraft(selected.value, props.week, props.catalog, target.value,
+      props.immediate ? 'immediate' : replace.value ? 'replace' : 'append') : undefined)
 const slots = computed(() => draft.value?.slots ?? [])
 const daily = computed(() => slots.value.filter(s => s.weekday === day.value))
 const preview = computed(() => props.immediate ? daily.value.slice(slotIndex.value, slotIndex.value + 1) : daily.value)
-const overlapping = computed(() => !props.immediate && dayLabels.filter((_, i) =>
+const overlapping = computed(() => !props.immediate && !replace.value && dayLabels.filter((_, i) =>
   slots.value.some(s => s.weekday === i + 1) && props.week.slots.some(s => s.weekday === i + 1)).join('、'))
 const days = computed(() => dayLabels.map((label, i) => {
   const group = slots.value.filter(s => s.weekday === i + 1)
   const has = (kind: string) => group.some(s => s.modules.some(m => m.kind === kind))
   const caption = !group.length ? '已排' : group.length > 1 ? '两段'
-    : has('volleyball') ? has('stamina') ? '周常' : '排球' : has('pearls') ? '展柜' : '日常'
+    : has('volleyball') ? has('stamina') ? '周常' : '排球'
+      : has('city_vitality') ? '1-1' : has('pearls') ? '展柜' : '日常'
   return { label, caption }
 }))
+function duration(slot: WeekSlot) {
+  const [pc, nas] = sessionMinutes(slot)
+  return `PC ${pc.toFixed(1)} / NAS ${nas.toFixed(1)} 分钟`
+}
 let request = 0
 async function open() {
   const id = ++request
+  replace.value = false
   show.value = true
   result.value = undefined
   error.value = ''
@@ -77,7 +87,7 @@ function apply() {
   if (props.immediate) {
     if (!preview.value[0]) return
     emit('fill', preview.value[0].modules)
-  } else emit('choose', slots.value)
+  } else emit('choose', slots.value, replace.value)
   show.value = false
 }
 </script>
@@ -94,6 +104,10 @@ function apply() {
       <p class="source" :title="result.status.version || undefined">
         {{ result.status.source === 'remote' ? '已同步' : '内置方案' }}<template v-if="weeklyCount"> · {{ weeklyCount }} 套整周计划</template> · 其余参数沿用账号常用配置
       </p>
+      <div v-if="weekly && !immediate" class="apply-mode" role="group" aria-label="套用方式">
+        <label><input type="radio" v-model="replace" :value="false">追加到当前草稿</label>
+        <label><input type="radio" v-model="replace" :value="true">替换当前账号整周草稿</label>
+      </div>
       <div class="picker">
         <div class="choices" role="group" aria-label="选择预设">
           <button v-for="item in choices" :key="item.id" type="button"
@@ -103,7 +117,7 @@ function apply() {
         </div>
         <div class="preview">
           <b>{{ immediate ? '仅本次' : weekly ? '周一至周日' : selected.parts[0].weekdays.map(d => dayLabels[d-1]).join('、') }}
-            <template v-if="draft && !immediate"> · {{ slots.length ? '追加 ' + slots.length + ' 个手动时段' : '已有安排' }}</template>
+            <template v-if="draft && !immediate"> · {{ slots.length ? (replace ? '替换为 ' : '追加 ') + slots.length + ' 个手动时段' : '已有安排' }}</template>
           </b>
           <small class="mobile-audience">{{ selected.audience }}</small>
           <p>{{ selected.description }}</p>
@@ -121,7 +135,10 @@ function apply() {
             </label>
             <div v-if="preview.length" :key="day" class="details">
               <section v-for="slot in preview" :key="slot.id">
-                <b v-if="preview.length > 1">{{ slot.name }}</b>
+                <b v-if="weekly" class="slot-estimate">
+                  <span v-if="daily.length > 1">{{ slot.modules.length === 1 ? '错峰排球' : '日常' }}</span>
+                  约 {{ duration(slot) }}
+                </b>
                 <ol>
                   <li v-for="item in slot.modules" :key="item.id">
                     <ModuleIcon :kind="item.kind"/>
@@ -129,6 +146,7 @@ function apply() {
                       <b>{{ definitions[item.kind].name }}</b>
                       <small>{{ item.kind === 'redeem' ? '检查可用兑换码，无待领码时跳过' : moduleSummary(item, definitions[item.kind]) }}</small>
                       <small v-if="item.kind === 'stamina'">本轮体力预算 {{ item.params.stamina_budget }}</small>
+                      <small v-if="weekly && item.kind === 'city_vitality'">自动配队 · 最长 {{ item.params.city.max_minutes }} 分钟 · 余额为 0 时跳过</small>
                     </div>
                   </li>
                 </ol>
@@ -142,10 +160,11 @@ function apply() {
       <div class="safety" role="status">
         <template v-if="immediate">只填入当前预览的一个时段。确认执行前可修改，不会变更周计划。</template>
         <template v-else>
-          <div v-if="draft?.skipped.length">{{ draft.skipped.map(d => dayLabels[d-1]).join('、') }}已有{{ weekly ? '日常' : '同一时段' }}，本次跳过。如需更换，请先移除旧时段。</div>
+          <div v-if="draft?.skipped.length">{{ draft.skipped.map(d => dayLabels[d-1]).join('、') }}已有{{ weekly ? '日常' : '同一时段' }}，本次跳过。{{ weekly ? '如需更换，请选择替换整周草稿。' : '' }}</div>
           <div v-if="draft?.leagueDay">{{ dayLabels[draft.leagueDay-1] }}已有周常联赛，本次不重复添加排球。</div>
           <div v-if="overlapping">{{ overlapping }}还有其他时段，请错峰执行。</div>
-          保留原有排班。只改草稿，不会自动保存或运行。
+          <div v-if="replace">将移除当前账号整周的 {{ week.slots.length }} 个原有时段及其定时。</div>
+          <template v-else>保留原有排班。</template>仅修改当前账号草稿，保存周计划后生效。
         </template>
       </div>
     </template>
@@ -153,7 +172,7 @@ function apply() {
     <template #footer>
       <div class="controls">
         <NButton @click="show = false">取消</NButton>
-        <NButton type="primary" :disabled="disabled || !slots.length" @click="apply">{{ immediate ? '填入临时清单' : '追加到周计划草稿' }}</NButton>
+        <NButton type="primary" :disabled="disabled || !slots.length" @click="apply">{{ immediate ? '填入临时清单' : replace ? '替换整周草稿' : '追加到周计划草稿' }}</NButton>
       </div>
     </template>
   </NModal>
@@ -170,6 +189,10 @@ function apply() {
 small,.source,.safety,.preview p { color:var(--muted); font-size:13px; line-height:1.6; overflow-wrap:anywhere; }
 small { display:block; margin-top:3px; }
 .source { margin:0 0 14px; }
+.apply-mode { display:flex; flex-wrap:wrap; gap:6px 18px; margin-bottom:14px; }
+.apply-mode label { display:flex; align-items:center; gap:5px; cursor:pointer; font-size:13px; }
+.apply-mode input { margin:0; accent-color:var(--accent); }
+.slot-estimate span { margin-right:6px; }
 .target { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:8px; margin:10px 0; }
 .preview { overflow-wrap:anywhere; }
 .preview p { margin:5px 0 12px; }
