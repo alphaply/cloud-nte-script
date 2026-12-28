@@ -8,7 +8,26 @@ from cloud_nte.game.modules.city.city_performance import (
     business_stars,
     estimate_700,
     settlement_stars,
+    single_vitality_icon,
 )
+
+
+@pytest.mark.parametrize("height", [720, 1080, 1440])
+def test_only_one_gold_bolt_with_two_colour_orbit_is_accepted(height):
+    pixels = np.zeros((1080, 1920, 3), np.uint8)
+
+    def seen():
+        return single_vitality_icon(SimpleNamespace(
+            pixels=cv2.resize(pixels, (height * 16 // 9, height)),
+        ))
+
+    pixels[884:899, 1167:1182] = (60, 210, 255)
+    assert not seen()
+    pixels[890:899, 1155:1164] = (160, 64, 230)
+    pixels[899:906, 1182:1193] = (230, 130, 65)
+    assert seen()
+    pixels[870:930, 1050:1110] = pixels[870:930, 1145:1205]
+    assert not seen()
 
 
 @pytest.mark.parametrize("height", [720, 1080, 1440])
@@ -39,7 +58,7 @@ def test_all_three_settlement_positions_are_required(count):
 def test_zero_vitality_estimate_discloses_assumed_cost_and_full_cycle():
     receipt = dict(stars=3, cost=0, zero_vitality_probe=True, cycle_seconds=30)
     estimate = estimate_700([receipt])
-    assert estimate["rounds"] == 117 and estimate["minutes"] == 58.5
+    assert estimate["rounds"] == 39 and estimate["minutes"] == 19.5
     assert estimate["cost_measured"] is False
     assert estimate_700([{**receipt, "stars": 2}]) is None
     measured = estimate_700([{**receipt, "zero_vitality_probe": False, "cost": 6}])

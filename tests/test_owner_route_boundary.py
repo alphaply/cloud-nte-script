@@ -2,12 +2,11 @@
 
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
 from cloud_nte.game.common import movement
-from cloud_nte.game.common.minimap import map_legacy_minimap_bounds, map_legacy_minimap_point
 from cloud_nte.game.common.visual import TextHit, VisualGame
 from cloud_nte.game.modules.city import city
 from cloud_nte.game.modules.daily import fountain
@@ -78,16 +77,57 @@ async def test_only_owner_two_legs_opt_in_without_extending_motion_limits(monkey
     monkeypatch.setattr(movement, "align_landmark", alignment)
     walk = AsyncMock()
     monkeypatch.setattr(city, "walk_to", walk)
-    game = SimpleNamespace(find=AsyncMock(return_value=True), capture_evidence=AsyncMock())
+    game = SimpleNamespace(
+        find=AsyncMock(return_value=True), capture_evidence=AsyncMock(), wait_map=AsyncMock(),
+        browser=SimpleNamespace(input=SimpleNamespace(hold=AsyncMock())),
+    )
     await city.navigate_owner_cafe(game)
     walk.assert_awaited_once()
     assert walk.await_args.kwargs['arrival_tolerance'] == 1
-    assert walk.await_args.kwargs['motion_limit'] == 15
-    assert walk.await_args.args[2] == map_legacy_minimap_bounds(*BOUNDS)
-    alignment.assert_awaited_once_with(game, 'minimap_tower', map_legacy_minimap_point(88, 142.5))
+    assert walk.await_args.kwargs["motion_limit"] == 15
+    # Dec 28: the tower moves left to x=115, then only y changes while climbing.
+    bounds = walk.await_args.args[2]
+    hit = TextHit("minimap_tower", .97, 121/1920, 173.5/1080, .01, .02)
+    assert fountain.in_box(hit, bounds, tolerance=1)
+    planter = TextHit("minimap_tower", .97, 124/1920, 172.5/1080, .01, .02)
+    assert not fountain.in_box(planter, bounds, tolerance=1)
+    assert bounds[0] - 1 > 116
+    alignment.assert_awaited_once_with(game, "minimap_tower", (113, 163.5), tolerance=1)
+    game.browser.input.hold.assert_awaited_once_with("w", 0.55)
 
 
-@pytest.mark.parametrize("code", ["route_stalled", "route_landmark_missing", "account_in_use"])
+@pytest.mark.parametrize("entry_step", [4, None])
+async def test_door_probes_stop_immediately_on_cafe_hud_or_at_limit(monkeypatch, entry_step):
+    monkeypatch.setattr(city, "teleport_owner_tower", AsyncMock())
+    monkeypatch.setattr(city, "recenter", AsyncMock())
+    monkeypatch.setattr(city, "walk_to", AsyncMock())
+    monkeypatch.setattr(movement, "align_landmark", AsyncMock())
+    monkeypatch.setattr(city, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    controls = SimpleNamespace(hold=AsyncMock())
+
+    async def find(label, *args, **kwargs):
+        if label == "库存":
+            assert kwargs["fresh"]
+            return controls.hold.await_count >= 2
+        assert label == "收入"
+        return controls.hold.await_count == entry_step
+
+    game = SimpleNamespace(
+        browser=SimpleNamespace(input=controls), find=find,
+        wait_map=AsyncMock(), capture_evidence=AsyncMock(),
+    )
+    if entry_step:
+        await city.navigate_owner_cafe(game)
+        game.capture_evidence.assert_awaited_once_with("owner_cafe_entered")
+    else:
+        with pytest.raises(TaskError) as error:
+            await city.navigate_owner_cafe(game)
+        assert error.value.code == "owner_door_unconfirmed"
+        game.capture_evidence.assert_not_awaited()
+    assert controls.hold.await_args_list == [call("w", 0.55)] * (entry_step or 6)
+
+
+@pytest.mark.parametrize("code", ["route_stalled", "route_timeout", "route_landmark_missing", "account_in_use"])
 async def test_stall_checks_for_wall_without_restarting_or_entering(monkeypatch, code):
     from cloud_nte.game.modules.overworld import overworld_field
 
@@ -103,7 +143,7 @@ async def test_stall_checks_for_wall_without_restarting_or_entering(monkeypatch,
     with pytest.raises(TaskError) as error:
         await city.navigate_owner_cafe(game)
     assert error.value.code == code
-    assert release.await_count == int(code == "route_stalled")
+    assert release.await_count == int(code in {"route_stalled", "route_timeout"})
     walk.assert_awaited_once()
     align.assert_not_awaited()
 

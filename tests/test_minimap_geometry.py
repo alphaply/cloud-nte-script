@@ -99,17 +99,17 @@ async def test_tower_on_downsampled_rotation_09(width):
 
 
 @pytest.mark.parametrize(
-    "centers,expected",
-    [([152], 1), ([100], 0), ([152, 206], 0)],
+    "centers,top,expected",
+    [([152], 139, 1), ([128], 152, 1), ([120], 156, 1), ([100], 139, 0), ([152, 206], 139, 0)],
 )
 @pytest.mark.parametrize("width", [1280, 1920, 2560])
-async def test_cafe_tower_fragment_requires_unique_position_by_player(centers, expected, width):
+async def test_cafe_tower_fragment_requires_unique_position_by_player(centers, top, expected, width):
     # The player arrow covers the right of the tower leaving only 17 of 36 columns.
     icon = cv2.imread(str(Path("src/cloud_nte/game/assets/minimap_tower.png")))
     icon = cv2.resize(icon, (36, 37))
     pixels = np.zeros((1080, 1920, 3), np.uint8)
     for x in centers:
-        pixels[139:176, x - 18 : x - 1] = icon[:, :17]
+        pixels[top:top + 37, x - 18 : x - 1] = icon[:, :17]
     height = width * 9 // 16
     resized = cv2.resize(pixels, (width, height), interpolation=cv2.INTER_AREA)
     frame = SimpleNamespace(pixels=resized, width=width, height=height)
@@ -117,7 +117,9 @@ async def test_cafe_tower_fragment_requires_unique_position_by_player(centers, e
     hits = await VisualGame.markers(game, "minimap_tower", MINIMAP)
     assert len(hits) == expected
     if expected:
-        assert (hits[0].x * 1920, hits[0].y * 1080) == pytest.approx((152, 157.5), abs=1)
+        assert (hits[0].x * 1920, hits[0].y * 1080) == pytest.approx(
+            (centers[0], top + 18.5), abs=1
+        )
 
 
 @pytest.mark.parametrize("direction", [-1, 1])

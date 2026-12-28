@@ -35,6 +35,23 @@ def configured(**changes):
     return RoutineConfig(city={"afk_build_ready": True, **changes})
 
 
+@pytest.mark.parametrize("still_list,recovered", [(True, True), (True, False), (False, False)])
+async def test_dropped_stage_click_only_reselects_on_verified_list(still_list, recovered):
+    game = game_stub()
+    game.ctx.ocr_profile = "low_cpu"
+    game.find.side_effect = [True, True, still_list, still_list]
+    target, previous = [hit("1-1 新品练习I")], [hit("1-5 咖啡机关枪")]
+    game.texts.side_effect = [target, previous, target, target if recovered else previous]
+    if recovered:
+        await city.select_owner_stage(game)
+    else:
+        with pytest.raises(TaskError) as error:
+            await city.select_owner_stage(game)
+        assert error.value.code == "owner_stage_unconfirmed"
+    assert game.tap.await_count == (2 if still_list else 1)
+    game.click_text.assert_not_awaited()
+
+
 async def test_owner_benchmark_counts_ten_consecutive_rounds(monkeypatch):
     game = game_stub()
     now = 0
@@ -230,6 +247,7 @@ def setup_round(monkeypatch, *, before=4, after=0, reward=True):
     from cloud_nte.game.modules.city import city_performance
 
     monkeypatch.setattr(city_performance, "settlement_stars", lambda _: 3)
+    monkeypatch.setattr(city_performance, "single_vitality_icon", lambda _: True)
     monkeypatch.setattr(city, "require_stage", AsyncMock())
     monkeypatch.setattr(city, "read_vitality", AsyncMock(side_effect=[before, before, after]))
     monkeypatch.setattr(city, "require_afk_staff", AsyncMock(return_value=["白藏", "海月", "早雾"]))
@@ -293,13 +311,53 @@ async def test_no_reward_popup_records_consumption_and_never_retries(monkeypatch
     game.ctx.emit.assert_not_called()
 
 
-async def test_changed_cost_does_not_claim(monkeypatch):
+@pytest.mark.parametrize("cost", [0, 5])
+async def test_out_of_range_cost_does_not_claim(monkeypatch, cost):
     game = setup_round(monkeypatch)
-    game.texts.return_value = [hit("3")]
+    game.texts.return_value = [hit(str(cost))]
     with pytest.raises(TaskError) as error:
         await city.owner_round(game, 4)
     assert error.value.code == "owner_cost_unconfirmed"
     assert [call.args[0] for call in game.click_text.call_args_list] == ["开始营业"]
+
+
+@pytest.mark.parametrize("before,cost,extra", [
+    (140, 18, None), (178, 36, 18), (34, 34, 16), (14, 14, None), (8, 8, None), (3, 3, None),
+])
+async def test_owner_cost_is_the_full_price_including_event_extra(monkeypatch, before, cost, extra):
+    game = setup_round(monkeypatch, before=before, after=before - cost, reward=not extra)
+    game.ctx.ocr_profile = "low_cpu" if extra else "balanced"
+    event = [hit(f"活力焕能活动期间，活力消耗效率提升至2倍，额外消耗{extra}体力，总计获得{cost}000方斯")]
+    game.texts.side_effect = [[hit(str(cost))], event if extra else []]
+    result = await city.owner_round(game, before, minimum_stars=3)
+    assert result["cost"] == cost == before - result["after"]
+    assert result["reward_verified"]
+    if extra:
+        assert result["vitality_multiplier"] == 2
+        assert result["extra_cost"] == extra and result["base_cost"] == 18
+        game.dismiss_reward.assert_not_awaited()
+    assert [c.args[0] for c in game.click_text.await_args_list] == ["开始营业", "领取"]
+
+
+@pytest.mark.parametrize("price,allowed", [(18, True), (61, False)])
+async def test_obscured_settlement_counter_uses_bounded_launch_balance(monkeypatch, price, allowed):
+    game = setup_round(monkeypatch)
+    city.read_vitality.side_effect = [100, TaskError("city_vitality_unreadable", "遮挡"), 100 - price]
+    game.texts.return_value = [hit(str(price))]
+    if allowed:
+        assert (await city.owner_round(game, 100))["cost"] == price
+    else:
+        with pytest.raises(TaskError, match="单一都市活力"):
+            await city.owner_round(game, 100)
+        game.click_text.assert_awaited_once_with("开始营业", city.START)
+
+
+async def test_wrong_currency_is_not_claimed(monkeypatch):
+    game = setup_round(monkeypatch)
+    monkeypatch.setattr(city_performance, "single_vitality_icon", lambda _: False)
+    with pytest.raises(TaskError, match="单一都市活力"):
+        await city.owner_round(game, 4)
+    game.click_text.assert_awaited_once_with("开始营业", city.START)
 
 
 @pytest.mark.parametrize("width,height", [(1280, 720), (1920, 1080), (2560, 1440)])

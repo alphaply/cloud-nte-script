@@ -286,7 +286,7 @@ async def align_landmark(game, marker, target, *, tolerance=1.5, motion_limit=10
             if duration < 0.05 or time.monotonic() >= deadline:
                 raise TaskError("route_timeout", "精细对位达到上限，停止移动")
             if not await game.map_ready():
-                raise TaskError("unexpected_game_page", "对位时离开大世界")
+                await game.wait_map(timeout=3)
             await game.browser.input.hold(probe, duration)
             moved += duration
             await asyncio.sleep(0.3)
@@ -311,7 +311,7 @@ async def align_landmark(game, marker, target, *, tolerance=1.5, motion_limit=10
                 game.ctx.log("已按实际移动方向完成门口对位")
                 return
         if not await game.map_ready():
-            raise TaskError("unexpected_game_page", "对位时离开大世界")
+            await game.wait_map(timeout=3)
         delta = tuple(t - p for t, p in zip(target, current))
         key = max(
             vectors,

@@ -77,7 +77,8 @@ def detect_staff_cards(frame, catalog, hits=(), *, cache_fallback=True):
 
     pixels = cv2.resize(frame.pixels, (1920, 1080), interpolation=cv2.INTER_AREA)
     gray = cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY)
-    mask = cv2.inRange(gray, 0, 80)
+    # Keep the dark name pill separate from compressed grey card edges.
+    mask = cv2.inRange(gray, 0, 70)
     mask[:434] = mask[778:] = 0
     mask[:, :380] = mask[:, 1540:] = 0
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -119,10 +120,16 @@ def detect_staff_cards(frame, catalog, hits=(), *, cache_fallback=True):
             if cache_fallback
             else (None, 0)
         )
-        blocked = any(
-            any(word in staff_name(hit.text) for word in BLOCKED)
-            and left <= hit.x * 1920 <= left + 370
+        # Locked portraits are still colourful. The description is dimmed
+        # (91 vs 234 on the live panel), even when OCR misses the pink button.
+        dimmed = np.median(gray[top + 12 : top + 40, left + 260 : left + 350]) < 150
+        blocked = dimmed or any(
+            left <= hit.x * 1920 <= left + 370
             and top <= hit.y * 1080 <= top + 134
+            and (
+                staff_name(hit.text) in {"激活", "未激活"}
+                or any(word in staff_name(hit.text) for word in BLOCKED)
+            )
             for hit in hits
         )
         cards.append(
@@ -302,14 +309,9 @@ async def set_staff_selected(game, catalog, name, selected):
 
 
 async def ensure_afk_staff(game, *, prefer_fast=False):
-    from cloud_nte.game.modules.city.city_party import AFK_TEAMS
-
     current = await read_staff_row(game)
-    desired_cache = getattr(game, "owner_verified_staff", None)
-    if current and (
-        set(current) == set(desired_cache or [])
-        or (choose_staff(current) and (not prefer_fast or set(current) == set(AFK_TEAMS[0])))
-    ):
+    # Fast-team priority applies when assembling a team. Keep a working trio.
+    if choose_staff(current):
         return sorted(current)
     try:
         async with asyncio.timeout(120):
@@ -356,7 +358,6 @@ async def ensure_afk_staff(game, *, prefer_fast=False):
                 )
             save_catalog(game, catalog)
             game.ctx.log("店长挂机雇员已核对：" + "、".join(confirmed))
-            game.owner_verified_staff = confirmed
             return sorted(confirmed)
     except TimeoutError as error:
         await game.capture_evidence("owner_staff_timeout")

@@ -6,10 +6,9 @@ import time
 from dataclasses import asdict
 from uuid import uuid4
 
-from cloud_nte.game.common.minimap import map_legacy_minimap_bounds, map_legacy_minimap_point
 from cloud_nte.game.common.parsing import integer_amount
 from cloud_nte.game.common.results import complete, skip
-from cloud_nte.game.common.visual import normalized_text
+from cloud_nte.game.common.visual import low_cpu, normalized_text
 from cloud_nte.game.modules.daily.daily import open_city
 from cloud_nte.game.modules.daily.fountain import recenter, walk_to
 from cloud_nte.runtime.browser import TaskError
@@ -24,8 +23,9 @@ BUSINESS_STAGE = (0.787, 0.02, 0.20, 0.32)
 SETTLEMENT_STAGE = (0.29, 0.15, 0.42, 0.4)
 SETTLEMENT_NAME = (0.435, 0.286, 0.13, 0.054)
 CLAIM = (0.53, 0.74, 0.15, 0.07)
-# The vitality icon ends at x=1199. Keep it out of the one-digit cost crop.
+# The vitality icon ends at x=1199. Keep it out of the price crop.
 COST = (1200 / 1920, 870 / 1080, 45 / 1920, 60 / 1080)
+EVENT = (0.16, 0.125, 0.68, 0.08)
 
 
 def stage_one(text):
@@ -96,8 +96,15 @@ async def select_owner_stage(game):
             if hit.score >= 0.85 and stage_one(hit.text)
         ]
         if len(rows) == 1:
-            await game.tap(rows[0].x, rows[0].y)
-            await require_stage(game, STAGE_HEADER)
+            # A dropped list click can leave 1-5 selected. Only the stage
+            # selector, never a start or claim, may use the second attempt.
+            await game.tap(rows[0].x, rows[0].y, press_ms=220 if low_cpu(game) else None)
+            try:
+                await require_stage(game, STAGE_HEADER)
+            except TaskError as error:
+                if attempt or error.code != "owner_stage_unconfirmed" or not await selection_ready(game):
+                    raise
+                continue
             return
         if not attempt:
             await game.scroll(-1200, x=0.09, y=0.5)
@@ -155,10 +162,12 @@ async def navigate_owner_cafe(game, *, stop_at_door=False):
     await teleport_owner_tower(game)
     await recenter(game)
     try:
+        # Measured tower centres on the 1080p HUD. Turn after clearing
+        # the planter (x=124), before reaching the climbable wall (x=115).
         await walk_to(
             game,
             "minimap_tower",
-            map_legacy_minimap_bounds(93, 157, 99, 163),
+            (118, 172, 120, 176),
             "a",
             motion_limit=15,
             missing_limit=4,
@@ -166,7 +175,7 @@ async def navigate_owner_cafe(game, *, stop_at_door=False):
             arrival_tolerance=1,
         )
     except TaskError as error:
-        if error.code == "route_stalled":
+        if error.code in {"route_stalled", "route_timeout"}:
             # The side wall can trigger climbing. Drop only on a verified HUD,
             # and never treat recovery as arrival at the door.
             from cloud_nte.game.modules.overworld.overworld_field import release_wall
@@ -176,23 +185,20 @@ async def navigate_owner_cafe(game, *, stop_at_door=False):
     await recenter(game)
     from cloud_nte.game.common.movement import align_landmark
 
-    await align_landmark(game, "minimap_tower", map_legacy_minimap_point(88, 142.5))
+    await align_landmark(game, "minimap_tower", (113, 163.5), tolerance=1)
     if stop_at_door:
         await game.browser.input.release()
         await game.capture_evidence("owner_door_approach")
         return
-    for pulse in range(7):
+    for _ in range(6):
+        await game.wait_map(timeout=3)
+        await game.browser.input.hold("w", 0.55)
+        await asyncio.sleep(0.3)
         if await game.find("库存", (0.26, 0.02, 0.16, 0.07), fresh=True) and await game.find(
             "收入", (0.43, 0.02, 0.1, 0.07)
         ):
             await game.capture_evidence("owner_cafe_entered")
             return
-        if pulse == 6:
-            break
-        await game.wait_map(timeout=3)
-        await game.browser.input.hold("w", 0.5)
-        game.current = None
-        await asyncio.sleep(0.2)
     raise TaskError("owner_door_unconfirmed", "未确认进入一咖舍，已停止移动")
 
 
@@ -202,32 +208,17 @@ async def open_owner_selection(game):
     interaction = await owner_interaction(game)
     if not interaction:
         await navigate_owner_cafe(game)
-        # Observed inside route: stop in front of the counter, take its left
-        # aisle, then approach the interaction. Each leg ends on a fresh marker.
-        for key, bounds in (
-            ("w", (80, 147.5, 81, 149)),
-            ("a", (82, 150.5, 83, 152)),
-            ("w", (77, 152.5, 78, 154)),
-        ):
-            interaction = await owner_interaction(game)
-            if interaction:
-                break
-            await walk_to(
-                game,
-                "minimap_tower",
-                map_legacy_minimap_bounds(*bounds),
-                key,
-                motion_limit=3,
-                arrival_tolerance=0.5,
-                fine_distance=8,
-                fine_step_seconds=0.15,
-                route_label="柜台过道",
-            )
+        # Stop against the counter, take its left aisle, then turn right.
+        for key, seconds in (("w", 0.8), ("a", 0.95), ("w", 0.95), ("d", 0.65)):
+            await game.browser.input.hold(key, seconds)
+            await asyncio.sleep(0.25)
+        await asyncio.sleep(0.3)
         interaction = await owner_interaction(game)
     if not interaction:
         raise TaskError("owner_counter_missing", "未确认店长特供交互，已停止移动")
     await game.browser.input.key_down("Alt")
     try:
+        await asyncio.sleep(0.2)  # Let the cloud cursor unlock before moving it.
         await game.tap(interaction.x, interaction.y, settle=2)
     finally:
         await game.browser.input.key_up("Alt")
@@ -371,6 +362,51 @@ async def owner_round(
         launch_started=launch_started)
 
 
+def vitality_event(hits, cost):
+    text = "".join(normalized_text(hit.text) for hit in hits)
+    boost = re.search(r"消耗效率提升至(\d+)倍", text)
+    extra = re.search(r"额外消耗(\d+)", text)
+    details = {}
+    if boost:
+        details["vitality_multiplier"] = int(boost[1])
+    if extra and int(extra[1]) <= cost:
+        details["extra_cost"] = int(extra[1])
+        details["base_cost"] = cost - int(extra[1])
+    return details
+
+
+async def settlement_cost(game, before):
+    from cloud_nte.game.modules.city.city_performance import single_vitality_icon
+
+    try:
+        balance = await read_vitality(game, fresh=False)
+    except TaskError as error:
+        if error.code != "city_vitality_unreadable" or not before:
+            raise
+        # The round already verified the counter at launch. The overlay can
+        # hide it here. Keep the pre-round bound and reconcile after claiming.
+        limit = min(before, 60)
+    else:
+        if balance != before:
+            raise TaskError("city_vitality_changed", "结算前都市活力已变化，未点击领取")
+        limit = balance
+    costs = [
+        amount
+        for hit in await game.texts(COST)
+        if hit.score >= 0.85 and (amount := integer_amount(hit.text)) is not None
+    ]
+    frame = await game.frame()
+    minimum = 1 if before else 0  # Only the zero-balance diagnostic may submit 0.
+    if (
+        len(costs) != 1
+        or not minimum <= costs[0] <= limit
+        or frame.stale
+        or not single_vitality_icon(frame)
+    ):
+        raise TaskError("owner_cost_unconfirmed", "未确认单一都市活力及本轮标价，未点击领取")
+    return costs[0]
+
+
 async def settle_owner_round(
     game, round_details, *, round_number=1, minimum_stars=1, cycle_started=None, launch_started=None,
 ):
@@ -402,18 +438,10 @@ async def settle_owner_round(
             "本轮未确认三星，停止领取和下一轮营业",
             details={"stars": stars, "progress": round_details},
         )
-    if await read_vitality(game, fresh=False) != before:
-        raise TaskError("city_vitality_changed", "结算前都市活力已变化，未点击领取")
-    costs = [
-        amount
-        for hit in await game.texts(COST)
-        if hit.score >= 0.85 and (amount := integer_amount(hit.text)) is not None
-    ]
-    if len(costs) != 1 or costs[0] not in {min(before, value) for value in (2, 4, 6)}:
-        raise TaskError("owner_cost_unconfirmed", "未确认本轮结算消耗，未点击领取")
+    cost = await settlement_cost(game, before)
     await game.capture_evidence(f"owner_settlement_{round_number}", fresh=False)
     round_details = {
-        **round_details, "cost": costs[0], "stars": stars,
+        **round_details, "cost": cost, "stars": stars,
     }
     if stars == 3 and launch_started is not None:
         round_details["settlement_stars_seconds"] = round(stars_seen_at - launch_started, 2)
@@ -424,17 +452,30 @@ async def settle_owner_round(
     if before > 0:
         submission = {"id": uuid4().hex, "number": round_number, "round": round_details, "reward_seen": False}
         await save_owner_reward(game, submission)
+    if low_cpu(game):
+        # Allow the result transition to finish before the single claim.
+        await asyncio.sleep(0.4)
     await game.click_text("领取", CLAIM)
     reward_seen = False
+    event = {}
     deadline = time.monotonic() + 25
     while time.monotonic() < deadline:
         reward_popup = await game.find(["获得物品", "获得道具"], (0.2, 0.12, 0.6, 0.5), fresh=True)
+        # The event can show a brief receipt directly over the stage list.
+        if before and not event:
+            event = vitality_event(await game.texts(EVENT), cost)
+            if event:
+                round_details.update(event)
+                game.ctx.log(
+                    f"活力焕能：标价 {cost}，倍率 {event.get('vitality_multiplier', '未知')}，"
+                    f"已含额外消耗 {event.get('extra_cost', '未知')}"
+                )
+        if not reward_seen and (reward_popup or event):
+            reward_seen = True
+            if submission:
+                submission = {**submission, "reward_seen": True}
+                await save_owner_reward(game, submission)
         if reward_popup:
-            if not reward_seen:
-                reward_seen = True
-                if submission:
-                    submission = {**submission, "reward_seen": True}
-                    await save_owner_reward(game, submission)
             try:
                 await game.capture_evidence(f"owner_reward_{round_number}")
             except OSError:
@@ -442,11 +483,11 @@ async def settle_owner_round(
             await game.dismiss_reward()
         if await selection_ready(game, fresh=bool(reward_popup)):
             after = await read_vitality(game, fresh=False)
-            if before - after != costs[0]:
+            if before - after != cost:
                 raise TaskError(
                     "owner_claim_unconfirmed",
                     "领取后都市活力变化未与结算消耗一致，停止重复领取",
-                    details={"before": before, "after": after, "cost": costs[0]},
+                    details={"before": before, "after": after, "cost": cost},
                 )
             finished = time.monotonic()
             receipt = {**round_details, "after": after, "settlement_verified": True,

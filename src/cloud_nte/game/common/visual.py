@@ -504,13 +504,13 @@ class VisualGame:
                 center = LEGACY_MINIMAP_CENTER if factor == 1 else MINIMAP_CENTER
                 radius_scale = 1 if factor == 1 else MINIMAP_SCALE
                 if name == "minimap_tower" and factor == MINIMAP_ICON_SCALE:
-                    # On the first cafe leg the arrow obscures the right of the
-                    # tower. Only accept the exposed half near that overlap.
+                    # The arrow and then the cafe marker overlap the right of
+                    # the tower all the way to the turn towards the door.
                     part = template[:, : round(w * 16 / 36)]
                     scores = cv2.matchTemplate(roi, part, cv2.TM_CCOEFF_NORMED)
                     _, peak, _, (px, py) = cv2.minMaxLoc(scores)
                     cx, cy = left + px + w / 2, top + py + h / 2
-                    if not (peak >= 0.93 and 130 <= cx / scale <= 165 and 148 <= cy / scale <= 172):
+                    if not (peak >= 0.93 and 110 <= cx / scale <= 165 and 148 <= cy / scale <= 178):
                         continue
                     scores[
                         max(0, py - h // 2) : py + h // 2 + 1,

@@ -125,6 +125,25 @@ def test_locked_or_greyscale_card_is_not_a_selectable_candidate():
     assert not next(card for card in cards if card.name == "薄荷").available
 
 
+@pytest.mark.parametrize("dimmed", [False, True])
+def test_activation_card_skipped_even_if_button_ocr_is_missing(dimmed):
+    frame, hits = replay("current")
+    hits = [h for h in hits if h.text != "薄荷"]
+    hits.append(TextHit("达芙蒂尔", .99, 560 / 1920, 468 / 1080, .05, .02))
+    # Reproduce the Dec 28 panel: a colourful portrait with a pink button,
+    # dark description background and a perfectly legible name.
+    frame.pixels[521:550, 401:501] = (165, 98, 255)
+    if dimmed:
+        frame.pixels[439:571, 642:750] = 91
+        cv2.rectangle(frame.pixels, (514, 442), (748, 569), (78, 78, 78), 2)
+    else:
+        hits.append(TextHit("激活", .99, 451 / 1920, 535 / 1080, .04, .02))
+    cards = ui.detect_staff_cards(frame, catalog(), hits)
+    assert not next(c for c in cards if c.name == "达芙蒂尔").available
+    names = [c.name for c in cards if c.available and c.name] + ["安魂曲", "白藏", "娜娜莉", "海月"]
+    assert ui.choose_staff(names, prefer_fast=True) == ("白藏", "娜娜莉", "海月")
+
+
 def setup_ui(monkeypatch, tmp_path, current=("薄荷", "早雾", "海月"), *, ignore_input=False):
     frame, _ = replay("current")
     state = {"current": list(current), "confirmed": False}
@@ -181,9 +200,10 @@ def setup_ui(monkeypatch, tmp_path, current=("薄荷", "早雾", "海月"), *, i
     return game, state
 
 
-async def test_supported_team_is_preserved_without_opening_selection(monkeypatch, tmp_path):
+@pytest.mark.parametrize("prefer_fast", [False, True])
+async def test_supported_team_is_preserved_without_opening_selection(monkeypatch, tmp_path, prefer_fast):
     game, _ = setup_ui(monkeypatch, tmp_path, ("白藏", "娜娜莉", "海月"))
-    assert await ui.ensure_afk_staff(game) == sorted(["白藏", "娜娜莉", "海月"])
+    assert await ui.ensure_afk_staff(game, prefer_fast=prefer_fast) == sorted(["白藏", "娜娜莉", "海月"])
     game.tap.assert_not_awaited()
     game.click_text.assert_not_awaited()
 

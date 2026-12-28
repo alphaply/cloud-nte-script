@@ -123,11 +123,14 @@ async def test_door_alignment_uses_measured_axes_for_different_speeds(monkeypatc
     controls = SimpleNamespace(hold=AsyncMock(side_effect=hold))
     game = SimpleNamespace(
         markers=markers,
-        map_ready=AsyncMock(return_value=True),
+        map_ready=AsyncMock(return_value=False),
+        wait_map=AsyncMock(),
         browser=SimpleNamespace(input=controls),
         ctx=SimpleNamespace(log=Mock()),
     )
     await movement.align_landmark(game, "minimap_tower", (88, 142.5))
+    assert game.wait_map.await_count == controls.hold.await_count
+    game.wait_map.assert_awaited_with(timeout=3)
     assert movement.math.dist(position, (88, 142.5)) <= 1.5
     assert sum(c.args[1] for c in controls.hold.call_args_list) <= 10
 
