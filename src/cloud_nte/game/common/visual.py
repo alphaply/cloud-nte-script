@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 Region = tuple[float, float, float, float]
 FULL: Region = (0, 0, 1, 0.98)  # Exclude the bottom game UID from normal OCR.
 GUIDE_TITLE: Region = (0.04, 0, 0.25, 0.12)
+GUIDE_ACTIVITY: Region = (0.13, 0.20, 0.19, 0.10)
 GUIDE_DOMAIN_TABS: Region = (0.10, 0.075, 0.88, 0.125)
 GUIDE_CLOSE: Region = (0.926, 0.022, 0.057, 0.080)
 REWARD_TITLES = ["获得物品", "获得奖励", "奖励获得", "获得道具"]
@@ -930,6 +931,28 @@ class VisualGame:
             "domains": ["经验及甲硬币", "异象巡礼"],
         }
         if page == "domains":
+            # The guide can still show activity after the sidebar tap. As in
+            # the rail guide, require two advancing frames before reselecting.
+            previous_frame = None
+            for attempt in range(3):
+                if attempt:
+                    await asyncio.sleep(0.6)
+                if await self.find(expected[page], GUIDE_DOMAIN_TABS, fresh=True, contains=True):
+                    return
+                frame = self.current
+                if (
+                    frame.stale
+                    or frame.video_frames is None
+                    or not await self.find("探索指南", GUIDE_TITLE, score=0.9)
+                    or not await self.find("活跃度", GUIDE_ACTIVITY, score=0.85)
+                ):
+                    previous_frame = None
+                    continue
+                if previous_frame is not None and frame.video_frames > previous_frame:
+                    self.ctx.log("探索指南仍在活跃度页，重新选择副本页")
+                    await self.tap(0.055, anchors[page], settle=0.35)
+                    break
+                previous_frame = frame.video_frames
             await self.wait_text(expected[page], GUIDE_DOMAIN_TABS, contains=True)
         else:
             await self.wait_text(expected[page], contains=True)

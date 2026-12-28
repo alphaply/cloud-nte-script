@@ -859,9 +859,13 @@ async def test_weekly_advances_rankings_promotion_and_bracket_before_lineup(monk
 
 async def test_return_from_weekly_placement_banner_checks_rewards_before_tapping(monkeypatch):
     monkeypatch.setattr(task, "leave_settlement", AsyncMock())
-    banner = SimpleNamespace(x=.45, y=.38)
-    game = SimpleNamespace(find=AsyncMock(side_effect=[banner, True, banner, None]),
-                           tap=AsyncMock(), ensure_map=AsyncMock())
+    monkeypatch.setattr(task, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    banner = SimpleNamespace(text="获得亚军", x=.45, y=.38)
+    game = SimpleNamespace(
+        find=AsyncMock(side_effect=[banner, True, None, banner, None, banner, None]),
+        current=SimpleNamespace(stale=False, video_frames=1),
+        tap=AsyncMock(), ensure_map=AsyncMock(),
+    )
     await task.return_from_match(game, "weekly_finished")
     await task.return_from_match(game, "weekly_finished")
     game.tap.assert_awaited_once_with(.45, .38, settle=.8)

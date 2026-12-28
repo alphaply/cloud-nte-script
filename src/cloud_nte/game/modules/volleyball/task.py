@@ -76,13 +76,41 @@ async def leave_settlement(game):
         await game.tap(leave.x, leave.y, settle=1.2)
 
 
+async def weekly_placement(game, *, fresh=False):
+    title = await game.find(list(WEEK_PLACEMENTS), WEEK_RESULT_TITLE, fresh=fresh)
+    if title and await game.find(["世界积分", "周赛奖励"], WEEK_RESULT_REWARDS, contains=True):
+        return title
+    return None
+
+
+async def close_weekly_placement(game):
+    # Escape alone may leave the trophy on screen. Only try the clear area
+    # below it if a newer frame confirms the same placement and rewards.
+    first = None
+    for attempt in range(3):
+        title = await weekly_placement(game, fresh=True)
+        if not title or game.current.stale:
+            if first or attempt:
+                return
+            await asyncio.sleep(.35)
+            continue
+        frame = game.current
+        placement = WEEK_PLACEMENTS[normalized_text(title.text)]
+        if first is None:
+            first = placement, frame.video_frames
+            await game.tap(title.x, title.y, settle=.8)
+        elif placement != first[0] or first[1] is None:
+            return
+        elif frame.video_frames is not None and frame.video_frames > first[1]:
+            game.ctx.log("周赛名次和奖励仍可见，点击下方空白处关闭结算")
+            await game.tap(.36, .82, settle=.8)
+            return
+
+
 async def return_from_match(game, stop_reason):
     await leave_settlement(game)
     if stop_reason == "weekly_finished":
-        # The placement banner waits for a click even when Escape is sent.
-        placement = await game.find(list(WEEK_PLACEMENTS), WEEK_RESULT_TITLE, fresh=True)
-        if placement and await game.find(["世界积分", "周赛奖励"], WEEK_RESULT_REWARDS, contains=True):
-            await game.tap(placement.x, placement.y, settle=.8)
+        await close_weekly_placement(game)
     if stop_reason == "minutes":
         frame = (await game.frame(fresh=True)).pixels
         if markers(frame, "exit_1") or markers(frame, "exit_2"):
@@ -607,8 +635,7 @@ async def play_rally(game, repeat, inputs, sampler=None):
 async def weekly_completion(game):
     if await game.find(WEEK_FINISHED, contains=True):
         return "finished"
-    title = await game.find(list(WEEK_PLACEMENTS), WEEK_RESULT_TITLE)
-    if title and await game.find(["世界积分", "周赛奖励"], WEEK_RESULT_REWARDS, contains=True):
+    if title := await weekly_placement(game):
         return WEEK_PLACEMENTS[normalized_text(title.text)]
     return None
 
