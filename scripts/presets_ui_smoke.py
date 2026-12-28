@@ -96,10 +96,27 @@ def check(downloads, screenshots=None):
             choices = page.get_by_role("group", name="选择预设")
             preview = page.locator(".picker .preview")
             league = "周常联赛 · 打完本周赛程"
+
+            def check_estimates(source):
+                plans = [("PC", "10.8", "26.6", "91.4"), ("NAS", "11.4", "29.7", "98.1")]
+                for mobile in (False, True):
+                    if mobile:
+                        page.set_viewport_size({"width": 390, "height": 844})
+                    label = preview.locator(".mobile-audience") if mobile else choices.locator('[aria-pressed="true"] small')
+                    for plan, daily, sunday, total in plans:
+                        choices.get_by_text("零氪 · " + plan, exact=True).click()
+                        expect(label).to_be_visible()
+                        expect(label).to_have_text(f"周一至周六每天约 {daily} 分钟 周日约 {sunday} 分钟，全周约 {total} 分钟")
+                        expect(preview.locator("li b")).to_contain_text(["云游戏检查", "自动领兑换码", "领取邮件"])
+                        if mobile or plan == "NAS":
+                            screenshot(f"{source}-{plan.lower()}" + ("-mobile" if mobile else ""))
+                page.set_viewport_size({"width": 1340, "height": 900})
+
             button("套用推荐预设").click()
             expect(choices.locator("button")).to_have_count(4)
             expect(page.locator(".source")).to_contain_text("内置方案")
             screenshot("builtin")
+            check_estimates("builtin")
             preview.get_by_text("周日", exact=True).click()
             expect(preview).to_contain_text(league)
             button("取消").click()
@@ -114,6 +131,11 @@ def check(downloads, screenshots=None):
             view = client.get("/api/v1/catalog/presets").json()
             assert view["status"]["source"] == "remote"
             button("执行计划").click()
+            button("套用推荐预设").click()
+            expect(page.locator(".source")).to_contain_text("已同步")
+            check_estimates("synced")
+            button("取消").click()
+            expect(choices).to_have_count(0)
             expected = [
                 ("零氪 · PC", ["free-pc-daily", "free-pc-sunday"]),
                 ("零氪 · NAS", ["free-nas-daily", "free-nas-sunday"]),

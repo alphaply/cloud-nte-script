@@ -26,6 +26,14 @@ const moduleKinds = (s: WeekSlot) => s.modules.map(m => m.kind)
 const league = (s: WeekSlot) => s.modules.find(m => m.kind === 'volleyball')
 
 describe('整周推荐预设', () => {
+  it('零氪预算计入 NAS 平日查码，保留周日和 PC 估时', () => {
+    const [pc, nas] = choices
+    expect(nas.audience).toContain('周一至周六每天约 11.4 分钟')
+    expect(nas.audience).toContain('周日约 29.7 分钟，全周约 98.1 分钟')
+    expect(pc.audience).toContain('周一至周六每天约 10.8 分钟')
+    expect(pc.audience).toContain('周日约 26.6 分钟，全周约 91.4 分钟')
+  })
+
   it('只按同源 ID、星期及模块分组，兼容旧缓存、已调整顺序的目录及独立方案', () => {
     expect(choices.map(c => c.id)).toEqual(['free-pc-daily','free-nas-daily','pass-daily','city-vitality-fast'])
     expect(choices.map(c => c.parts.map(p => p.id))).toEqual([
@@ -40,6 +48,7 @@ describe('整周推荐预设', () => {
     const before = JSON.stringify(next)
     const fromCache = presetChoices(next)
     expect(fromCache.map(c => c.id)).toEqual(choices.map(c => c.id))
+    expect(fromCache[1].audience).toEqual(choices[1].audience)
     const slots = presetDraft(fromCache[1], account(), catalog, 'recommended').slots
     expect(moduleKinds(slots[0]).filter(k => k === 'redeem')).toHaveLength(1)
     expect(slots[0].modules[3].params.stamina_budget).toBe(160)
