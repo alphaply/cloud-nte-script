@@ -952,15 +952,31 @@ class AuctionSession:
 
     async def wait_for_intel(self, board, pair):
         """The CN round header changes before the assistant's reveal updates the price."""
-        if board.seconds <= 40 or board.field == "紧迫危机":
+        now = time.monotonic()
+        remaining = pair[-1].captured_at + board.seconds - now
+        if board.field == "紧迫危机":
+            # In two short R3s the estimate rose twice, first on the empty
+            # keypad and again while typing. Let the first reveal land here.
+            previous = self.log.rounds.get(2, {})
+            if not (
+                self.settings.xiaozhi_red
+                and board.round_no == 3
+                and previous.get("verified")
+                and not previous.get("late_verified")
+                and previous.get("estimate") == board.estimate
+                and 17 <= remaining <= 20
+                and 0 < now - pair[0].captured_at <= 2
+                and all(s.cropped for s in pair)
+            ):
+                return board, pair
+            delay = min(3, remaining - 15)
+        elif board.seconds > 40:
+            # A normal round starts with 47–50s and can still be animating
+            # at 42s. Even a slow first read needs a post-animation pair.
+            delay = max(0, min(8, remaining - 39))
+        else:
             return board, pair
-        # A normal round starts with 47–50s. In particular 小吱's R3
-        # reveal can still be animating at 42s on this stream. Wait once,
-        # before opening the keypad, and only re-read the unchanged round.
-        # A slow first read is still a picture of the previous estimate.
-        # Only skip optional work, never the post-animation pair.
-        remaining = pair[-1].captured_at + board.seconds - time.monotonic()
-        await asyncio.sleep(max(0, min(8, remaining - 39)))
+        await asyncio.sleep(delay)
         for _ in range(3):
             current, fresh = await self.read(scene="board")
             if current.phase == "unknown":
@@ -1022,7 +1038,9 @@ class AuctionSession:
                 self.log.rounds[board.round_no]["timing_ms"] = timing
             reds = visible_red(pair)
             tool = self.timed_tool(board, pair, reds)
-            if not tool and self.paid and board.seconds > 40:
+            if not tool and self.paid and (
+                board.seconds > 40 or (board.field == "紧迫危机" and board.round_no == 3)
+            ):
                 ready = await self.wait_for_intel(board, pair)
                 timing["intel"] = round(1000 * (time.monotonic() - ready_at))
                 if not ready:

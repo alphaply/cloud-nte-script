@@ -1730,3 +1730,91 @@ async def test_optional_loss_scan_failure_uses_fresh_exit_and_reconciles(
         after_exit=True,
         exit_card=None if auto_exit else end,
     )
+
+
+@pytest.mark.parametrize("prior,revealed", [(302_234, 305_022), (11_050, 12_021)])
+async def test_short_xiaozhi_third_round_reads_the_reveal_before_typing(
+    tmp_path, monkeypatch, prior, revealed
+):
+    from dataclasses import replace
+
+    from cloud_nte.game.modules.auction.vision import Sample, Screen
+
+    session = supervised_session(tmp_path)
+    session.settings = AuctionConfig(mode="red", assistant="小吱")
+    session.book = Mock()
+    session.next_board = AsyncMock(return_value=None)
+    session.log.rounds = {2: dict(estimate=prior, verified=True), 3: {}}
+    board = Screen(
+        "bidding",
+        "",
+        round_no=3,
+        lot="保险箱",
+        field="紧迫危机",
+        seat_no=3,
+        assets=8_305_751,
+        seconds=18,
+        estimate=prior,
+    )
+    now = time.monotonic()
+    pair = [Sample(i, now - age, str(i), [], cropped=True) for i, age in ((1, 0.71), (2, 0.10))]
+    updated = replace(board, seconds=14, estimate=revealed)
+    fresh = [replace(s, video_frames=s.video_frames + 2) for s in pair]
+    session.read = AsyncMock(side_effect=[(Screen("unknown", ""), pair), (updated, fresh)])
+    session.controls = SimpleNamespace(button=AsyncMock(), frame_rechecks=0)
+    keys = AsyncMock(return_value=(None, fresh, now + 12))
+    monkeypatch.setattr(live, "fill_price", keys)
+    wait = AsyncMock()
+    monkeypatch.setattr(live.asyncio, "sleep", wait)
+    bids = await session.play(1, board, pair, board.assets)
+    wait.assert_awaited_once()
+    assert 2 <= wait.await_args.args[0] <= 3
+    assert session.read.await_count == 2
+    assert keys.await_args.args[2:4] == (updated, fresh)
+    assert bids[0]["estimate"] == revealed
+    session.book.reserve.assert_called_once()
+    session.controls.button.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["other", "early", "changed", "unknown", "late", "budget", "slow", "full", "moved"],
+)
+async def test_short_reveal_only_on_fast_unchanged_third_round(tmp_path, monkeypatch, case):
+    from dataclasses import replace
+
+    from cloud_nte.game.modules.auction.vision import Sample, Screen
+
+    session = supervised_session(tmp_path)
+    if case != "other":
+        session.settings = AuctionConfig(mode="red", assistant="小吱")
+    session.log.rounds[2] = dict(
+        verified=case != "unknown", late_verified=case == "late", estimate=11_050
+    )
+    board = Screen(
+        "bidding",
+        "",
+        round_no=2 if case == "early" else 3,
+        lot="保险箱",
+        field="紧迫危机",
+        seat_no=3,
+        assets=8_305_751,
+        seconds=17 if case == "budget" else 18,
+        estimate=12_021 if case == "changed" else 11_050,
+    )
+    now = time.monotonic()
+    pair = [
+        Sample(1, now - (2.1 if case == "slow" else 0.7), "a", [], cropped=case != "full"),
+        Sample(2, now - 0.1, "b", [], cropped=True),
+    ]
+    wait = AsyncMock()
+    monkeypatch.setattr(live.asyncio, "sleep", wait)
+    session.read = AsyncMock(return_value=(replace(board, assets=7_000_000), pair))
+    if case == "moved":
+        with pytest.raises(TaskError, match="等待情报时席位"):
+            await session.wait_for_intel(board, pair)
+    else:
+        assert await session.wait_for_intel(board, pair) == (board, pair)
+        wait.assert_not_awaited()
+        session.read.assert_not_awaited()
+    session.game.tap.assert_not_awaited()
