@@ -262,14 +262,31 @@ async def unbid_settlement(game, command, settings):
             )
             return await session.cancel_unpaid_prompt(recovery, started)
         panels = [r for r in rows if r.get("phase") in ("bidding", "waiting") and r.get("round_no")]
-        require(
-            panels
-            and panels[0]["phase"] == "bidding"
-            and panels[0]["round_no"] == 1
-            and panels[0]["assets"] == start["assets"] - session.ticket,
-            "未核实首轮扣费",
-        )
-        source = SimpleNamespace(**panels[0])
+        if panels:
+            require(
+                panels[0]["phase"] == "bidding"
+                and panels[0]["round_no"] == 1
+                and panels[0]["assets"] == start["assets"] - session.ticket,
+                "未核实首轮扣费",
+            )
+            source = SimpleNamespace(**panels[0])
+        else:
+            # No board arrived before the stream ended. Only a paid, untouched
+            # admission can be proved by an explicit exit and the exact fee.
+            require(
+                command.get("from_history") is True
+                and rows[-1].get("code") in {"no_video", "account_in_use"}
+                and actions.keys() <= {"refill", "admission"}
+                and session.ticket > 0
+                and evidence == {"venue": session.venue, "amount": session.ticket}
+                and not any(
+                    r["event"]
+                    in {"panel", "instrument_intent", "instrument", "cancel_prompt_intent"}
+                    for r in rows
+                ),
+                "未核实首轮扣费",
+            )
+            source = SimpleNamespace(assets=start["assets"] - session.ticket, field=None, lot=None)
         session.spent = session.ticket + session.refill
         session.animation_skipped = any(r["event"] == "skip_sent" for r in rows)
         session.log.field = source.field
@@ -299,10 +316,16 @@ async def unbid_settlement(game, command, settings):
             )
             details = await history(game, command)
             end, ended, aborted = history_result(
-                details, session.venue, started, stopped["recorded_at"], source.assets
+                details,
+                session.venue,
+                started,
+                stopped["recorded_at"],
+                source.assets,
+                exit_seen=None if panels else time.time(),
             )
             hall, pair = await session.lobby(venue=session.venue, assets=end.assets)
-            result = (hall, pair, end, None, {"red_total": None, "aborted": aborted})
+            sale = {"red_total": None, "aborted": aborted, "history_verified": True}
+            result = (hall, pair, end, None, sale)
         else:
             require(0 < time.time() - started < 420, "超出原局时限，请核对竞拍历史")
             cards = [r for r in rows if r.get("phase") == "settlement" and r.get("sale_price")]

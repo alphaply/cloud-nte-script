@@ -1074,6 +1074,81 @@ async def test_unbid_stopped_with_refill_and_instrument(tmp_path, monkeypatch, a
     game.tap.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "no_video",
+        "account_in_use",
+        "no_history",
+        "other_stop",
+        "tool",
+        "panel",
+        "failure",
+        "late",
+        "future",
+        "balance",
+        "another_match",
+        "different_venue",
+    ],
+)
+async def test_paid_disconnect_before_first_board_requires_exact_exit(
+    tmp_path, monkeypatch, problem
+):
+    run = "auction_live_123456"
+    ctx = SimpleNamespace(
+        expected_uid="test", artifact_dir=tmp_path / "artifacts", run_id=run, emit=Mock()
+    )
+    game = SimpleNamespace(ctx=ctx, browser=SimpleNamespace(input=AsyncMock()), tap=AsyncMock())
+    settings = AuctionConfig(mode="red", instruments="refill")
+    session = live.AuctionSession(game, settings)
+    session.book.begin()
+    session.log.write("start", settings=settings.model_dump())
+    session.log.begin_match(1)
+    session.book.action(1, "refill", 6030000, 10000, items=["超级鉴定仪器"])
+    session.book.admit(1, 6020000, 20000)
+    session.book.action(1, "admission", 6020000, 20000, venue="真珠场")
+    started = int(time.time()) - (30 if problem == "future" else 700)
+    with monkeypatch.context() as clock:
+        clock.setattr(time, "time", lambda: started)
+        session.log.write("refill", cost=10000)
+        session.log.write("admission", venue="真珠场", assets=6020000, entry_fee=20000)
+        if problem == "tool":
+            session.log.write("instrument_intent", name="超级鉴定仪器")
+        if problem == "panel":
+            session.log.write("panel", phase="unknown")
+        clock.setattr(time, "time", lambda: started + 13)
+        code = {"account_in_use": "account_in_use", "other_stop": "auction_unconfirmed"}
+        session.log.write("stopped", code=code.get(problem, "no_video"), committed=0)
+    observed = history(started + (421 if problem == "late" else 81), "退出竞拍", 0)
+    if problem == "failure":
+        observed = history(started + 10, "竞拍失败", 0)
+    if problem == "balance":
+        observed["assets"] += 1
+    if problem == "another_match":
+        observed["observation"]["records"].append(history(started + 4)["observation"]["records"][0])
+    if problem == "different_venue":
+        observed["observation"]["records"][0]["venue"] = "海贝场"
+    monkeypatch.setattr(auction, "history", AsyncMock(return_value=observed))
+    lobby = SimpleNamespace(assets=observed["assets"])
+    monkeypatch.setattr(live.AuctionSession, "lobby", AsyncMock(return_value=(lobby, ())))
+    ctx.run_id = "inspection"
+    command = dict(previous_run=run, from_history=problem != "no_history")
+    if problem in {"no_video", "account_in_use"}:
+        result = await auction.unbid_settlement(game, command, settings)
+        assert result["reconciled"] and result["aborted"] and result["history_verified"]
+        assert result["ended"] == started + 81
+        assert result["net_income"] == -20000 and result["cash_change"] == -30000
+        assert not result["rounds"] and not result["instruments"] and not result["paid"]
+        with pytest.raises(TaskError):
+            await auction.unbid_settlement(game, command, settings)
+    else:
+        with pytest.raises(TaskError):
+            await auction.unbid_settlement(game, command, settings)
+        assert session.book.pending_unbid()[0] == 1
+    assert ctx.run_id == "inspection"
+    game.tap.assert_not_called()
+
+
 def test_concurrent_reservation_blocks_reconciliation(tmp_path):
     ctx = SimpleNamespace(
         expected_uid="test_uid", artifact_dir=tmp_path / "artifacts", run_id="original"

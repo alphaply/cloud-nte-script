@@ -11,7 +11,7 @@ from cloud_nte.runtime.browser import TaskError
 
 
 def history_result(
-    details, venue, started, stopped, balance, *, allow_late=False, lobby_venue=None
+    details, venue, started, stopped, balance, *, allow_late=False, lobby_venue=None, exit_seen=None
 ):
     """Only reconcile the newest row of this venue on the CN server clock."""
     from datetime import datetime, timedelta, timezone
@@ -30,6 +30,11 @@ def history_result(
     match = records[0]
     when = timestamp(match)
     upper = stopped + 3 if allow_late else min(started + 420, stopped + 3)
+    if exit_seen is not None:
+        # A disconnected player can time out after the browser stopped. Use the
+        # server's exit time, never the later supervised history read, for duration.
+        require(match["outcome"] == "退出竞拍", "入场断流后未核实退出竞拍")
+        upper = min(started + 420, exit_seen + 3)
     require(
         match["venue"] == venue
         and started - 3 <= when <= upper
