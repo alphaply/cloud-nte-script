@@ -39,6 +39,18 @@ def weekly_stop(config, weekday, remaining, confirmed, run_claims=0):
     return None
 
 
+def configured_budget(config, spent=0):
+    """The list cap starts after any cultivation spending, within the total ceiling."""
+    limit = config.manual_stamina_limit
+    return config.stamina_budget if limit is None else min(config.stamina_budget, spent + limit)
+
+
+def total_budget(config):
+    if config.prefer_game_cultivation and not config.auto_weekly_first:
+        return config.stamina_budget
+    return configured_budget(config)
+
+
 def preview(config, snapshot, *, resources=None, confirmed_weekly=0, now=None, weekday=None):
     now = time.time() if now is None else now
     result = _preview(config, snapshot, resources=resources, confirmed_weekly=confirmed_weekly,
@@ -46,9 +58,7 @@ def preview(config, snapshot, *, resources=None, confirmed_weekly=0, now=None, w
     reading = result["resources"].get("stamina") or {}
     balance = reading.get("value")
     if balance is not None:
-        limit = config.stamina_budget
-        if config.manual_stamina_limit is not None:
-            limit = min(limit, config.manual_stamina_limit)
+        limit = total_budget(config)
         ceiling = min(limit, max(0, balance - config.stamina_reserve))
         uncertain = bool(config.auto_weekly_first or config.prefer_game_cultivation
                          or config.clear_remaining or result.get("weekly_pending"))
@@ -67,9 +77,7 @@ def _preview(config, snapshot, *, resources, confirmed_weekly, now, weekday):
     context = {"weekday": weekday, "confirmed_weekly": confirmed_weekly}
     weekly_observed = resources.get("weekly_remaining", {}).get("value")
     if config.auto_weekly_first:
-        budget = config.stamina_budget
-        if config.manual_stamina_limit is not None:
-            budget = min(budget, config.manual_stamina_limit)
+        budget = configured_budget(config)
         reason = weekly_stop(config, weekday, weekly_observed, confirmed_weekly)
         return {**context, "snapshot": snapshot, "decision": "auto_weekly_first", "items": [], "resources": resources,
                 "current": reason or "按巡礼星期和上限检查本周剩余次数，有次数时优先挑战随机周本",
@@ -81,9 +89,7 @@ def _preview(config, snapshot, *, resources, confirmed_weekly, now, weekday):
                            materials=materials, targets=[], blocked=[])
     decision, reason = cultivation_decision(config, read) if config.prefer_game_cultivation else ("list", "fixed")
     balance = resources.get("stamina", {}).get("value")
-    budget = config.stamina_budget
-    if config.manual_stamina_limit is not None:
-        budget = min(budget, config.manual_stamina_limit)
+    budget = configured_budget(config)
     if balance is not None:
         budget = min(budget, max(0, balance - config.stamina_reserve))
     items = []
@@ -179,7 +185,7 @@ def _preview(config, snapshot, *, resources, confirmed_weekly, now, weekday):
     return {**context, "weekly_pending": weekly_pending,
             "snapshot": snapshot, "decision": decision, "current": current, "next": next_step,
             "items": items, "resources": resources,
-            "stop": f"本次上限 {config.stamina_budget}，至少保留 {config.stamina_reserve} 体力。无可执行项目或领奖结果待核对时停止"}
+            "stop": f"本次上限 {total_budget(config)}，至少保留 {config.stamina_reserve} 体力。无可执行项目或领奖结果待核对时停止"}
 
 
 def cultivation_decision(config, read):

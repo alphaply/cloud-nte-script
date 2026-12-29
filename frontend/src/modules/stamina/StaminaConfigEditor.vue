@@ -305,7 +305,8 @@ watch(
       <div class="advanced-stack">
         <CombatTeamSelect v-model="model.combat_team_slot" />
         <small>队伍编号对应游戏里的编队。需要调整出招时，请在系统设置或账号设置中调整战斗策略。</small>
-        <label>清单额外上限<NInputNumber v-model:value="model.manual_stamina_limit" clearable :min="0" :max="3000" /></label>
+        <label>{{ model.auto_weekly_first ? '自动清体力额外上限' : '清单额外上限' }}<NInputNumber v-model:value="model.manual_stamina_limit" clearable :min="0" :max="3000" /></label>
+        <small v-if="cultivation && !model.auto_weekly_first">仅限制后备清单及其加刷。培养目标和推荐空幕使用本次总预算。</small>
         <NCheckbox v-model:checked="model.clear_remaining">完成份数后使用剩余额度</NCheckbox>
         <label v-if="model.clear_remaining">
           剩余目标

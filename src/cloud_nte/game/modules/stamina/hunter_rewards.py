@@ -471,7 +471,6 @@ async def wait_claim_feedback(game, *, timeout=12):
     while time.monotonic() < deadline:
         feedback = claim_feedback(await game.texts((0.2, 0.08, 0.6, 0.5), fresh=True))
         if feedback == "expired":
-            await game.capture_evidence("hunter_drop_expired")
             raise TaskError("hunter_drop_expired", "游戏提示谢礼已被回收，本轮未领取，不重复提交")
         if feedback == "reward":
             return
@@ -511,7 +510,16 @@ async def claim_reward(game, info, ledger, *, dialog_open=False):
 
     await submit(game, "hunter", info, ledger, before)
     game.ctx.hunter_claim_submission = receipt
-    await wait_claim_feedback(game)
+    try:
+        await wait_claim_feedback(game)
+    except TaskError as error:
+        if error.code == "hunter_drop_expired":
+            # The game explicitly rejected this submission. Commit the outcome
+            # before optional evidence capture, without creating a debit receipt.
+            await finish_submission(game, expired=True)
+            game.ctx.hunter_claim_submission = None
+            await game.capture_evidence("hunter_drop_expired", fresh=False)
+        raise
     receipt["reward_observed"] = True
     after = ledger.record_reward(game, before, 60, capacity)
     receipt.update(after=after, capacity=capacity, observed_at=ledger.observed_at, reward_verified=True)

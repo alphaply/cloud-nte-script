@@ -3,7 +3,11 @@
 import time
 from dataclasses import dataclass, field
 
-from cloud_nte.core.stamina import DEFAULT_STAMINA_CAPACITY, stamina_recovery_info
+from cloud_nte.core.stamina import (
+    DEFAULT_STAMINA_CAPACITY,
+    stamina_debit_matches,
+    stamina_recovery_info,
+)
 from cloud_nte.runtime.browser import TaskError
 
 
@@ -55,7 +59,7 @@ class StaminaLedger:
         # cost against our limit, even when the game regenerated a small amount.
         if after is None:
             after = max(0, before - cost)
-        if reward_seen is not True or not max(0, cost - 8) <= before - after <= cost:
+        if reward_seen is not True or not stamina_debit_matches(before, after, cost):
             raise TaskError("reward_debit_unconfirmed", "领奖或体力扣除尚未确认，停止重复领奖")
         self.observe(before)
         self.spent += cost

@@ -3,10 +3,15 @@ from queue import Queue
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import pytest
 from sqlalchemy import select
 
 from cloud_nte.core.models import Account, Run, RunEvent
 from cloud_nte.core.schemas import ResourceObservation
+from cloud_nte.game.modules.stamina.budget import StaminaLedger
+from cloud_nte.game.modules.stamina.planning import weekly_stop
+from cloud_nte.planning.routine import RoutineConfig
+from cloud_nte.runtime.browser import TaskError
 from cloud_nte.web.account_activity import activity_summary, observe_resource
 
 
@@ -57,6 +62,24 @@ def seed(client, account_id, rows, result=None):
 def summary(client, account_id, now):
     with client.app.state.sessions() as db:
         return activity_summary(db, db.get(Account, account_id), now=now)
+
+
+@pytest.mark.parametrize("regen,accepted", [(2, True), (3, True), (8, True), (9, False)])
+def test_weekly_debit_and_limit_use_the_same_regeneration_tolerance(client, account, regen, accepted):
+    after = 40 + regen
+    ledger = StaminaLedger(120, 0)
+    if accepted:
+        assert ledger.confirm(100, after, 60, reward_seen=True) == after
+    else:
+        with pytest.raises(TaskError, match="扣除尚未确认"):
+            ledger.confirm(100, after, 60, reward_seen=True)
+    now = ts("2026-11-16T06:00:00")
+    seed(client, account["id"], [(now, receipt("weekly_claim", cost=60, after=after))])
+    total = summary(client, account["id"], now + 1)["weeks"][0]["totals"]
+    assert total["stamina_spent"] == ledger.spent
+    assert total["weekly_claims"] == int(accepted)
+    config = RoutineConfig(weekly={"weekdays": [1], "start_weekday": 1, "weekly_limit": 1})
+    assert bool(weekly_stop(config, 1, 2, total["weekly_claims"])) == accepted
 
 
 def test_monday_reset_does_not_manufacture_three_weekly_rewards(client, account):

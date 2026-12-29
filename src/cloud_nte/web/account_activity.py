@@ -194,11 +194,6 @@ def activity_summary(db, account, *, now=None, weeks=8):
             continue
         receipts_seen.add(event_key)
         if kind == "stamina":
-            if (
-                min(record["before"], record["after"]) < 0
-                or not record["cost"] - 2 <= record["before"] - record["after"] <= record["cost"]
-            ):
-                continue
             days[day]["stamina_spent"] += record["cost"]
             days[day]["stamina_claims"] += 1
             days[day]["weekly_claims"] += int(step == "weekly_claim")

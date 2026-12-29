@@ -1,8 +1,11 @@
+from queue import Queue
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from sqlalchemy import select
 
+from cloud_nte.core.models import Account, Run, RunEvent
 from cloud_nte.game.common import navigation, recovery
 from cloud_nte.game.common.visual import TextHit
 from cloud_nte.game.modules.stamina import hunter_rewards
@@ -115,6 +118,50 @@ async def test_expired_toast_ends_wait_immediately():
         await hunter_rewards.wait_claim_feedback(game)
     assert error.value.code == "hunter_drop_expired"
     game.texts.assert_awaited_once()
+
+
+@pytest.mark.parametrize("expired", [True, False])
+async def test_only_explicit_expiry_releases_the_next_task(claim, client, account, expired, monkeypatch):
+    game, info, ledger = claim
+    controller = client.app.state.controller
+    with controller.sessions.begin() as db:
+        run_id = controller.enqueue(db, account["id"], "stamina_farm", {}).id
+
+    async def persist(kind, identity, details):
+        active = {"events": Queue(), "commands": Queue(), "expected_uid": account["expected_uid"]}
+        active["events"].put({"type": "automation_state", "kind": kind, "id": "ack",
+                              "identity": identity, "details": details})
+        with controller.sessions.begin() as db:
+            controller.drain_events(db, db.get(Run, run_id), active)
+        assert active["commands"].get_nowait()["accepted"]
+
+    game.ctx.persist_state = persist
+    if expired:
+        game.texts.side_effect = [[hit("是否消耗60「本性像素」领取奖励")], [hit("确认")],
+                                  [hit("来晚了，炭团的谢礼已被回收")]]
+    else:
+        monkeypatch.setattr(hunter_rewards, "wait_claim_feedback",
+                            AsyncMock(side_effect=TaskError("hunter_claim_unconfirmed", "未确认")))
+    with pytest.raises(TaskError) as error:
+        await hunter_rewards.claim_reward(*claim, dialog_open=True)
+    assert error.value.code == ("hunter_drop_expired" if expired else "hunter_claim_unconfirmed")
+    assert not ledger.spent and not ledger.receipts and "confirmed_claim" not in info
+    game.tap.assert_awaited_once()
+    assert bool(game.ctx.pending_reward) is not expired
+    assert bool(game.ctx.hunter_claim_submission) is not expired
+    with controller.sessions.begin() as db:
+        first = db.get(Run, run_id)
+        controller.finish(db, first, {"status": "failed", "code": error.value.code})
+        entries = [e for e in db.scalars(select(RunEvent).order_by(RunEvent.id))
+                   if "reward_submission" in e.details]
+        records = [e.details["reward_submission"] for e in entries]
+        assert len(records) == (2 if expired else 1)
+        assert records[0]["pending"] and records[0]["id"] == records[-1]["id"]
+        if expired:
+            assert "未领取" in entries[-1].message and records[-1]["claimed"] is False
+        retry = controller.enqueue(db, account["id"], "stamina_farm", {})
+        state = controller._worker_spec(db, retry, db.get(Account, account["id"]))["account_state"]
+        assert ("pending_reward" in state) is not expired
 
 
 async def test_unknown_feedback_has_bounded_read_only_wait(monkeypatch):

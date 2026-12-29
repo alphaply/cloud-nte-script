@@ -113,6 +113,7 @@ FATAL_CODES = {
     "domain_exit_unconfirmed",
     "hunter_exit_unconfirmed",
     "hunter_claim_pending",
+    "hunter_drop_expired",
     "reward_pending",
     "hunter_claim_unconfirmed",
     "reward_debit_unconfirmed",

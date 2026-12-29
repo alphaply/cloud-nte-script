@@ -668,9 +668,11 @@ class Controller:
                         )
                     )
                 elif event["kind"] == "stamina_reward":
+                    from cloud_nte.game.modules.stamina.reward_panel import submission_message
+
                     details = event["details"]
                     self.event(
-                        db, run.id, "领奖待核对" if details["pending"] else "实际领奖回执已核对",
+                        db, run.id, submission_message(details),
                         details={"reward_submission": details, "account_uid": active["expected_uid"]},
                     )
                 elif event["kind"] == "owner_reward":

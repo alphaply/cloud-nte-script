@@ -6,6 +6,7 @@ from copy import deepcopy
 from sqlalchemy import or_, select
 
 from cloud_nte.core.models import RunEvent
+from cloud_nte.core.stamina import stamina_debit_matches
 from cloud_nte.planning.plans import MODULE_LABELS
 
 STEP_NAMES = MODULE_LABELS
@@ -56,6 +57,8 @@ def verified_receipt(kind, record):
         or record["cost"] <= 0
     ):
         return False
+    if kind == "stamina":
+        return stamina_debit_matches(record["before"], record["after"], record["cost"])
     return kind != "city" or record.get("settlement_verified") is True
 
 

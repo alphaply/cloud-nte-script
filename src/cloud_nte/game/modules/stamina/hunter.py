@@ -154,7 +154,9 @@ async def hunter_round(game, target, config, ledger):
                 "已提交收容但结果尚未完整核对，停止后续消费",
                 details={"original_code": error.code, "pending_claim": pending, **error.details},
             ) from error
-        unsubmitted_dialog = bool(result and "confirmed_claim" not in result["entry"])
+        unsubmitted_dialog = bool(
+            result and "confirmed_claim" not in result["entry"] and error.code != "hunter_drop_expired"
+        )
         if unsubmitted_dialog:
             evidence = await game.capture_evidence("hunter_before_retreat", fresh=False, required=True)
             if evidence:

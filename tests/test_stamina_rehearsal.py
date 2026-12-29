@@ -199,6 +199,22 @@ async def test_submission_persists_before_browser_can_send_a_click(monkeypatch):
     game.tap.assert_not_awaited()
 
 
+@pytest.mark.parametrize("cultivation,auto,expected", [
+    (True, False, 200), (False, False, 40), (True, True, 40),
+])
+def test_preview_distinguishes_list_cap_from_cultivation_budget(cultivation, auto, expected):
+    config = RoutineConfig(
+        prefer_game_cultivation=cultivation, auto_weekly_first=auto, after_cultivation="list",
+        manual_stamina_limit=40, stamina_budget=240, stamina_reserve=20,
+        default_targets=[{"category": "coins", "target_name": "硬币记", "runs": 5}],
+    )
+    plan = preview(config, None, resources={"stamina": {"value": 220}})
+    assert plan["estimate"]["spent"] == expected
+    assert plan["estimate"]["remaining"]["value"] == 220 - expected
+    if not auto:
+        assert plan["items"][0]["cost"] == 40
+
+
 def test_draft_preview_budgets_for_dynamic_rows():
     config = RoutineConfig(prefer_game_cultivation=False, stamina_budget=120, default_targets=[
         {"category": "hunter", "target_name": "未知历史目标", "runs": 1},

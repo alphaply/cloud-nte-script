@@ -7,6 +7,11 @@ STAMINA_REGEN_SECONDS = 360
 DEFAULT_STAMINA_CAPACITY = 360
 
 
+def stamina_debit_matches(before: int, after: int, cost: int) -> bool:
+    """A confirmed reward may overlap up to eight points of regeneration."""
+    return min(before, after) >= 0 and max(0, cost - 8) <= before - after <= cost
+
+
 def stamina_recovery_info(value, capacity, observed_at, tz):
     capacity = capacity if type(capacity) is int and 0 < capacity <= 3000 else DEFAULT_STAMINA_CAPACITY
     if type(value) is not int or not 0 <= value <= 3000:

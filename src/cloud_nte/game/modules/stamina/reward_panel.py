@@ -185,18 +185,28 @@ async def submit(game, kind, info, ledger, balance):
     return offer, panel.activity_bonus
 
 
-async def persist_submission(game, *, pending):
+def submission_message(details):
+    if details["pending"]:
+        return "领奖待核对"
+    if details.get("outcome") == "expired":
+        return "追猎谢礼已被回收，本轮未领取"
+    return "实际领奖回执已核对"
+
+
+async def persist_submission(game, *, pending, expired=False):
     submission = game.ctx.pending_reward
     details = {"pending": pending, **submission}
+    if expired:
+        details.update(outcome="expired", claimed=False)
     persist = getattr(game.ctx, "persist_state", None)
     if persist:
         await persist("stamina_reward", submission["id"], details)
     else:
         game.ctx.emit({"type": "reward_submission",
-                       "message": "领奖待核对" if pending else "实际领奖回执已核对",
+                       "message": submission_message(details),
                        "details": details})
 
 
-async def finish_submission(game):
-    await persist_submission(game, pending=False)
+async def finish_submission(game, *, expired=False):
+    await persist_submission(game, pending=False, expired=expired)
     game.ctx.pending_reward = None

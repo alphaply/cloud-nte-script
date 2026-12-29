@@ -9,6 +9,7 @@ from cloud_nte.game.modules.stamina.budget import StaminaLedger
 from cloud_nte.game.modules.stamina.catalog import TARGET_INFO, target_info
 from cloud_nte.game.modules.stamina.config import FarmTarget
 from cloud_nte.game.modules.stamina.planning import (
+    configured_budget,
     configured_chain,
     cultivation_decision,
     cultivation_order,
@@ -271,8 +272,7 @@ async def checklist_stamina(game, config):
     try:
         if config.auto_weekly_first:
             phase = "auto_weekly_first"
-            if config.manual_stamina_limit is not None:
-                ledger.limit = min(ledger.limit, config.manual_stamina_limit)
+            ledger.limit = configured_budget(config)
             for categories, cost in (({"weekly"}, 60), (NORMAL_DOMAINS, 40)):
                 pool = [FarmTarget(category=category, target_name=name)
                         for category, rows in TARGET_INFO.items() if category in categories
@@ -355,8 +355,7 @@ async def checklist_stamina(game, config):
         phase = "configured"
         if not config.default_targets and not config.weekly.targets and not config.clear_remaining:
             return outcome()
-        if config.manual_stamina_limit is not None:
-            ledger.limit = min(ledger.limit, ledger.spent + config.manual_stamina_limit)
+        ledger.limit = configured_budget(config, ledger.spent)
         chain = configured_chain(config)
         requested = sum(t.runs for t in chain)
         for target in chain:
