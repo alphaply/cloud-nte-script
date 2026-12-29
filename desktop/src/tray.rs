@@ -14,6 +14,7 @@ pub struct Items {
     browser: MenuItem<Wry>,
     updates: MenuItem<Wry>,
     import: MenuItem<Wry>,
+    force_quit: MenuItem<Wry>,
     autostart: CheckMenuItem<Wry>,
     hide: CheckMenuItem<Wry>,
 }
@@ -24,6 +25,7 @@ impl Items {
         let _ = self.browser.set_enabled(ready);
         let _ = self.updates.set_enabled(ready);
         let _ = self.import.set_enabled(ready);
+        let _ = self.force_quit.set_enabled(ready);
     }
 
     pub fn hide_on_close(&self) -> bool {
@@ -40,6 +42,7 @@ pub fn build(app: &AppHandle, paths: &Paths) -> tauri::Result<Items> {
     let browser = item("browser", "在浏览器中打开", false)?;
     let updates = item("updates", "检查更新…", false)?;
     let quit = item("quit", "安全退出", true)?;
+    let force_quit = item("force-quit", "强制退出…", false)?;
     let autostart = CheckMenuItem::with_id(
         app,
         "autostart",
@@ -71,6 +74,7 @@ pub fn build(app: &AppHandle, paths: &Paths) -> tauri::Result<Items> {
             &updates,
             &PredefinedMenuItem::separator(app)?,
             &quit,
+            &force_quit,
         ],
     )?;
     let tray = TrayIconBuilder::with_id("cloud-nte")
@@ -102,6 +106,7 @@ pub fn build(app: &AppHandle, paths: &Paths) -> tauri::Result<Items> {
         browser,
         updates,
         import,
+        force_quit,
         autostart,
         hide,
     })
@@ -168,6 +173,7 @@ fn dispatch(app: &AppHandle, id: &str) {
         }
         "updates" => shell.send(Action::Check),
         "quit" => shell.send(Action::Quit),
+        "force-quit" if shell.port().is_some() => crate::confirm_force_quit(app),
         _ => {}
     }
 }

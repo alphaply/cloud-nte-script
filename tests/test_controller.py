@@ -53,6 +53,8 @@ async def test_serial_workers_advance_after_success_login_expiry_or_crash(
         first_id, second_id = first.id, second.id
     completed = {run.id: run for run in await drain(controller, 2)}
     assert completed[first_id].status == expected
+    if first_uid == "500":
+        assert "退出码 3" in completed[first_id].result["message"]
     assert completed[second_id].status == "succeeded"
     assert completed[second_id].started_at >= completed[first_id].finished_at
 

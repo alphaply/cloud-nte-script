@@ -57,11 +57,21 @@ fn probe(app: &AppHandle, menu: &Menu<Wry>) {
         .iter()
         .map(|i| i.id().0.clone())
         .collect();
-    for expected in ["status", "show", "browser", "autostart", "updates", "quit"] {
+    for expected in [
+        "status",
+        "show",
+        "browser",
+        "autostart",
+        "updates",
+        "quit",
+        "force-quit",
+    ] {
         assert!(keys.iter().any(|key| key == expected));
     }
     assert!(!shell.tray.browser.is_enabled().unwrap());
+    assert!(!shell.tray.force_quit.is_enabled().unwrap());
     until(|| shell.port().is_some() && shell.tray.updates.is_enabled().unwrap());
+    until(|| shell.tray.force_quit.is_enabled().unwrap());
     let port = shell.port().unwrap();
     until(|| window.url().is_ok_and(|url| url == service_url(port)));
     assert_eq!(window.title().unwrap(), DISPLAY_NAME);

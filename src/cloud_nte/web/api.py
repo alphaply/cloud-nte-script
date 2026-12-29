@@ -6,7 +6,7 @@ import platform
 import re
 import time
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
 from typing import Annotated
 from urllib.parse import urlparse
@@ -705,6 +705,12 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             "headless": settings.headless,
             "auth_required": settings.auth_enabled,
             "concurrency": concurrency,
+            "scheduler_enabled": settings.scheduler_enabled,
+            "scheduler_running": controller.scheduler.running,
+            "scheduler_lag_seconds": (
+                round(time.monotonic() - controller.last_tick, 1)
+                if controller.last_tick is not None else None
+            ),
             "timezone": settings.timezone,
             "active_run_id": controller.active["run_id"] if controller.active else None,
             "inspection": controller.inspection.status(include_link=False),
@@ -813,34 +819,50 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             await websocket.close(code=1008)
             return
         controller = app.state.controller
-        worker = controller.workers.get(run_id)
-        if worker is None or worker.get("control_owner") is not None:
-            await websocket.close(code=1013)
-            return
         with app.state.sessions() as db:
             current_run = db.get(Run, run_id)
-            if not current_run:
-                await websocket.close(code=1013)
-                return
-            kind = current_run.task_id
-            interactive = kind in {"login", "manual_play"}
+            kind = current_run.task_id if current_run else None
+        worker = controller.workers.get(run_id) if kind else None
+        if worker is None or worker.get("control_owner") is not None:
+            # Pre-accept closes become an opaque HTTP 403 in browsers. Only an
+            # authorized, scoped session may learn whether a viewer is attached.
+            await websocket.accept()
+            await websocket.close(code=4404 if worker is None else 4409)
+            return
+        interactive = kind in {"login", "manual_play"}
         owner = uuid.uuid4().hex
         focus_login = True
         worker["control_owner"] = owner
         # With no viewers the worker stops capturing. A cached frame can
         # belong to a site visited minutes ago; start with the next capture.
         connected_sequence = worker.get("frame_sequence", 0)
-        await websocket.accept()
+
+        def warn(message):
+            if (controller.workers.get(run_id) is worker and
+                    time.monotonic() >= worker.get("control_warning_after", 0)):
+                worker["control_warning_after"] = time.monotonic() + 15
+                with app.state.sessions.begin() as db:
+                    controller.event(db, run_id, message, "warning")
 
         async def send_frames():
+            # The run becomes visible before Windows finishes creating the IPC handles.
+            while "startup_deadline" in worker:
+                if controller.workers.get(run_id) is not worker:
+                    await websocket.close(code=1000)
+                    return
+                await asyncio.sleep(.1)
             if interactive and worker.get("preview_channels"):
                 from cloud_nte.runtime.preview import preview_frame
 
                 last_geometry, next_probe, last_image = None, 0., None
+                last_frame = time.monotonic()
                 while controller.workers.get(run_id) is worker and authorized(app, websocket):
                     started = time.monotonic()
                     if started >= next_probe:
-                        controller.send_control(run_id, {"type": "view_geometry", "focus_login": focus_login})
+                        if not controller.send_control(run_id, {"type": "view_geometry", "focus_login": focus_login}):
+                            warn("画面请求未送达执行进程，请重新连接")
+                            await websocket.close(code=1013)
+                            return
                         next_probe = started + .5
                     geometry = worker.get("view_geometry")
                     if geometry and geometry != last_geometry:
@@ -848,9 +870,16 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                         last_geometry = geometry
                         last_image = None
                     data = await preview_frame(worker)
-                    if data and data != last_image and last_geometry:
-                        await websocket.send_bytes(data)
-                        last_image = data
+                    if data and last_geometry:
+                        last_frame = time.monotonic()
+                        if data != last_image:
+                            async with asyncio.timeout(10):
+                                await websocket.send_bytes(data)
+                            last_image = data
+                    elif time.monotonic() - last_frame > 15:
+                        warn("浏览器已启动，但未收到实时画面，请重新连接或检查浏览器状态")
+                        await websocket.close(code=1011)
+                        return
                     await asyncio.sleep(max(.001, 1 / 30 - (time.monotonic() - started)))
                 await websocket.close(code=1000)
                 return
@@ -868,9 +897,9 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                 await asyncio.sleep(frame_interval)
             await websocket.close(code=1000)
 
-        sender = asyncio.create_task(send_frames())
-        last_command = 0.0
-        try:
+        async def receive_commands():
+            nonlocal focus_login
+            last_command = 0.0
             while True:
                 raw = await websocket.receive_text()
                 if len(raw) > 2048:
@@ -896,17 +925,34 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                         continue
                     last_command = now
                 if not controller.send_control(run_id, command):
+                    warn("控制指令未送达执行进程，请重新连接")
                     await websocket.close(code=1013)
                     break
-        except (WebSocketDisconnect, RuntimeError):
-            pass
+
+        tasks = []
+        try:
+            async with asyncio.timeout(5):
+                await websocket.accept()
+            tasks = [asyncio.create_task(send_frames()), asyncio.create_task(receive_commands())]
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
+        except WebSocketDisconnect as exc:
+            if exc.code not in (1000, 1001):
+                warn(f"实时画面连接意外断开（{exc.code}），可重新连接")
+        except (RuntimeError, OSError):
+            warn("实时画面连接异常，已释放控制权，请重新连接")
+            with suppress(RuntimeError, OSError, WebSocketDisconnect):
+                async with asyncio.timeout(1):
+                    await websocket.close(code=1011)
         finally:
-            sender.cancel()
-            await asyncio.gather(sender, return_exceptions=True)
+            for task in tasks:
+                task.cancel()
             if interactive:
                 controller.send_control(run_id, {"type": "release"})
             if worker.get("control_owner") == owner:
                 worker["control_owner"] = None
+            await asyncio.shield(asyncio.gather(*tasks, return_exceptions=True))
 
     @app.get("/{path:path}")
     def frontend(path: str):

@@ -111,7 +111,7 @@ jobs:
           name: desktop-${{ matrix.target }}
           path: desktop-output/
           if-no-files-found: error
-      - name: Verify NSIS install, first run and clean exit on Windows
+      - name: Verify Windows NSIS, worker dispatch, offline login stream and clean exit
         if: runner.os == 'Windows'
         timeout-minutes: 25
         run: python desktop/windows_smoke.py

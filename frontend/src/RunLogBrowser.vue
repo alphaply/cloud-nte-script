@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { NAlert, NButton, NEmpty, NInput, NSelect } from 'naive-ui'
-import { api, apiPath, type RunEvent } from './api'
+import { readApi, apiPath, type RunEvent } from './api'
 import RunTimeline from './RunTimeline.vue'
 import type { components } from './generated/api'
 
@@ -20,10 +20,15 @@ const text = ref(''), keyword = ref(''), error = ref('')
 const loading = ref(false), expired = ref(false), following = ref(true), newLogs = ref(false)
 const latest = computed(() => anchors.value.length === 1)
 let request = 0, stream: EventSource | null = null, timer: ReturnType<typeof setTimeout> | undefined
+let reading: AbortController | undefined
+const streamError = ref('')
 
 function stopStream() {
+  reading?.abort()
+  reading = undefined
   stream?.close()
   stream = null
+  streamError.value = ''
   clearTimeout(timer)
   timer = undefined
 }
@@ -42,7 +47,8 @@ async function load() {
   if (cursor !== null && cursor !== undefined) paging.set('before', String(cursor))
   const path = `/runs/${props.runId}`
   try {
-    const page = await api<components['schemas']['EventPage']>(`${path}/event-page?${paging}`)
+    reading = new AbortController()
+    const page = await readApi<components['schemas']['EventPage']>(`${path}/event-page?${paging}`, reading)
     if (current !== request) return
     entries.value = page.items
     next.value = page.next_before
@@ -50,6 +56,12 @@ async function load() {
     if (!latest.value || !props.active || expired.value) return
     filter.set('after', String(page.head_id))
     stream = new EventSource(apiPath(`${path}/stream?${filter}`))
+    stream.onopen = () => { if (current === request) streamError.value = '' }
+    stream.onerror = () => {
+      if (current !== request || !stream) return
+      streamError.value = stream.readyState === EventSource.CLOSED
+        ? '实时日志连接已断开' : '实时日志连接中断，正在重连'
+    }
     let pending: RunEvent[] = []
     let lastId = page.head_id
     stream.addEventListener('log', raw => {
@@ -74,7 +86,7 @@ async function load() {
   } catch (e) {
     if (current === request) error.value = (e as Error).message
   } finally {
-    if (current === request) loading.value = false
+    if (current === request) { loading.value = false; reading = undefined }
   }
 }
 
@@ -120,6 +132,7 @@ onBeforeUnmount(() => { ++request; stopStream() })
             @clear="keyword = ''" @keyup.enter="keyword = text.trim()"/>
     <NButton @click="keyword = text.trim()">搜索</NButton>
   </div>
+  <NAlert v-if="streamError" type="warning">{{ streamError }} <NButton text @click="load">重新读取</NButton></NAlert>
   <NAlert v-if="error" type="error">{{ error }} <NButton text @click="load">重试</NButton></NAlert>
   <NEmpty v-else-if="expired" description="详细日志已超过保留期"/>
   <NEmpty v-else-if="loading && !entries.length" description="正在读取日志…"/>

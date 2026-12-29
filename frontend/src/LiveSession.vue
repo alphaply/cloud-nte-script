@@ -29,6 +29,7 @@ let shownRegion = region
 let dragRegion = region
 let dragView = viewport
 let socket: WebSocket | null = null
+let reconnect: ReturnType<typeof setTimeout> | undefined
 let pending: Frame | null = null
 let decoding = false
 let dragging = false
@@ -53,6 +54,7 @@ function release() {
   locked.value = false
 }
 function close() {
+  clearTimeout(reconnect)
   release()
   socket?.close()
   socket = null
@@ -105,7 +107,7 @@ async function paint() {
     decoding = false
   }
 }
-function connect() {
+function connect(attempt = 0) {
   close()
   error.value = ''
   disconnected.value = false
@@ -124,6 +126,7 @@ function connect() {
   ws.onmessage = e => {
     if (socket !== ws) return
     if (e.data instanceof Blob) {
+      attempt = 0
       pending = { blob: e.data, viewport, region, cropped: false }
       void paint()
       return
@@ -147,7 +150,19 @@ function connect() {
     disconnected.value = true
     displayed.value = false
     release()
-    if (e.code !== 1000) error.value = '会话已断开或正由其他窗口使用'
+    if (e.code === 1006 && attempt < 2) {
+      error.value = '画面连接中断，正在重连'
+      reconnect = setTimeout(() => connect(attempt + 1), (attempt + 1) * 1500)
+    } else {
+      const reasons: Record<number, string> = {
+        1000: '', 1008: '登录或授权已失效，请刷新页面',
+        1011: '浏览器未返回实时画面，请查看执行日志后重连',
+        1013: '执行进程暂时无法接收指令，请稍后重连',
+        4404: '当前任务已结束或执行进程不可用，请查看执行日志',
+        4409: '其他窗口正在使用此画面，请先在该窗口断开连接',
+      }
+      error.value = reasons[e.code] ?? '画面连接失败，请检查执行引擎状态后重连'
+    }
   }
   ws.onerror = () => {
     if (socket === ws) error.value = '控制连接未建立'
@@ -307,7 +322,7 @@ onBeforeUnmount(() => {
       <div class="live-toolbar">
         <div class="status-cluster">
           <NTag size="small" :bordered="false" :type="canInput ? 'success' : connected ? 'info' : disconnected ? 'error' : 'default'">
-            {{ canInput ? (locked ? '锁定鼠标转向中' : '可操控') : connected ? (props.gameMode ? '准备游戏画面中' : '仅可观看') : socket ? '连接中' : disconnected ? '已断线' : '未连接' }}
+            {{ canInput ? (locked ? '锁定鼠标转向中' : '可操控') : connected ? (displayed ? '仅可观看' : '正在等待画面') : socket ? '连接中' : disconnected ? '已断线' : '未连接' }}
           </NTag>
           <span v-if="displayed" class="fps-chip">{{ fps }} FPS</span>
         </div>

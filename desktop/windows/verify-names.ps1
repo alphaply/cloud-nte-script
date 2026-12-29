@@ -13,11 +13,18 @@ if ($entry.DisplayName -ne $DisplayName -or $entry.Publisher -ne $DisplayName -o
     $entry.MainBinaryName -ne (Split-Path $Executable -Leaf)) {
     throw "Unexpected uninstall entry in $key"
 }
-$shell = New-Object -ComObject WScript.Shell
+$shell = New-Object -ComObject Shell.Application
 foreach ($folder in 'DesktopDirectory', 'Programs') {
-    $link = Join-Path ([Environment]::GetFolderPath($folder)) "$DisplayName.lnk"
-    if (!(Test-Path -LiteralPath $link) -or $shell.CreateShortcut($link).TargetPath -ne $Executable) {
-        throw "Missing or misdirected shortcut $link"
+    $directory = [Environment]::GetFolderPath($folder)
+    $link = Join-Path $directory "$DisplayName.lnk"
+    if (!(Test-Path -LiteralPath $link -PathType Leaf)) {
+        throw "Missing shortcut $link"
+    }
+    # WScript.Shell can round-trip CJK paths through the runner's ANSI codepage.
+    $item = $shell.NameSpace($directory).ParseName("$DisplayName.lnk")
+    $target = $item.GetLink.Path
+    if (!$target -or $target -ne $Executable) {
+        throw "Shortcut $link targets '$target', expected '$Executable'"
     }
 }
 

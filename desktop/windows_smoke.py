@@ -69,26 +69,68 @@ def wait_for(process, check, seconds):
     raise TimeoutError("等待桌面应用就绪超时")
 
 
+def offline_login(spec, events, commands, cancel):
+    """Spawn target for the second probe. No request to the game or a real account."""
+    from urllib.parse import quote
+
+    from cloud_nte.orchestration.worker import worker_main
+    from cloud_nte.runtime import browser
+
+    browser.GAME_URL = "data:text/html;charset=utf-8," + quote(
+        '<div class="login-before-panel"><button class="start-btn">Offline</button></div>'
+        '<div id="pop-login"><div class="pop-login-cont" style="width:360px;height:280px">'
+        'Local login fixture</div></div>'
+    )
+    worker_main(spec, events, commands, cancel)
+
+
+def verify_offline_browser(data, assets):
+    from unittest.mock import patch
+
+    from fastapi.testclient import TestClient
+
+    from cloud_nte.core.config import Settings
+    from cloud_nte.orchestration.controller import Controller
+    from cloud_nte.web.api import create_app
+
+    settings = Settings(
+        data_dir=data, runtime_dir=assets, scheduler_enabled=True, auth_enabled=False, headless=True,
+    )
+    app = create_app(settings, worker_target=offline_login)
+    with patch.object(Controller, "sync_catalog", lambda self: None), TestClient(app) as client:
+        account = client.post("/api/v1/accounts", json={"name": "离线验证"}).json()
+        run = client.post("/api/v1/runs", json={"account_id": account["id"], "task_id": "login"})
+        path = "/api/v1/runs/" + run.json()["id"]
+
+        def status(expected):
+            end = time.monotonic() + 30
+            while time.monotonic() < end:
+                current = client.get(path).json()
+                if current["status"] == expected:
+                    return
+                assert current["status"] in ("queued", "running"), current.get("result")
+                time.sleep(.1)
+            raise TimeoutError(f"等待任务状态 {expected} 超时")
+
+        status("running")
+        for _ in range(2):
+            with client.websocket_connect(path + "/control", headers={"origin": "http://testserver"}) as ws:
+                assert ws.receive_json()["type"] == "view_geometry"
+                assert ws.receive_bytes().startswith(b"\xff\xd8\xff")
+        client.post(path + "/cancel").raise_for_status()
+        status("cancelled")
+        assert not app.state.controller.workers
+        items = client.get(path + "/event-page?channel=execution").json()["items"]
+        assert any("请在实时画面" in item["message"] for item in items)
+        print("已验证登录任务调度、无头 Chrome、JPEG 画面、重连和取消")
+
+
 def smoke(installer, root):
     install, home = root / DISPLAY_NAME, root / "用户数据"
     # NSIS requires /D to be unquoted and last, including when a directory contains spaces.
     subprocess.run(f'"{installer}" /S /D={install}', check=True, timeout=360)
     host = install / HOST_EXE
     verify_gui_binary(host)
-    subprocess.run(
-        [
-            "pwsh",
-            "-NoProfile",
-            "-NonInteractive",
-            "-File",
-            Path(__file__).parent / "windows/verify-names.ps1",
-            host,
-            installer.parent,
-            DISPLAY_NAME,
-        ],
-        check=True,
-        timeout=60,
-    )
     data = home / "data"
     data.mkdir(parents=True)
     (data / ".quit-on-close").touch()
@@ -98,7 +140,7 @@ def smoke(installer, root):
     env = {k: v for k, v in os.environ.items() if not k.startswith("CLOUD_NTE_")}
     env.update(
         CLOUD_NTE_DESKTOP_HOME=str(home),
-        CLOUD_NTE_SCHEDULER_ENABLED="0",
+        CLOUD_NTE_SCHEDULER_ENABLED="1",
         CLOUD_NTE_AUTO_UPDATE="0",
         CLOUD_NTE_PORT=str(port),
     )
@@ -135,6 +177,19 @@ def smoke(installer, root):
         hwnd = wait_for(process, lambda: visible_window(process.pid), 30)
         assert ready() == health
         account = post("accounts", {"name": "离线迁移验收"})
+        # Exercise the unmodified packaged service and its real Job Object. A file
+        # instead of a profile directory fails before Chrome can reach the network.
+        profile = data / "profiles" / account["id"]
+        profile.touch()
+        try:
+            run = post("runs", {"account_id": account["id"], "task_id": "login"})
+            path = "runs/" + run["id"]
+            wait_for(process, lambda: get(path)["status"] not in ("queued", "running"), 120)
+            assert get(path)["result"]["code"] == "browser_start"
+            items = get(path + "/event-page?channel=execution")["items"]
+            assert items[-1]["level"] == "error" and "FileExistsError" in items[-1]["message"]
+        finally:
+            profile.unlink(missing_ok=True)
         sentinel = Path("profiles") / account["id"] / "Default" / "Cookies"
         (data / sentinel).parent.mkdir(parents=True, exist_ok=True)
         (data / sentinel).write_bytes(b"offline fixture")
@@ -182,6 +237,19 @@ def smoke(installer, root):
         assert ctypes.windll.user32.PostMessageW(wintypes.HWND(hwnd), 0x0010, 0, 0)
         assert process.wait(timeout=60) == 0 and not ready()
         print("Windows NSIS · .data 安全副本、受管缓存统计、诊断清理与登录文件保护通过")
+        # Run the installed interpreter, code and Chrome with an isolated offline page.
+        work = home / "runtime"
+        (python,) = (work / "envs").glob("*/.venv/Scripts/python.exe")
+        subprocess.run(
+            [python, "-I", "-B", "-u", "-X", "utf8", Path(__file__).resolve(),
+             "--offline-browser", work, root / "离线 会话"],
+            env=env, timeout=150, check=True,
+        )
+        subprocess.run(
+            ["pwsh", "-NoProfile", "-NonInteractive", "-File",
+             Path(__file__).parent / "windows/verify-names.ps1", host, installer.parent, DISPLAY_NAME],
+            check=True, timeout=60,
+        )
     except Exception:
         log = data / "logs" / "desktop.log"
         if log.is_file():
@@ -200,6 +268,11 @@ if __name__ == "__main__":
         or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
     ):
         raise SystemExit("安装验收仅在 GitHub 托管的临时 Windows 运行器上执行")
+    if sys.argv[1:2] == ["--offline-browser"]:
+        work = Path(sys.argv[2])
+        sys.path.insert(0, str(work / "app" / "src"))
+        verify_offline_browser(Path(sys.argv[3]), work / "assets")
+        raise SystemExit(0)
     (package,) = Path("desktop-output").glob("Cloud-NTE-*-windows-x64.exe")
     test_root = Path(tempfile.mkdtemp(prefix="桌面安装 验收 ", dir=os.environ["RUNNER_TEMP"]))
     smoke(package.resolve(), test_root)

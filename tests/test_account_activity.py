@@ -197,7 +197,7 @@ async def test_log_cleanup_keeps_resource_reads_and_confirmed_receipts(client, a
         ],
     )
     controller = client.app.state.controller
-    await controller.tick()
+    await controller.cleanup_expired()
     with controller.sessions() as db:
         rows = list(db.scalars(select(RunEvent).where(RunEvent.run_id == run)))
     assert len(rows) == 2 and all("tree_cpu_percent" not in row.details for row in rows)

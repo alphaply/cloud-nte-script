@@ -15,9 +15,14 @@ use tauri::{AppHandle, Manager};
 
 use crate::{handle_event, show_failure, show_progress, shutdown, Action, Event};
 
-const PYTHON_RELEASES: &str =
-    "https://github.com/astral-sh/python-build-standalone/releases/download";
-const PYTHON_PROXIES: [&str; 2] = ["https://gh-proxy.org/", "https://v6.gh-proxy.org/"];
+// Use direct CPython mirrors first. GitHub proxies still require connectivity to a relay.
+const PYTHON_MIRRORS: [(&str, &str); 5] = [
+    ("npmmirror", "https://registry.npmmirror.com/-/binary/python-build-standalone"),
+    ("中科大", "https://mirrors.ustc.edu.cn/github-release/astral-sh/python-build-standalone"),
+    ("南京大学", "https://mirror.nju.edu.cn/github-release/astral-sh/python-build-standalone"),
+    ("GitHub 加速", "https://gh-proxy.org/https://github.com/astral-sh/python-build-standalone/releases/download"),
+    ("GitHub", "https://github.com/astral-sh/python-build-standalone/releases/download"),
+];
 
 #[derive(Clone, Debug)]
 pub struct Paths {
@@ -211,7 +216,7 @@ impl Paths {
             command.env("CLOUD_NTE_DESKTOP_REPAIR", "1");
         }
         command
-            .args(["-I", "-B", "-u"])
+            .args(["-I", "-B", "-u", "-X", "utf8"])
             .arg(self.engine.join("launcher.py"));
         Ok(command)
     }
@@ -241,14 +246,16 @@ fn spawn(command: Command) -> io::Result<Box<dyn ChildWrapper>> {
     group.wrap(KillOnDrop).spawn()
 }
 
-fn python_install(paths: &Paths, prefix: Option<&str>) -> io::Result<Command> {
+fn python_install(paths: &Paths, mirror: Option<&str>) -> io::Result<Command> {
     let mut cmd = paths.command(&paths.uv())?;
     cmd.args(["python", "install", "3.12", "--no-bin", "--no-registry"])
+        .env_remove("UV_PYTHON_INSTALL_MIRROR")
+        .env("UV_HTTP_RETRIES", "0")
+        .env("UV_HTTP_TIMEOUT", "15")
         .stdin(Stdio::null())
         .stdout(Stdio::null());
-    if let Some(prefix) = prefix {
-        cmd.arg("--mirror")
-            .arg(format!("{prefix}{PYTHON_RELEASES}"));
+    if let Some(base) = mirror {
+        cmd.arg("--mirror").arg(base);
     }
     Ok(cmd)
 }
@@ -257,19 +264,25 @@ fn python(app: &AppHandle, paths: &Paths, actions: &Receiver<Action>) -> io::Res
     if paths.source.is_some() {
         return Ok(true);
     }
-    // uv's built-in source can be releases.astral.sh. Keep GitHub itself as a distinct fallback.
-    for mirror in PYTHON_PROXIES.into_iter().map(Some).chain([Some(""), None]) {
-        show_progress(
-            app,
-            10,
-            match mirror {
-                Some("") => "正在从 GitHub 下载便携 Python 3.12",
-                Some(_) => "正在通过加速镜像准备便携 Python 3.12",
-                None => "正在通过官方源准备便携 Python 3.12",
-            },
+    let custom = env::var("UV_PYTHON_INSTALL_MIRROR")
+        .ok()
+        .filter(|url| !url.is_empty());
+    let sources = custom
+        .as_deref()
+        .map(|url| ("自定义镜像", Some(url)))
+        .into_iter()
+        .chain(PYTHON_MIRRORS.map(|(name, url)| (name, Some(url))))
+        .chain([("uv 默认源", None)]);
+    let total = PYTHON_MIRRORS.len() + 1 + usize::from(custom.is_some());
+    for (index, (label, mirror)) in sources.enumerate() {
+        let message = format!(
+            "正在准备便携 Python 3.12 · {label}（{}/{total}）",
+            index + 1
         );
+        show_progress(app, 10, &message);
         let mut child = spawn(python_install(paths, mirror)?)?;
         let started = Instant::now();
+        let mut last_update = 0;
         loop {
             if let Some(status) = child.try_wait()? {
                 if status.success() {
@@ -277,9 +290,14 @@ fn python(app: &AppHandle, paths: &Paths, actions: &Receiver<Action>) -> io::Res
                 }
                 break;
             }
-            if started.elapsed() > Duration::from_secs(120) {
+            let elapsed = started.elapsed().as_secs();
+            if elapsed >= 90 {
                 child.kill()?;
                 break;
+            }
+            if elapsed >= last_update + 5 {
+                show_progress(app, 10, &format!("{message} · 已等待 {elapsed} 秒"));
+                last_update = elapsed;
             }
             if let Ok(Action::Quit) = actions.recv_timeout(Duration::from_millis(120)) {
                 child.kill()?;
@@ -287,7 +305,7 @@ fn python(app: &AppHandle, paths: &Paths, actions: &Receiver<Action>) -> io::Res
             }
         }
     }
-    Err(io::Error::other("便携 Python 下载失败，请检查网络后重试"))
+    Err(io::Error::other("所有 Python 下载源均未成功，请检查网络或设置 UV_PYTHON_INSTALL_MIRROR 后重试。详情见启动日志。"))
 }
 
 fn launch(
@@ -326,6 +344,7 @@ fn launch(
     let mut quit_after_update = false;
     let mut closing = false;
     let mut timeout = None;
+    let mut force_deadline = None;
     let mut failure = None;
     loop {
         for event in events.try_iter() {
@@ -360,20 +379,36 @@ fn launch(
             handle_event(app, event);
         }
         if let Some(status) = child.try_wait()? {
-            if (closing || quit_after_update) && status.success() {
+            if force_deadline.is_some() || ((closing || quit_after_update) && status.success()) {
                 return Ok(());
             }
             return Err(io::Error::other(failure.unwrap_or_else(|| {
                 format!("本地服务意外退出（{status}），请查看日志后重试。")
             })));
         }
-        if timeout.is_some_and(|deadline| Instant::now() >= deadline) {
+        if force_deadline
+            .or(timeout)
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
             // No response from the managed tree after the graceful shutdown window.
             child.kill()?;
             return Ok(());
         }
         if let Ok(action) = actions.recv_timeout(Duration::from_millis(120)) {
+            if force_deadline.is_some() {
+                continue;
+            }
             match action {
+                Action::ForceQuit if online && !updating => {
+                    // Keep a one-shot recovery request even if Python cannot service its pipe.
+                    // A late "waiting_quit" or "closing" event must never extend this deadline.
+                    fs::write(paths.data.join(".force-quit"), b"1")?;
+                    force_deadline = Some(Instant::now() + Duration::from_secs(10));
+                    if writeln!(input, "quit-now").is_err() {
+                        child.kill()?;
+                        return Ok(());
+                    }
+                }
                 Action::Quit if updating => quit_after_update = true,
                 Action::Quit if !online => {
                     child.kill()?;
@@ -465,15 +500,13 @@ mod tests {
         );
         assert_eq!(envs[std::ffi::OsStr::new("CLOUD_NTE_DESKTOP_SOURCE")], None);
         assert!(command.get_args().any(|arg| arg == "--managed-python"));
-        for prefix in PYTHON_PROXIES.into_iter().chain([""]) {
-            let cmd = python_install(&paths, Some(prefix)).unwrap();
+        assert!(command.get_args().any(|arg| arg == "utf8"));
+        for (_, url) in PYTHON_MIRRORS {
+            let cmd = python_install(&paths, Some(url)).unwrap();
             assert_eq!(cmd.get_program(), paths.uv());
             let args: Vec<_> = cmd.get_args().collect();
             assert_eq!(args[5], "--mirror");
-            assert_eq!(
-                args[6],
-                std::ffi::OsStr::new(&format!("{prefix}{PYTHON_RELEASES}"))
-            );
+            assert_eq!(args[6], std::ffi::OsStr::new(url));
         }
         assert!(!python_install(&paths, None)
             .unwrap()

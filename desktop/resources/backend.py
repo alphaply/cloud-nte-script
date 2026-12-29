@@ -18,10 +18,12 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from launcher import IMPORT, UPDATE, emit
 from migration import activate, stage
+from sqlalchemy import select
 from updates import shell_update
 
 from cloud_nte import __version__
 from cloud_nte.core.config import Settings
+from cloud_nte.core.models import Run
 from cloud_nte.updater.apply import run_pending_self_check
 from cloud_nte.updater.models import UpdateApplyResponse
 from cloud_nte.updater.service import UpdaterService
@@ -96,9 +98,17 @@ class DesktopSession:
         self.children = []
         self.last_status = ""
         self.pending = os.getenv("CLOUD_NTE_DESKTOP_PENDING")
-        self.start_scheduler = self.pending and app.state.settings.scheduler_enabled
+        self.force_quit = False
+        # The native shell always owns the original data root. An imported database
+        # may be in data-<uuid> instead. Never copy the marker into an import slot.
+        home = os.getenv("CLOUD_NTE_DESKTOP_IMPORT_HOME")
+        root = Path(home) / "data" if home else app.state.settings.data_dir
+        self.force_marker = root / ".force-quit"
+        self.start_scheduler = (
+            self.pending or self.force_marker.is_file()
+        ) and app.state.settings.scheduler_enabled
         if self.start_scheduler:
-            # Don't run an imported schedule until the copy passes the service health check.
+            # Complete recovery and import checks before allowing any dispatch.
             app.state.settings.scheduler_enabled = False
         self.updater = UpdaterService(runtime.app, app.state.settings.data_dir)
         if not runtime.dev:
@@ -111,7 +121,7 @@ class DesktopSession:
         if request.method in ("GET", "HEAD", "OPTIONS"):
             return await call_next(request)
         async with self.writes:
-            if self.draining or self.pending:
+            if self.draining or self.pending or self.force_quit:
                 return JSONResponse({"detail": "正在退出或升级，暂不接受新任务"}, status_code=503)
             return await call_next(request)
 
@@ -165,9 +175,12 @@ class DesktopSession:
                 self.checking = asyncio.create_task(self.check())
         elif action == "apply" and not self.runtime.dev and not self.intent:
             self.intent = UPDATE
+        elif action == "quit-now":
+            self.intent = 0
+            self.force_quit = True
         elif action == "quit" and self.busy():
             emit(
-                "confirm_quit", message="任务或诊断台正在运行。要等当前队列和诊断台结束后再退出吗？"
+                "confirm_quit", message="仍有任务、排队记录或诊断会话。请选择等到空闲后退出，或中断任务并退出。"
             )
         elif action in {"quit", "quit-idle", "parent-gone"}:
             self.intent = 0
@@ -176,7 +189,9 @@ class DesktopSession:
 
     def drain(self):
         self.draining = True
-        scheduler = self.app.state.controller.scheduler
+        controller = self.app.state.controller
+        controller.stopping = True
+        scheduler = controller.scheduler
         if scheduler.running:
             scheduler.pause()
         self.children = psutil.Process().children(recursive=True)
@@ -184,9 +199,20 @@ class DesktopSession:
             emit("importing", percent=82, message="正在用副本重新启动服务")
         elif self.intent == UPDATE:
             emit("updating", message="正在准备轻量更新")
+        elif self.force_quit:
+            emit("closing", message="正在中断任务并关闭执行进程")
         else:
             emit("closing", message="正在等待服务安全退出")
         self.server.should_exit = True
+
+    def cancel_queue(self):
+        controller = self.app.state.controller
+        with self.app.state.sessions.begin() as db:
+            for run in db.scalars(select(Run).where(Run.status == "queued")):
+                controller.cancel(db, run)
+                controller.event(db, run.id, "桌面端强制退出，排队任务已取消", "warning")
+        # A hard kill before this commit leaves a one-shot marker for the next boot.
+        self.force_marker.unlink(missing_ok=True)
 
     async def import_data(self, source):
         home = os.getenv("CLOUD_NTE_DESKTOP_IMPORT_HOME")
@@ -225,6 +251,16 @@ class DesktopSession:
         while not self.commands.empty():
             self.command(self.commands.get_nowait())
         if self.draining:
+            return
+        if self.force_quit:
+            controller = self.app.state.controller
+            async with self.writes, controller.tick_lock:
+                self.server.config.timeout_graceful_shutdown = 1
+                self.drain()
+                self.cancel_queue()
+                for worker in controller.workers.values():
+                    if "cancel" in worker:
+                        worker["cancel"].set()
             return
         if self.import_source and self.intent is None:
             source, self.import_source = self.import_source, None
@@ -283,17 +319,18 @@ class DesktopSession:
             )
             if result.rolled_back:
                 raise RuntimeError("上次启动未完成，已回滚")
+        if self.force_marker.is_file():
+            self.cancel_queue()
         if self.pending:
             if self.pending != settings.data_dir.name:
                 raise ValueError("待导入的目录已变化。")
             activate(Path(os.environ["CLOUD_NTE_DESKTOP_IMPORT_HOME"]), settings.data_dir)
-            if self.start_scheduler:
-                settings.scheduler_enabled = True
-                self.app.state.controller.start()
-            self.pending = None
-            self.ready(imported=True)
-        else:
-            self.ready()
+        if self.start_scheduler:
+            settings.scheduler_enabled = True
+            self.app.state.controller.start()
+        imported = bool(self.pending)
+        self.pending = None
+        self.ready(imported=imported)
         while not task.done() and not self.draining:
             await self.tick()
             await asyncio.sleep(0.55)

@@ -7,10 +7,12 @@ import uuid
 from pathlib import Path
 
 import psutil
+from filelock import Timeout as ProfileBusy
 
 from cloud_nte.core.resources import cgroup_memory
 from cloud_nte.core.schemas import ControlInput
 from cloud_nte.orchestration.tasks import TASKS, TaskContext
+from cloud_nte.orchestration.worker_entry import error_label
 from cloud_nte.runtime.browser import (
     BrowserSession,
     CloudSite,
@@ -34,7 +36,9 @@ def worker_main(spec: dict, events, commands, cancel):
         receipt = event.get("type") in {
             "step_result", "account_observation", "cultivation_snapshot", "combat_summary", "redeem_outcome",
         }
-        critical = receipt or event.get("type") in {"result", "automation_state", "cleanup", "heist_round"}
+        critical = receipt or event.get("type") in {
+            "result", "automation_state", "cleanup", "heist_round", "browser_starting", "worker_ready",
+        }
         if receipt:
             event = {
                 **event,
@@ -58,18 +62,22 @@ def worker_main(spec: dict, events, commands, cancel):
     balance_update = None
     collecting_balance = False
     recording = None
+    browser_ready = False
 
     async def execute():
-        nonlocal artifact, balance_update, collecting_balance, recording
+        nonlocal artifact, balance_update, collecting_balance, recording, browser_ready
         params = TASKS[spec["task_id"]]["params"].model_validate(spec["params"])
         profile = spec.get("vision_settings", {}).get("ocr_profile", "balanced")
         if spec.get("task_id") not in ("login", "manual_play", "cloud_balance", "cloud_management"):
             configure_vision_worker(profile)
+        emit({"type": "browser_starting"})
         async with BrowserSession(
             Path(spec["chrome"]), Path(spec["profile"]), spec["headless"],
             fast_game_capture=spec["headless"],
             low_cpu=profile == "low_cpu",
         ) as browser:
+            browser_ready = True
+            emit({"type": "worker_ready"})
 
             from cloud_nte.game.modules.heist.handoff import HeistHandoff
             from cloud_nte.runtime.recording import GameRecording
@@ -339,12 +347,16 @@ def worker_main(spec: dict, events, commands, cancel):
         result = {"status": exc.status, "code": exc.code, "message": exc.message}
         if exc.details:
             result["details"] = exc.details
+    except ProfileBusy:
+        result = {"status": "failed", "code": "profile_busy",
+                  "message": "该账号的浏览器资料目录被占用，请关闭上次会话后重试"}
     except BaseException as exc:
         # Never leak browser exception URLs, page contents or authentication data.
+        reason = "浏览器执行异常" if browser_ready else "浏览器启动失败"
         result = {
             "status": "failed",
-            "code": type(exc).__name__,
-            "message": "浏览器执行异常；请检查运行时、网络和系统诊断",
+            "code": type(exc).__name__ if browser_ready else "browser_start",
+            "message": f"{reason}（{error_label(exc)}），请检查运行时、网络和系统诊断",
         }
     if len(suggestions) == 1 and not spec.get("protagonist_name"):
         result["protagonist_suggestion"] = suggestions.pop()

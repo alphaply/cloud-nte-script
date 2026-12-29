@@ -232,8 +232,8 @@ def test_offline_run_from_web_to_worker_and_committed_ledger(client, account, ap
     with app.state.sessions.begin() as db:
         ctrl._start_worker(db, db.get(Run, run_id), db.get(Account, account["id"]), 0)
     active = ctrl.workers.pop(run_id)
-    spec = context.Process.call_args.kwargs["args"][3]
-    spec.pop("preview_channels")
+    active.update(active.pop("launch").result(timeout=5))
+    spec = active["commands"].get_nowait()
     assert spec["pending_redeem_codes"] == [pending()]
     game = mock_game(monkeypatch, [*ENTRY, typed(CODE["code"]), typed(CODE["code"]), []], ["兑换成功，请前往邮件"])
 

@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,6 +22,8 @@ from fastapi import HTTPException
 
 from cloud_nte import __version__
 from cloud_nte.core.config import Settings
+from cloud_nte.core.db import make_database
+from cloud_nte.core.models import Account, AppPreference, Run
 from desktop import prepare, release_assets, windows_smoke
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -90,6 +93,40 @@ def test_seed_is_atomic_checked_and_never_downgrades_a_hot_update(engine, tmp_pa
     archive.unlink()
     engine.launcher.stage_seed(tmp_path, app)
     assert (app / ".release_meta.json").read_text() == "newer"
+
+
+def test_reinstall_upgrades_old_seed_offline_with_rollback_and_preserves_newer_code(
+    engine, runtime, tmp_path, monkeypatch,
+):
+    from cloud_nte.updater.service import UpdaterService
+
+    monkeypatch.setattr(engine.updates, "ENGINE", tmp_path)
+    monkeypatch.setattr(engine.launcher.Runtime, "sync", lambda self: True)
+    monkeypatch.setattr(engine.updates, "emit", lambda *args, **kwargs: None)
+    monkeypatch.delenv("CLOUD_NTE_APP_VERSION", raising=False)
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    archive = dist / "application.zip"
+    with zipfile.ZipFile(archive, "w") as package:
+        for name in ("pyproject.toml", "uv.lock", "src/cloud_nte/__init__.py",
+                     "src/cloud_nte/cli.py", "src/cloud_nte/web/api.py"):
+            package.writestr(name, "updated")
+        package.writestr(".release_meta.json", '{"version":"1.0.2"}')
+    meta = runtime.app / ".release_meta.json"
+    meta.write_text('{"version":"1.0.1"}')
+    updater = UpdaterService(runtime.app, tmp_path / "data")
+    digest = archive.with_suffix(".sha256")
+    digest.write_text("invalid")
+    with pytest.raises(ValueError, match="校验"):
+        engine.updates.upgrade_from_installer(runtime, updater)
+    assert updater.current_version() == "1.0.1"
+    digest.write_text(engine.launcher.file_sha(archive))
+    assert engine.updates.upgrade_from_installer(runtime, updater)
+    assert updater.current_version() == runtime.pending() == "1.0.2"
+    assert (runtime.backup() / "uv.lock").read_text() == "v1"
+    meta.write_text('{"version":"1.1.0"}')
+    assert not engine.updates.upgrade_from_installer(runtime, updater)
+    assert updater.current_version() == "1.1.0"
 
 
 @pytest.mark.parametrize(
@@ -361,7 +398,7 @@ async def test_drain_rechecks_active_jobs_and_fences_mutating_requests(
     assert (await session.guard(SimpleNamespace(method="POST"), None)).status_code == 503
 
 
-@pytest.mark.parametrize("action", ["quit", "parent-gone"])
+@pytest.mark.parametrize("action", ["quit", "parent-gone", "quit-now", "recovery", "dispatch"])
 def test_real_health_diagnostics_and_private_shutdown(tmp_path, action):
     web = tmp_path / "ui"
     web.mkdir()
@@ -375,13 +412,33 @@ def test_real_health_diagnostics_and_private_shutdown(tmp_path, action):
         CLOUD_NTE_RUNTIME_DIR=str(tmp_path / "assets"),
         CLOUD_NTE_FRONTEND_DIR=str(web),
         CLOUD_NTE_RUNTIME="git",
-        CLOUD_NTE_SCHEDULER_ENABLED="0",
+        CLOUD_NTE_SCHEDULER_ENABLED="1" if action in {"recovery", "dispatch"} else "0",
         CLOUD_NTE_PORT="0",
         CLOUD_NTE_AUTO_UPDATE="0",
         CLOUD_NTE_AUTH_ENABLED="0",
     )
+    settings = Settings(data_dir=tmp_path / "data", runtime_dir=tmp_path / "assets")
+    marker = settings.data_dir / ".force-quit"
+    if action in {"quit-now", "recovery", "dispatch"}:
+        settings.prepare()
+        engine, sessions = make_database(settings.database_url)
+        with sessions.begin() as db:
+            db.add(AppPreference(key="remote_catalog", value={"auto_sync": False}))
+            account = Account(name="离线测试")
+            db.add(account)
+            db.flush()
+            run = Run(account_id=account.id, task_id="login", params={}, status="queued")
+            db.add(run)
+            db.flush()
+            run_id = run.id
+            if action == "dispatch":
+                # Fail before navigation even if the host has a system Chromium.
+                (settings.data_dir / "profiles" / account.id).touch()
+        engine.dispose()
+        if action == "recovery":
+            marker.touch()
     with subprocess.Popen(
-        [sys.executable, "-I", "-B", "-u", ENGINE / "launcher.py", "serve"],
+        [sys.executable, "-I", "-B", "-u", "-X", "utf8", ENGINE / "launcher.py", "serve"],
         env=env,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -389,7 +446,7 @@ def test_real_health_diagnostics_and_private_shutdown(tmp_path, action):
     ) as child:
         events = queue.Queue()
         threading.Thread(
-            target=lambda: events.put(child.stdout.readline()),
+            target=lambda: [events.put(line) for line in child.stdout],
             daemon=True,
         ).start()
         try:
@@ -398,16 +455,43 @@ def test_real_health_diagnostics_and_private_shutdown(tmp_path, action):
             port = event["port"]
             with httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False) as client:
                 assert client.get("/api/v1/health").json()["version"] == __version__
-                assert client.get("/api/v1/diagnostics").status_code == 200
+                assert client.get("/api/v1/diagnostics").json()["scheduler_running"] == (
+                    action in {"recovery", "dispatch"}
+                )
                 assert client.get("/").text == "offline"
                 assert client.post("/api/v1/system/update/apply").status_code == 409
                 # The static fallback has a GET route, but no native control endpoint.
                 assert client.post("/api/v1/shutdown").status_code in {404, 405}
-            if action == "quit":
-                child.stdin.write("quit\n")
+                if action in {"dispatch", "recovery"}:
+                    path = "/api/v1/runs/" + run_id
+                    end = time.monotonic() + 30
+                    while time.monotonic() < end:
+                        detail = client.get(path).json()
+                        if detail["status"] not in ("queued", "running"):
+                            break
+                        time.sleep(.1)
+                    if action == "recovery":
+                        assert detail["status"] == "cancelled" and detail["started_at"] is None
+                        assert not marker.exists()
+                    else:
+                        assert detail["status"] == "failed"
+                        assert detail["result"]["code"] in ("runtime_missing", "browser_start")
+                        items = client.get(path + "/event-page?channel=execution").json()["items"]
+                        assert any("正在启动浏览器" in item["message"] for item in items)
+                        assert items[-1]["level"] == "error"
+            if action == "quit-now":
+                for command, expected in (("quit", "confirm_quit"), ("quit-idle", "waiting_quit")):
+                    child.stdin.write(command + "\n")
+                    child.stdin.flush()
+                    while True:
+                        response = json.loads(events.get(timeout=5).removeprefix("@cloud-nte "))
+                        if response["event"] == expected:
+                            break
+                marker.touch()
+            if action != "parent-gone":
+                child.stdin.write("quit-now\n" if action == "quit-now" else "quit\n")
                 child.stdin.flush()
             else:
-                child.stdout.close()
                 child.stdin.close()
             assert child.wait(timeout=20) == 0
         finally:
@@ -415,6 +499,12 @@ def test_real_health_diagnostics_and_private_shutdown(tmp_path, action):
                 child.kill()
     with socket.socket() as test:
         assert test.connect_ex(("127.0.0.1", port)) != 0
+    if action == "quit-now":
+        assert not marker.exists()
+        engine, sessions = make_database(settings.database_url)
+        with sessions() as db:
+            assert db.get(Run, run_id).status == "cancelled"
+        engine.dispose()
 
 
 def test_desktop_resources_and_release_indexes_are_independent(tmp_path):

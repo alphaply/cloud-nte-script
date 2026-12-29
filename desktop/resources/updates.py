@@ -6,9 +6,10 @@ import re
 import sys
 import traceback
 import urllib.request
+import zipfile
 from pathlib import Path
 
-from launcher import emit, progress
+from launcher import ENGINE, emit, file_sha, progress
 
 RELEASES = "https://github.com/alphaply/cloud-nte-script/releases/"
 
@@ -31,6 +32,30 @@ def shell_update():
     except (KeyError, TypeError, ValueError, OSError):
         pass
     return None
+
+
+def upgrade_from_installer(runtime, updater):
+    """A repaired installation may have seeded the old ZIP but never reached auto-update."""
+    from cloud_nte.updater.apply import apply_zip_archive
+    from cloud_nte.updater.models import load_update_state
+    from cloud_nte.updater.versioning import is_newer
+
+    archive = ENGINE / "dist/application.zip"
+    with zipfile.ZipFile(archive) as package:
+        version = json.loads(package.read(".release_meta.json"))["version"]
+    if not is_newer(version, updater.current_version()):
+        return False
+    state = load_update_state(updater.state_path)
+    if version in state.get("skipped_failed_versions", []):
+        return False
+    if file_sha(archive) != archive.with_suffix(".sha256").read_text("ascii").strip():
+        raise ValueError("安装包中的应用文件校验失败，请重新下载安装包。")
+    emit("updating", message=f"正在从安装包更新至 v{version}", percent=46)
+    apply_zip_archive(
+        runtime.app, archive, state_path=updater.state_path, target_version=version,
+        sync_deps_fn=lambda _: runtime.sync(),
+    )
+    return True
 
 
 def update(runtime, mode):
@@ -62,6 +87,9 @@ def update(runtime, mode):
     try:
         if mode == "auto":
             if not updater.effective_auto_update():
+                return
+            if upgrade_from_installer(runtime, updater):
+                # Keep pending_version armed until the real service passes its health check.
                 return
             emit("updating", message="正在检查轻量更新，离线时继续使用本地版本", percent=46)
             outcome = updater.run_startup_update()

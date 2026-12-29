@@ -4,7 +4,7 @@ import {
   ArrowUpCircle, ArrowUpRight, CalendarCheck, CalendarDays, CalendarRange, ChartColumn, Clock3, Gamepad2, History, LayoutDashboard, ListOrdered, Settings,
 } from 'lucide-vue-next'
 import { NAlert, NButton, NCheckbox, NEmpty, NForm, NFormItem, NInput, NModal, NSelect, NSwitch, NTag, useMessage, useDialog } from 'naive-ui'
-import { api, bootstrapShare, shareId, defaults, statusLabels, timeLabel, type Account, type AuthStatus, type Run, type RunPage, type RunSummary, type Schedule, type Task, type QueueStats, type UpdateStatus } from './api'
+import { api, readApi, bootstrapShare, shareId, defaults, statusLabels, timeLabel, type Account, type AuthStatus, type Run, type RunPage, type RunSummary, type Schedule, type Task, type QueueStats, type UpdateStatus } from './api'
 import { inspectionLabels, samePlayer, type InspectionStatus } from './inspection'
 import ReadOnlyPreview from './ReadOnlyPreview.vue'
 import LiveSession from './LiveSession.vue'
@@ -33,7 +33,7 @@ import GuideLink from './GuideLink.vue'
 import NoticeBar from './NoticeBar.vue'
 import { guides } from './guides'
 import { panelFor, paths } from './workspaceRoutes'
-import { dashboardReads, pollDue, type UpdatedAt } from './dashboardPolling'
+import { dashboardReads, engineStatus, pollDue, type UpdatedAt } from './dashboardPolling'
 
 const AdvancedSettings = defineAsyncComponent(() => import('./AdvancedSettings.vue'))
 const RunComposer = defineAsyncComponent(() => import('./RunComposer.vue'))
@@ -89,6 +89,8 @@ const elapsed = computed(() => detail.value?.started_at == null ? null :
 let detailRequest = 0
 let refreshRequest = 0
 let refreshing = false
+const refreshFailed = ref(false)
+const engine = computed(() => engineStatus(diagnostics.value, refreshFailed.value))
 const lastRead: UpdatedAt = {}
 const navGroups = [{ name: '工作空间', items: [
   { id: 'workspace', label: '工作台', icon: LayoutDashboard },
@@ -152,31 +154,47 @@ async function refresh(polling = false) {
   if (polling && (refreshing || !pollDue(now, lastRead, live, document.hidden))) return
   const request = ++refreshRequest
   refreshing = true
-  try { await readDashboard(request, now, polling) }
+  try {
+    await readDashboard(request, now, polling)
+    if (request === refreshRequest) refreshFailed.value = false
+  } catch (error) {
+    if (request === refreshRequest) refreshFailed.value = true
+    throw error
+  }
   finally { if (request === refreshRequest) refreshing = false }
 }
 async function readDashboard(request: number, now: number, polling: boolean) {
   const view = tab.value
   const today = new Date().setHours(0, 0, 0, 0) / 1000
-  const activeRequest = api<RunSummary[]>('/runs/active')
   // A status transition invalidates the cached balance, schedule and history in this same pass.
-  const activePage = polling ? await activeRequest : null
+  const activePage = await readApi<RunSummary[]>('/runs/active')
   if (request !== refreshRequest || !authenticated.value) return
-  const force = !activePage || activeKey(runs.value) !== activeKey(activePage)
-  const live = !!(inspecting.value || activePage?.length || queueStats.value?.current)
+  const changed = activeKey(runs.value) !== activeKey(activePage)
+  const force = !polling || changed
+  const live = !!(inspecting.value || activePage.length || queueStats.value?.current)
   const reads = dashboardReads(view, now, lastRead, live, force)
-  const [nextRuns, accountList, scheduleList, system, queue, page] = await Promise.all([
-    activeRequest,
-    reads.accounts ? api<Account[]>('/accounts') : null,
-    reads.schedules ? api<Schedule[]>('/schedules') : null,
-    reads.diagnostics ? api<any>('/diagnostics') : null,
-    reads.queue ? api<QueueStats>('/queue/stats') : null,
-    reads.history ? api<RunPage>(`/runs/history?latest_per_account=true&limit=100&today_from=${today}`) : null,
+  if (changed) historyRevision.value++
+  runs.value = activePage
+  lastRead.active = now
+  // Show the run transition even if a secondary request is slow or unavailable.
+  const current = detail.value
+  if (current && ['queued', 'running'].includes(current.status)) {
+    const summary = activePage.find(run => run.id === current.id)
+    if (summary) detail.value = { ...current, ...summary }
+    else {
+      const finished = await readApi<Run>(`/runs/${current.id}`)
+      if (request !== refreshRequest || !authenticated.value) return
+      if (detail.value?.id === current.id) detail.value = finished
+    }
+  }
+  const [accountList, scheduleList, system, queue, page] = await Promise.all([
+    reads.accounts ? readApi<Account[]>('/accounts') : null,
+    reads.schedules ? readApi<Schedule[]>('/schedules') : null,
+    reads.diagnostics ? readApi<any>('/diagnostics') : null,
+    reads.queue ? readApi<QueueStats>('/queue/stats') : null,
+    reads.history ? readApi<RunPage>(`/runs/history?latest_per_account=true&limit=100&today_from=${today}`) : null,
   ])
   if (request !== refreshRequest || !authenticated.value) return
-  if (activeKey(runs.value) !== activeKey(nextRuns)) historyRevision.value++
-  runs.value = nextRuns
-  lastRead.active = now
   if (accountList) { accounts.value = accountList; lastRead.accounts = now }
   if (scheduleList) { schedules.value = scheduleList; lastRead.schedules = now }
   if (system) { diagnostics.value = system; lastRead.diagnostics = now }
@@ -186,15 +204,6 @@ async function readDashboard(request: number, now: number, polling: boolean) {
     dailyTotal.value = page.daily_total ?? 0
     dailyCompleted.value = page.daily_completed ?? 0
     lastByAccount.value = page.items
-  }
-  const current = detail.value
-  if (current && ['queued', 'running'].includes(current.status)) {
-    const summary = runs.value.find(run => run.id === current.id)
-    if (summary) detail.value = { ...current, ...summary }
-    else {
-      const finished = await api<Run>(`/runs/${current.id}`)
-      if (request === refreshRequest && detail.value?.id === current.id) detail.value = finished
-    }
   }
 }
 async function loadUpdateStatus() {
@@ -247,7 +256,7 @@ function openTask(kind:string) {
 function changeTask(kind: string) { selectedTask.value = kind; params.value = defaults(task.value) }
 async function startRun(accountId: string, kind: string, runParams = defaults(tasks.value.find(t => t.id === kind))) {
   const run = await api<Run>('/runs', 'POST', { account_id: accountId, task_id: kind, params: runParams })
-  taskModal.value = false; message.success('任务已加入队列'); await refresh(); await openDetail(run)
+  taskModal.value = false; message.success('任务已加入队列'); await openDetail(run)
 }
 function openWeek(target: WeekTarget | null = null) {
   planTarget.value = target
@@ -268,7 +277,6 @@ async function composed(run: Run) {
   composer.value = undefined
   if (tab.value === 'routine' && weekDirty.value) keepWeek.value = true
   message.success('任务已加入队列')
-  await refresh()
   await openDetail(run)
 }
 function activeRunFor(account: Account) {
@@ -331,7 +339,7 @@ async function saveSchedule(body: ScheduleBody, id?: string) {
 async function openDetail(entry: Run | RunSummary) {
   const request = ++detailRequest
   try {
-    const run = 'params' in entry ? entry : await api<Run>(`/runs/${entry.id}`)
+    const run = 'params' in entry ? entry : await readApi<Run>(`/runs/${entry.id}`)
     if (request !== detailRequest) return
     detail.value = run
     logPhase.value = ''
@@ -371,7 +379,7 @@ function openRoutineTask(accountId: string, kind: string) {
 async function readRoute() {
   const path = window.location.hash.slice(1)
   const match = path.match(/^\/runs\/([0-9a-f]{32})$/)
-  if (match) { if (detail.value?.id !== match[1]) await openDetail(await api<Run>('/runs/' + match[1])); return }
+  if (match) { if (detail.value?.id !== match[1]) await openDetail(await readApi<Run>('/runs/' + match[1])); return }
   const page = path.replace(/^\//, '')
   if(page==='system/strategy' && !shareId){chooseTab('system');return}
   if (page === 'cloud') { openWeek({ settings: true }); return }
@@ -466,7 +474,7 @@ onBeforeUnmount(() => {
         </div>
       </nav>
       <div class="sidebar-bottom">
-        <div class="engine-card"><span class="dot online"/>执行引擎在线<small>并发 {{ diagnostics?.concurrency || 1 }} · {{ diagnostics?.headless ? '无头浏览器' : '有头调试' }}</small></div>
+        <div class="engine-card"><span class="dot" :class="{ online: engine === '执行引擎在线' }"/>{{ engine }}<small v-if="diagnostics">并发 {{ diagnostics.concurrency || 1 }} · {{ diagnostics.headless ? '无头浏览器' : '有头调试' }}</small></div>
         <button v-if="authRequired" class="logout" @click="signOut">退出管理界面 ↗</button>
         <small v-else>免口令访问</small>
         <small v-if="diagnostics?.version">v{{ diagnostics.version }}</small>
@@ -705,7 +713,7 @@ onBeforeUnmount(() => {
                 <LiveSession v-if="['login', 'manual_play'].includes(detail.task_id)" :key="detail.id" :run-id="detail.id" :game-mode="detail.task_id === 'manual_play'" editable/>
                 <ReadOnlyPreview v-else :key="detail.id" :run-id="detail.id" :control-supported="diagnostics?.control_protocol === 2"/>
               </template>
-              <div v-else-if="detail.status === 'queued'" class="ended-banner">任务正在队列等待执行，开始后此处将显示实时画面与「暂停并接管」控制。</div>
+              <div v-else-if="detail.status === 'queued'" class="ended-banner">{{ engine === '执行引擎在线' ? '任务正在排队，开始后此处将显示实时画面。' : engine + '，请检查服务和调度状态。' }}</div>
               <div v-else-if="detail.result_expired" class="ended-banner">执行结果已超过保留期。</div>
               <div v-else class="ended-banner">任务已结束，可以查看执行结果或下载本次保存的诊断文件。</div>
             </div>
@@ -715,7 +723,7 @@ onBeforeUnmount(() => {
                 <button v-for="item in recordTabs" :key="item" role="tab" :aria-selected="recordTab === item" @click="recordTab = item">{{ item }}</button>
               </div>
               <RunLogBrowser v-if="recordTab === '执行日志' || recordTab === '诊断日志'" :key="recordTab" :run-id="detail.id"
-                             :channel="recordTab === '执行日志' ? 'execution' : 'diagnostic'" :active="detail.status === 'running'"
+                             :channel="recordTab === '执行日志' ? 'execution' : 'diagnostic'" :active="['queued', 'running'].includes(detail.status)"
                              @phase="logPhase = $event"/>
               <RunFiles v-if="recordTab === '录像与导出'" :run-id="detail.id" :status="detail.status"/>
               <template v-if="recordTab === '执行结果'">

@@ -41,8 +41,8 @@ export async function bootstrapShare() {
   history.replaceState(null,'',location.pathname+'#/overview')
 }
 
-export async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
-  const result = await fetch(apiPath(path), { method, credentials: 'same-origin',
+export async function api<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
+  const result = await fetch(apiPath(path), { method, signal, credentials: 'same-origin',
     headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body) })
   if (!result.ok) {
@@ -51,6 +51,19 @@ export async function api<T>(path: string, method = 'GET', body?: unknown): Prom
     throw new Error(typeof payload.detail === 'string' ? payload.detail : '请求失败，请检查输入')
   }
   return result.json()
+}
+
+// Bound the entire read, including the response body. Never retry a mutating request.
+export async function readApi<T>(path: string, controller = new AbortController()): Promise<T> {
+  const timer = setTimeout(() => controller.abort(), 10000)
+  try {
+    return await api<T>(path, 'GET', undefined, controller.signal)
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error('读取超时，请检查执行引擎状态后重试')
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 export const statusLabels: Record<string, string> = { queued: '排队中', running: '正在运行', waiting_login: '等待登录', succeeded: '已完成', partial: '部分完成', skipped: '已跳过', failed: '失败', cancelled: '已取消', interrupted: '已中断', ready: '已登录', required: '需登录', unknown: '未绑定' }

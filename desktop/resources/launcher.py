@@ -259,7 +259,7 @@ class Runtime:
     def child(self, mode):
         python = self.python if mode != "rollback" else self.recovery_python()
         return subprocess.call(
-            [python, "-I", "-B", "-u", __file__, mode],
+            [python, "-I", "-B", "-u", "-X", "utf8", __file__, mode],
             cwd=self.app,
             creationflags=HIDDEN,
             stdout=sys.__stdout__,

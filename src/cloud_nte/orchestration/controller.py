@@ -4,7 +4,10 @@ import math
 import multiprocessing as mp
 import os
 import queue
+import sys
+import threading
 import time
+from concurrent.futures import Future
 from copy import deepcopy
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -38,12 +41,15 @@ from cloud_nte.orchestration.preferences import DAY, clean_diagnostics, read_pre
 from cloud_nte.orchestration.progress import recover_progress
 from cloud_nte.orchestration.recording_cleanup import expire_inspection_recordings
 from cloud_nte.orchestration.tasks import TASKS, validate_task
-from cloud_nte.orchestration.worker import worker_main
+from cloud_nte.orchestration.worker_entry import error_label, run_worker
 from cloud_nte.taygedo.service import Service as TaygedoService
 from cloud_nte.web.cloud_queue import QUEUE_EVENT
 from cloud_nte.web.redeem import code_state, pending_redeem_codes
 
 ACTIVE = ("queued", "running")
+SPAWN_TIMEOUT = 30
+IMPORT_TIMEOUT = 60
+BROWSER_TIMEOUT = 45
 TERMINAL = {
     "succeeded",
     "partial",
@@ -87,8 +93,85 @@ def _json_safe(value):
     return value
 
 
+def _close_channels(channels):
+    for channel in channels:
+        channel.close()
+        channel.cancel_join_thread()
+
+
+class WorkerLaunch(Future):
+    """The scheduler owns the gate, the launcher owns any partial startup resources."""
+
+    stage = "创建进程通信通道"
+
+    def run(self, target, spec):
+        try:
+            worker = _spawn_worker(target, spec, self)
+        except Exception as exc:
+            self.set_exception(exc)
+            return
+        self.set_result(worker)
+        if sys.platform == "linux" and isinstance(worker["process"].sentinel, int):
+            # PR_SET_PDEATHSIG follows the thread that spawned the process. Keep
+            # it alive until the worker exits, even during slow initialization.
+            from multiprocessing.connection import wait
+
+            wait([worker["process"].sentinel])
+
+
+def _spawn_worker(target, spec, launch):
+    """Never create Windows pipes, start a process or pickle a run on the ASGI loop."""
+    context = mp.get_context("spawn")
+    channels = []
+    process = guard = None
+    try:
+        for size in (64, 64, 1, 1):
+            channels.append(context.Queue(size))
+        events, commands, requests, replies = channels
+        preview = (requests, replies)
+        cancel, gate = context.Event(), context.Event()
+        launch.stage = "启动子进程"
+        process = context.Process(
+            target=isolated_worker,
+            args=(run_worker, os.getpid(), gate, target, events, commands, cancel, preview),
+        )
+        process.start()
+        launch.stage = "绑定执行进程保护"
+        guard = ProcessGuard(process.pid)
+        launch.stage = "发送任务配置"
+        commands.put_nowait(spec)
+        return {
+            "process": process, "guard": guard, "gate": gate, "cancel": cancel,
+            "events": events, "commands": commands, "preview_channels": preview,
+        }
+    except BaseException:
+        if guard:
+            guard.close()
+        if process is not None and process.pid:
+            if process.is_alive():
+                process.kill()
+            process.join(timeout=1)
+        _close_channels(channels)
+        raise
+
+
+def _dispose_worker(worker):
+    worker["guard"].close()
+    process = worker["process"]
+    # A late spawn may not have called setsid yet. Its gate stays closed.
+    if process.is_alive():
+        process.kill()
+    process.join(timeout=0)
+    _close_channels((worker["events"], worker["commands"], *worker.get("preview_channels", ())))
+
+
+def _discard_launch(future):
+    if future.exception() is None:
+        _dispose_worker(future.result())
+
+
 class Controller:
-    def __init__(self, settings, sessions, target=worker_main):
+    def __init__(self, settings, sessions, target=None):
         self.settings, self.sessions, self.target = settings, sessions, target
         self.scheduler = AsyncIOScheduler(timezone=settings.timezone)
         self.taygedo = TaygedoService(sessions, settings.data_dir)
@@ -96,7 +179,8 @@ class Controller:
         self.tick_lock = asyncio.Lock()
         self.inspection = InspectionManager(self)
         self.maintenance_lock = asyncio.Lock()
-        self.last_cleanup = 0.0
+        self.last_tick = None
+        self.stopping = False
         self.metrics = {}
         self.metric_run_id = None
         self.metric_summary = {}
@@ -176,6 +260,14 @@ class Controller:
 
     def start(self):
         self.recover()
+        self.last_tick = time.monotonic()
+        # File cleanup can wait on antivirus scans or locked recordings on Windows.
+        # It must not gate every dispatch or prevent the event queue from draining.
+        self.scheduler.add_job(
+            self.cleanup_expired, "interval", hours=1, id="cleanup",
+            next_run_time=datetime.now(ZoneInfo(self.settings.timezone)),
+            max_instances=1, coalesce=True, misfire_grace_time=300,
+        )
         self.scheduler.add_job(
             self.tick,
             "interval",
@@ -515,7 +607,22 @@ class Controller:
                 event = active["events"].get_nowait()
             except queue.Empty:
                 break
-            if event["type"] in {"automation_state", "redeem_outcome"}:
+            except (EOFError, OSError, ValueError) as exc:
+                active.setdefault("result", {
+                    "status": "failed", "code": "worker_ipc",
+                    "message": f"执行进程通信中断（{error_label(exc)}）",
+                })
+                self.kill_tree(active["process"])
+                break
+            if event["type"] == "browser_starting":
+                active["startup_phase"] = "启动浏览器"
+                active["startup_deadline"] = time.monotonic() + BROWSER_TIMEOUT
+                self.event(db, run.id, "任务模块已加载，正在启动浏览器")
+            elif event["type"] == "worker_ready":
+                active.pop("startup_deadline", None)
+                active.pop("startup_phase", None)
+                self.event(db, run.id, "浏览器已就绪")
+            elif event["type"] in {"automation_state", "redeem_outcome"}:
                 from cloud_nte.core.models import AccountAutomation, BagelDay, CloudReceipt
 
                 accepted = True
@@ -703,23 +810,67 @@ class Controller:
                 continue
             elif event["type"] == "result":
                 active["result"] = event["result"]
+                active["result_at"] = time.monotonic()
+                active.pop("startup_deadline", None)
             else:
                 message = (event.get("message") or "").strip()
                 details = event.get("details") or {}
                 if save_logs and (message or details):
                     self.event(db, run.id, message, event.get("level", "info"), details)
 
+    def _poll_launch(self, db, run, active):
+        launch = active["launch"]
+        if run.cancel_requested:
+            result = {"status": "cancelled", "message": "已取消启动执行进程"}
+        elif time.monotonic() >= active["startup_deadline"]:
+            result = {"status": "failed", "code": "worker_start_timeout",
+                      "message": f"{launch.stage}超时（{SPAWN_TIMEOUT} 秒），已停止本次任务"}
+        elif not launch.done():
+            return
+        else:
+            try:
+                active.update(launch.result())
+                del active["launch"]
+                launch.stage = "激活执行进程"
+                # Only the scheduler may release the gate. A cancelled or timed-out
+                # launch must never be allowed to perform a game action later.
+                active["gate"].set()
+            except Exception as exc:
+                result = self._start_error(exc, launch.stage)
+            else:
+                active["startup_phase"] = "加载任务模块"
+                active["startup_deadline"] = time.monotonic() + IMPORT_TIMEOUT
+                self.event(db, run.id, "执行进程已启动，正在加载任务模块")
+                return
+        self.finish(db, run, result)
+        self._close_worker(active)
+
     async def tick(self):
         async with self.tick_lock:
+            if self.stopping:
+                return
             now = time.time()
-            if now - self.last_cleanup >= 3600:
-                await self.cleanup_expired()
-                self.last_cleanup = now
             with self.sessions.begin() as db:
                 self.schedules_due(db, now)
                 for active in list(self.workers.values()):
                     run = db.get(Run, active["run_id"])
+                    if "launch" in active:
+                        self._poll_launch(db, run, active)
+                        continue
                     self.drain_events(db, run, active)
+                    if "result_at" in active and time.monotonic() - active["result_at"] > 5:
+                        # The result is sent last. A stuck child finalizer must not hold the slot.
+                        self.finish(db, run, active["result"])
+                        self._close_worker(active)
+                        continue
+                    if ("startup_deadline" in active and time.monotonic() >= active["startup_deadline"]
+                            and active["process"].is_alive() and not run.cancel_requested):
+                        self.finish(db, run, {
+                            "status": "failed", "code": "worker_ready_timeout",
+                            "message": f"{active['startup_phase']}超时，已回收执行进程，请检查运行环境",
+                        })
+                        self._close_worker(active)
+                        continue
                     if run.cancel_requested or now > active["deadline"]:
                         active["cancel"].set()
                         active["stop_at"] = active["stop_at"] or now
@@ -740,7 +891,9 @@ class Controller:
                         if now - active["exited_at"] >= 0.5:
                             result = active.get("result") or {
                                 "status": "cancelled" if run.cancel_requested else "failed",
-                                "code": "worker_exit", "message": "执行进程退出，资源已回收",
+                                "code": "worker_exit",
+                                "message": f"{active.get('startup_phase', '执行任务')}时进程异常退出"
+                                           f"（退出码 {active['process'].exitcode}）",
                             }
                             self.finish(db, run, result)
                             self._close_worker(active)
@@ -763,19 +916,18 @@ class Controller:
                     if run.task_id != "login" and account.auth_status == "required":
                         self.finish(db, run, {"status": "waiting_login", "message": "账号需要重新登录"})
                         continue
-                    self._start_worker(db, run, account, now)
+                    self._start_worker(db, run, account, time.time())
+            self.last_tick = time.monotonic()
 
     def _close_worker(self, active):
-        active["guard"].close()
-        active["process"].join(timeout=0)
-        for channel in (active["events"], active["commands"], *active.get("preview_channels", ())):
-            channel.close()
-            channel.cancel_join_thread()
         self.workers.pop(active["run_id"], None)
         self.metric_states.pop(active["run_id"], None)
+        if "launch" in active:
+            active["launch"].add_done_callback(_discard_launch)
+        else:
+            _dispose_worker(active)
 
-    def _start_worker(self, db, run, account, now):
-        now = time.time()
+    def _worker_spec(self, db, run, account):
         plan = (run.config_snapshot or {}).get("plan")
         pending = None
         if run.task_id == "redeem_codes" or any(
@@ -791,11 +943,7 @@ class Controller:
 
                 self.finish(db, run, {"status": "skipped", "message": NO_CODES, "verified": True})
                 return
-        context = mp.get_context("spawn")
-        events, commands, cancel = context.Queue(64), context.Queue(64), context.Event()
-        preview_channels = (context.Queue(1), context.Queue(1))
         spec = {
-            "preview_channels": preview_channels,
             "run_id": run.id,
             "artifacts": str(self.settings.data_dir / "artifacts"),
             "task_id": run.task_id,
@@ -821,17 +969,20 @@ class Controller:
             if run.task_id == "login"
             else self.settings.headless,
         }
-        from cloud_nte.core.models import AccountAutomation, BagelDay, CloudReceipt
-        from cloud_nte.planning.routine import RoutineConfig
-        from cloud_nte.web.account_activity import activity_summary, game_day, witch_claims
-        from cloud_nte.web.system_settings import read_vision_llm
-
         if "diagnostics" not in (run.config_snapshot or {}):
             run.config_snapshot = {
                 **(run.config_snapshot or {}),
                 "diagnostics": read_preferences(db).model_dump(),
             }
         spec["diagnostics"] = run.config_snapshot["diagnostics"]
+        if run.task_id == "login":
+            # Login never consumes daily game history, vision keys or reward ledgers.
+            return spec
+        from cloud_nte.core.models import AccountAutomation, BagelDay, CloudReceipt
+        from cloud_nte.planning.routine import RoutineConfig
+        from cloud_nte.web.account_activity import activity_summary, game_day, witch_claims
+        from cloud_nte.web.system_settings import read_vision_llm
+
         spec["vision_llm"] = read_vision_llm(db)
         activity = activity_summary(db, account)
         spec["account_state"] = {r["resource"]: r for r in activity["resources"]}
@@ -883,23 +1034,23 @@ class Controller:
             row.receipt_id: {"state": row.state, **row.details}
             for row in db.scalars(select(CloudReceipt).where(CloudReceipt.account_id == account.id))
         }
-        gate = context.Event()
-        process = context.Process(
-            target=isolated_worker,
-            args=(self.target, os.getpid(), gate, spec, events, commands, cancel),
-        )
+        return spec
+
+    @staticmethod
+    def _start_error(exc, stage):
+        return {"status": "failed", "code": "worker_start",
+                "message": f"{stage}失败（{error_label(exc)}），请检查运行环境与权限"}
+
+    def _start_worker(self, db, run, account, now):
         try:
-            process.start()
-            guard = ProcessGuard(process.pid)
-            gate.set()
-        except Exception:
-            self.kill_tree(process)
-            if process.pid:
-                process.join(timeout=2)
-            for channel in (events, commands, *preview_channels):
-                channel.close()
-                channel.cancel_join_thread()
-            self.finish(db, run, {"status": "failed", "message": "无法启动执行进程"})
+            spec = self._worker_spec(db, run, account)
+            if spec is None:
+                return
+            launch = WorkerLaunch()
+            threading.Thread(target=launch.run, args=(self.target, spec),
+                             name=f"spawn-{run.id[:8]}", daemon=True).start()
+        except Exception as exc:
+            self.finish(db, run, self._start_error(exc, "准备执行任务"))
             return
         run.status, run.started_at = "running", now
         self.metrics = {}
@@ -909,26 +1060,21 @@ class Controller:
             "task_id": run.task_id,
             "expected_uid": account.expected_uid,
             "metrics": {},
-            "process": process,
-            "guard": guard,
-            "gate": gate,  # Keep the named semaphore alive until spawn has loaded it.
-            "events": events,
-            "commands": commands,
-            "preview_channels": preview_channels,
-            "cancel": cancel,
+            "launch": launch,
+            "startup_deadline": time.monotonic() + SPAWN_TIMEOUT,
             "stop_at": None,
             "deadline": now + run.params.get("timeout_seconds", 600) + 15,
         }
-        self.event(db, run.id, "执行进程已启动")
+        self.event(db, run.id, "正在启动执行进程")
 
     def send_control(self, run_id: str, command: dict) -> bool:
         active = self.workers.get(run_id)
-        if active is None:
+        if active is None or "commands" not in active:
             return False
         try:
             active["commands"].put_nowait(command)
             return True
-        except queue.Full:
+        except (queue.Full, OSError, EOFError, ValueError):
             return False
 
     @staticmethod
@@ -948,6 +1094,7 @@ class Controller:
             pass
 
     async def stop(self):
+        self.stopping = True
         if self.scheduler.running:
             self.scheduler.shutdown(wait=False)
         await self.inspection.shutdown()
@@ -956,8 +1103,16 @@ class Controller:
         async with self.tick_lock:
             workers = list(self.workers.values())
             for active in workers:
-                active["cancel"].set()
+                if "launch" not in active:
+                    active["cancel"].set()
             async def finish_worker(active):
+                if "launch" in active:
+                    with self.sessions.begin() as db:
+                        self.finish(db, db.get(Run, active["run_id"]), {
+                            "status": "interrupted", "message": "服务正在关闭，已中止启动执行进程",
+                        })
+                    self._close_worker(active)
+                    return
                 # Drain business receipts while cleanup runs; do not block a full event queue.
                 deadline = time.monotonic() + 8
                 while active["process"].is_alive() and time.monotonic() < deadline:

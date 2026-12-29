@@ -16,7 +16,9 @@ use tauri::{
     webview::NewWindowResponse, window::Color, AppHandle, Manager, RunEvent, Url, WebviewUrl,
     WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
-use tauri_plugin_dialog::{DialogExt, MessageDialogBuilder, MessageDialogButtons};
+use tauri_plugin_dialog::{
+    DialogExt, MessageDialogBuilder, MessageDialogButtons, MessageDialogResult,
+};
 
 // On Linux Tauri's productName also determines the DEB name and resource directory.
 const DISPLAY_NAME: &str = "云异环助手";
@@ -29,6 +31,7 @@ enum Action {
     Import(std::path::PathBuf),
     Quit,
     WaitQuit,
+    ForceQuit,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -214,6 +217,36 @@ fn ask(app: &AppHandle, message: &str, ok: &str, action: Action) {
         });
 }
 
+fn confirm_force_quit(app: &AppHandle) {
+    ask(
+        app,
+        "强制退出将取消所有排队任务，立即中断执行进程和诊断台。未保存的进度可能丢失，已提交的游戏操作无法撤销。确定退出吗？",
+        "强制退出",
+        Action::ForceQuit,
+    );
+}
+
+fn choose_quit(app: &AppHandle, message: String) {
+    let handle = app.clone();
+    dialog(app, message)
+        .buttons(MessageDialogButtons::YesNoCancelCustom(
+            "空闲后退出".into(),
+            "强制退出…".into(),
+            "取消".into(),
+        ))
+        .show_with_result(move |choice| {
+            if choice == MessageDialogResult::Yes
+                || choice == MessageDialogResult::Custom("空闲后退出".into())
+            {
+                handle.state::<Shell>().send(Action::WaitQuit);
+            } else if choice == MessageDialogResult::No
+                || choice == MessageDialogResult::Custom("强制退出…".into())
+            {
+                confirm_force_quit(&handle);
+            }
+        });
+}
+
 fn handle_event(app: &AppHandle, event: Event) {
     let shell = app.state::<Shell>();
     match event.event.as_str() {
@@ -261,7 +294,7 @@ fn handle_event(app: &AppHandle, event: Event) {
             shell.tray.status("启动中", false)
         }
         "available" => ask(app, &event.message, "空闲后更新", Action::Apply),
-        "confirm_quit" => ask(app, &event.message, "空闲后退出", Action::WaitQuit),
+        "confirm_quit" => choose_quit(app, event.message),
         "shell" => {
             dialog(
                 app,

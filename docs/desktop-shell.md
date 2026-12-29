@@ -7,7 +7,7 @@
 1. 在 [GitHub Release](https://github.com/alphaply/cloud-nte-script/releases) 选择与芯片匹配的 `Cloud-NTE-*` 文件，并用同一版本的 `desktop-SHA256SUMS.txt` 核对下载内容。
 2. 双击应用。启动页显示 Python、依赖、浏览器、文字识别和本地服务进度。网络中断可点「重新尝试」，详情里有最近步骤，可在托盘「设置 → 查看启动日志」打开完整日志。
 3. 在「工作台 → 游戏账号」添加并登录账号。「塔吉多签到」有独立的账号和操作，分享视图不提供该入口。打开「执行计划 → 每周排班 → 套用推荐预设」提前查看模块和参数。选择「追加到周计划草稿」保留原时段，核对后再保存。新时段默认手动执行。需要自动执行时，请单独设置时间。
-4. 默认关窗隐藏，正在执行的任务和排班继续运行。再次打开应用会聚焦原窗口。托盘可打开主界面、用浏览器访问、切换登录自启、检查更新或安全退出。「设置 → 关闭窗口时隐藏到托盘」可改成关窗退出。遇到活跃任务，请选择等队列和诊断台结束后退出，或取消本次退出。
+4. 默认关窗隐藏，正在执行的任务和排班继续运行。再次打开应用会聚焦原窗口。「设置 → 关闭窗口时隐藏到托盘」可改成关窗退出。托盘的「安全退出」可等待当前队列和诊断台结束。若任务卡住，在退出确认框或托盘选择「强制退出…」并再次确认。此操作会取消排队任务并中断执行和诊断会话，已提交的游戏操作无法撤销。重新运行前请先核对游戏内结果。
 5. 工作台的公告按脚本版本和生效时间筛选，可折叠或标为已读。同步失败时保留上次有效快照。初次离线或旧站点未提供可选数据时，内置三套预设可直接使用。详见[远端目录契约](contracts/remote-catalog-v2.md)。
 
 | 平台 | 文件和运行条件 |
@@ -71,11 +71,13 @@
 ## 启动、更新与回收
 
 - 宿主先注册[单实例插件](https://v2.tauri.app/plugin/single-instance/)，随后初始化[系统托盘](https://v2.tauri.app/learn/system-tray/)和[登录自启](https://v2.tauri.app/plugin/autostart/)。`--minimized` 与 `--autostart` 都以静默方式启动。自启开关默认沿用操作系统实际状态。
-- 安装包只带固定版本并校验哈希的 uv、启动器和现有预构建 ZIP。首次下载 uv 托管的 CPython 3.12 时，依次尝试 `gh-proxy.org`、`v6.gh-proxy.org`、GitHub 直连和 uv 默认源。uv 安装位置与缓存均为[应用私有目录](https://docs.astral.sh/uv/reference/environment/)。从发行版锁文件导出依赖，测速选择清华、阿里云或 PyPI，强制使用带固定哈希的二进制轮子。Intel macOS 额外使用 `desktop/resources/macos-intel.txt` 中可用的原生轮子及其依赖，不改根目录锁文件。
+- 安装包只带固定版本并校验哈希的 uv、启动器和现有预构建 ZIP。首次下载 CPython 3.12 时优先采用用户设置的 [`UV_PYTHON_INSTALL_MIRROR`](https://docs.astral.sh/uv/reference/environment/#uv_python_install_mirror)，随后依次尝试 npmmirror、[中科大](https://mirrors.ustc.edu.cn/help/github-release.html)、南京大学、GitHub 加速、GitHub 直连和 uv 默认源。启动页显示当前来源和等待时长。安装 Python 及依赖之前无法运行轻量更新。旧版卡在这一步时请从 Release 下载新版桌面安装包并覆盖安装，保留用户数据目录。
+- uv 安装和缓存均在应用私有目录。从发行版锁文件导出依赖，测速选择清华、阿里云或 PyPI，强制使用带固定哈希的二进制轮子。Intel macOS 额外使用 `desktop/resources/macos-intel.txt` 中可用的原生轮子及其依赖，不改根目录锁文件。
 - Chrome 下载优先试用测速较快的可用站点。加速站只用于有独立 SHA-256 的版本。下载失败会尝试备用源，中断后再重试一次，损坏文件不解压。浏览器版本升级时应核对官方压缩包并更新 `browser_cache.py` 的四个平台摘要。没有固定摘要的新版本只走原官方源。OCR 继续走项目既有的运行时准备流程。
 - 首次或运行环境变化后执行离线浏览器和 OCR 自检。FastAPI 必须通过 `/api/v1/health` 的版本、构建标识和首页响应检查，窗口才跳转到受管进程的回环地址。启动页使用本地资源，原生命令校验窗口和来源。运行中的 WebUI 和外部网页没有托盘、文件或任意命令权限。
 - 复用现有 `latest.json`、`mirrors.json`、SHA-256 校验、受管覆盖、备份和回滚。托盘与 WebUI 手动更新共用队列，等待任务、诊断台与塔吉多签到空闲，再暂停调度、阻止新写入，关闭服务并应用 ZIP。依赖变化使用按锁文件隔离的新环境。重启后通过真实健康检查才确认更新，启动不成功或上次覆盖被中断时使用原环境和备份恢复。
-- 安全退出命令只走父子进程管道。后端先释放控制器、浏览器和端口，宿主使用 Unix 进程组或 Windows Job Object 管理自己的进程树。宿主异常退出时，后端也会检测控制管道关闭。没有公共关机 HTTP 接口。
+- 开启自动更新后，覆盖安装时会先检查安装包内的应用版本。若版本较新且没有失败回滚记录，直接校验随包 ZIP 并使用同一套备份与健康检查流程升级，已更新至更高版本的应用保持不变。托盘、下载源与启动器变更需要安装新版桌面程序。
+- 退出命令只走父子进程管道。强制退出时，后端暂停调度、取消排队任务并中断执行，宿主最多等待 10 秒，超时通过 Unix 进程组或 Windows Job Object 回收进程。若服务在取消排队任务前已无响应，下次启动会先处理遗留队列。没有公共关机 HTTP 接口。
 - 桌面壳版本独立维护在 `desktop/Cargo.toml`，同步调整 `desktop/package.json` 和锁文件。手动检查更新时，只有发现更高的壳版本才提示下载新的安装包。客户端只读取 `desktop-latest.json` 的版本，下载页固定指向项目 Release，绝不执行清单里的链接。
 
 ## 本地开发与构建
@@ -125,7 +127,7 @@ Linux 保留 Tauri 的内部产品名以沿用 DEB 包名和资源路径。工�
 
 工作流核对宿主文件属性、桌面和开始菜单快捷方式、卸载列表和中英文 MSI 数据库中的产品名。WiX 沿用英文预览版的升级标识，英文安装向导也使用能保存中文名称的代码页。
 
-Windows 构建完成后，工作流在 [GitHub 托管的临时运行器](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)执行 [NSIS 静默安装](https://nsis.sourceforge.io/Docs/Chapter3.html)，选择带空格和中文的安装目录及用户目录。验收脚本禁用调度和脚本自动更新，检查已安装宿主为 x64 GUI 程序、空账号下第一次启动、浏览器与 OCR、版本、预设、静默模式和单实例唤醒。随后通过系统关窗消息退出，核对数据库仍在且服务端口关闭。第二次启动用模拟账号导入带中文路径的副本，核对缓存统计、清理预览和登录文件保护。Actions 摘要列出安装包和各目录的逻辑字节数。该脚本仅用于临时构建机，避免改动个人电脑的已安装应用。
+Windows 构建完成后，工作流在 [GitHub 托管的临时运行器](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)执行 [NSIS 静默安装](https://nsis.sourceforge.io/Docs/Chapter3.html)，选择带空格和中文的安装目录及用户目录。验收启用真实调度器，关闭脚本自动更新，检查 x64 GUI 宿主、首次启动、浏览器与 OCR、版本、预设、静默模式和单实例唤醒。通过不可用的模拟资料目录验证登录任务能出队并在访问网站前写回启动错误。随后关闭窗口，核对数据库仍在且端口已释放。第二次启动用模拟账号导入副本，核对缓存统计、清理预览和登录文件保护。最后使用已安装的解释器、应用和 Chrome 打开本地登录测试页，检查 JPEG 画面、断线重连和取消。测试不连接游戏账号。Actions 摘要列出安装包和各目录的逻辑字节数。
 
 用户验收时，先在 PowerShell 中运行 `Get-FileHash -Algorithm SHA256 .\Cloud-NTE-<壳版本>-windows-x64.exe`，用实际文件名替换示例名并比对同一 Release 的 `desktop-SHA256SUMS.txt`。安装后先不登录游戏，依次验证首次引导、再次双击唤醒、关窗后托盘仍在线、浏览器打开工作台、安全退出和第二次启动。可在有意开启「登录时静默启动」后注销再登录，核对没有黑框或主窗口弹出。反馈异常时请带上 Windows 和应用版本、最后一个启动步骤及删去个人信息的日志片段。
 
@@ -136,4 +138,4 @@ Windows 构建完成后，工作流在 [GitHub 托管的临时运行器](https:/
 Windows 正式安装包在 Windows 运行器生成。macOS 或 Linux 上可按 [Tauri 跨平台打包指南](https://v2.tauri.app/distribute/windows-installer/)用 `cargo-xwin` 和 NSIS 交叉验证 `.exe`，MSI 与安装运行验证保留在 Windows 上执行。
 
 
-独立测试版从 `main` 手动运行 `desktop-release.yml`，设置 `publish=false` 和 `preview_tag=desktop-v1.0.1-preview.1`（版本号与 `desktop/Cargo.toml` 一致）。下载合并后的 Actions 产物并核对 `desktop-SHA256SUMS.txt`，再从相同构建提交创建同名 GitHub 预发布，明确设置 `--prerelease --latest=false`。此标签以 `desktop-` 开头，避开稳定版的 `v*` 发布触发器。请勿把预发布设为最新稳定版本。
+独立测试版从 `main` 手动运行 `desktop-release.yml`，设置 `publish=false` 和 `preview_tag=desktop-v1.0.2-preview.1`（版本号与 `desktop/Cargo.toml` 一致）。下载合并后的 Actions 产物并核对 `desktop-SHA256SUMS.txt`，再从相同构建提交创建同名 GitHub 预发布，明确设置 `--prerelease --latest=false`。此标签以 `desktop-` 开头，避开稳定版的 `v*` 发布触发器。请勿把预发布设为最新稳定版本。
