@@ -355,14 +355,20 @@ async def test_return_loading_only_waits_and_requires_a_new_balanced_hall(
     game.tap.assert_not_awaited()
 
 
-@pytest.mark.parametrize("case", ["loading", "timer", "weak", "notice", "reset", "rollback"])
+@pytest.mark.parametrize(
+    "case", ["loading", "full", "timer", "weak", "notice", "reset", "rollback"]
+)
 async def test_exit_footer_is_a_passive_hint_never_a_lobby_read(tmp_path, monkeypatch, case):
     monkeypatch.setattr(session_mod.asyncio, "sleep", AsyncMock())
     monkeypatch.setattr(session_mod, "check_notice", AsyncMock(return_value=case != "notice"))
-    label = "105s" if case == "timer" else "0%"
+    label = {"timer": "105s", "full": "100%"}.get(case, "0%")
     score = 0.84 if case == "weak" else 0.99
     ctx = SimpleNamespace(expected_uid="u", artifact_dir=tmp_path, run_id="r", emit=Mock())
-    frame = _live_frame(vf=7 if case == "rollback" else 10)
+    scale = 1 if case == "full" else 2
+    frame = _live_frame(
+        vf=7 if case == "rollback" else 10, width=960 * scale, height=540 * scale, fill=0
+    )
+    frame.pixels[489 * scale : 515 * scale, 874 * scale : 929 * scale] = 255
     frame.after_interruption = case == "reset"
     game = SimpleNamespace(
         ctx=ctx, vision=Vision(tmp_path), frame=AsyncMock(return_value=frame), tap=AsyncMock()
@@ -387,8 +393,9 @@ async def test_exit_footer_is_a_passive_hint_never_a_lobby_read(tmp_path, monkey
         reader.assert_not_called()
     else:
         reader.assert_called_once()
-        assert reader.call_args.args[0].shape[:2] == (33, 68)
-    if case == "loading":
+        strip = reader.call_args.args[0]
+        assert strip.shape[:2] == (26, 55) and np.all(strip == 255)
+    if case in {"loading", "full"}:
         active._wait_return_loading.assert_awaited_once_with(early=True)
     else:
         active._wait_return_loading.assert_not_awaited()
