@@ -260,6 +260,49 @@ async def test_activity_rewards_also_claims_f2_battle_pass_missions_and_level_re
 
 
 @pytest.mark.parametrize(
+    ("case", "pending"),
+    [("missing_tab", "每周任务"), ("remaining", "每日任务"), ("no_level_receipt", "等级奖励")],
+)
+async def test_pass_unconfirmed_claim_never_reports_already_claimed(monkeypatch, case, pending):
+    group = None
+    scans = []
+
+    async def find(labels, region=None, **kwargs):
+        nonlocal group
+        if labels in ("每日任务", "每周任务", "每期任务"):
+            group = labels
+            return None if case == "missing_tab" and group == pending else hit(labels)
+        if region == (0.60, 0.76, 0.36, 0.16):
+            scans.append(group)
+            if case == "remaining" and group == pending:
+                return hit("全部领取", .86, .82 if len(scans) == 1 else .88)
+        if region == (0.58, 0.75, 0.29, 0.14) and case == "no_level_receipt":
+            return hit("领取奖励", .72, .82)
+        return None
+
+    game = SimpleNamespace(
+        guide=AsyncMock(), ensure_map=AsyncMock(), press=AsyncMock(), tap=AsyncMock(),
+        wait_text=AsyncMock(), capture_evidence=AsyncMock(), find=AsyncMock(side_effect=find),
+    )
+    monkeypatch.setattr(daily, "read_activity", AsyncMock(return_value=100))
+    monkeypatch.setattr(daily, "collect_activity_rewards", AsyncMock(return_value=([], 0)))
+    receipt = AsyncMock(return_value=False)
+    monkeypatch.setattr(daily, "_dismiss_pass_reward", receipt)
+    result = await daily.activity_rewards(game)
+    assert result.status == "partial" and not result.verified and pending in result.message
+    assert "已经领取" not in result.message
+    assert result.details["battle_pass"] == {
+        "mission_claims": 0, "reward_claimed": False, "unconfirmed": [pending]
+    }
+    if case == "missing_tab":
+        assert pending not in scans
+        receipt.assert_not_awaited()
+    else:
+        receipt.assert_awaited_once()
+        assert sum(call.args[0] > .6 for call in game.tap.await_args_list) == 1
+
+
+@pytest.mark.parametrize(
     ("missions", "level", "label"),
     [(1, False, "任务奖励"), (0, True, "等级奖励"), (1, True, "任务及等级奖励")],
 )

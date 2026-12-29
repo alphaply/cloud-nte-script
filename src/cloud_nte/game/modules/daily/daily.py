@@ -6,7 +6,7 @@ import time
 
 from cloud_nte.game.common.account_guard import NOTICE_REGION, stop_if_account_in_use
 from cloud_nte.game.common.parsing import integer_amount
-from cloud_nte.game.common.results import complete, skip
+from cloud_nte.game.common.results import StepResult, complete, skip
 from cloud_nte.game.common.visual import VisualGame, normalized_text
 from cloud_nte.runtime.browser import TaskError
 
@@ -336,6 +336,12 @@ async def _dismiss_pass_reward(game: VisualGame, page: str) -> bool:
     return False
 
 
+async def _mission_claim_button(game: VisualGame):
+    return await game.find(
+        ["全部领取", "领取全部", "一键领取"], (0.60, 0.76, 0.36, 0.16), fresh=True
+    ) or await game.find("领取", (0.76, 0.24, 0.20, 0.52))
+
+
 async def claim_battle_pass_f2(game: VisualGame) -> dict:
     """Open F2 battle pass, claim completed mission groups and level rewards."""
     await game.ensure_map()
@@ -344,24 +350,23 @@ async def claim_battle_pass_f2(game: VisualGame) -> dict:
     await game.tap(0.055, 0.345)
     await game.wait_text("环期任务", (0, 0, 0.25, 0.12))
     mission_claims = 0
+    unconfirmed = []
     for group in ("每日任务", "每周任务", "每期任务"):
         tab = await game.find(group, (0.14, 0.22, 0.20, 0.45), fresh=True)
-        if tab:
-            await game.tap(tab.x, tab.y, settle=0.4)
-        button = await game.find(
-            ["全部领取", "领取全部", "一键领取"], (0.60, 0.76, 0.36, 0.16), fresh=True
-        ) or await game.find("领取", (0.76, 0.24, 0.20, 0.52), fresh=True)
-        if button:
+        if not tab:
+            unconfirmed.append(group)
+            continue
+        await game.tap(tab.x, tab.y, settle=0.4)
+        if button := await _mission_claim_button(game):
             await game.tap(button.x, button.y, settle=0.8)
             received = await _dismiss_pass_reward(game, "环期任务")
-            if not received:
-                await game.wait_text("环期任务", (0, 0, .25, .12), timeout=6)
-                received = not await game.find(
-                    ["全部领取", "领取全部", "一键领取", "领取"],
-                    (button.x - .065, button.y - .035, .13, .07),
-                )
-            if received:
+            await game.wait_text("环期任务", (0, 0, .25, .12), timeout=6)
+            # Mission XP may have no popup. Check the whole group after rows reflow.
+            remaining = await _mission_claim_button(game)
+            if received or not remaining:
                 mission_claims += 1
+            if remaining:
+                unconfirmed.append(group)
     await game.tap(0.057, 0.233)
     await game.wait_text("历练奖赏", (0, 0, 0.25, 0.12))
     reward_claimed = False
@@ -374,9 +379,14 @@ async def claim_battle_pass_f2(game: VisualGame) -> dict:
     if claim_btn:
         await game.tap(claim_btn.x, claim_btn.y, settle=0.8)
         reward_claimed = await _dismiss_pass_reward(game, "历练奖赏")
+        if not reward_claimed:
+            unconfirmed.append("等级奖励")
     await game.capture_evidence("battle_pass_rewards")
     await game.ensure_map()
-    return {"mission_claims": mission_claims, "reward_claimed": reward_claimed}
+    result = {"mission_claims": mission_claims, "reward_claimed": reward_claimed}
+    if unconfirmed:
+        result["unconfirmed"] = unconfirmed
+    return result
 
 
 async def activity_rewards(game: VisualGame):
@@ -401,7 +411,7 @@ async def activity_rewards(game: VisualGame):
         else {"mission_claims": 0, "reward_claimed": False}
     )
     bp_claimed = bool(bp["mission_claims"] or bp["reward_claimed"])
-    if not collected and not bp_claimed:
+    if not collected and not bp_claimed and not bp.get("unconfirmed"):
         message = (
             f"当前活跃度 {activity}，尚未达到首档奖励且环期通行证暂无待领奖励"
             if activity < 20
@@ -411,6 +421,8 @@ async def activity_rewards(game: VisualGame):
     parts = []
     if collected:
         parts.append(f"活跃度 {activity} 已领取 {'、'.join(map(str, collected))} 档奖励")
+    elif activity < 20:
+        parts.append(f"活跃度 {activity}，尚未达到首档奖励")
     else:
         parts.append(f"活跃度 {activity}（活跃度档位已领）")
     if bp["mission_claims"] and bp["reward_claimed"]:
@@ -419,13 +431,11 @@ async def activity_rewards(game: VisualGame):
         parts.append("已领取 F2 环期通行证任务奖励")
     elif bp["reward_claimed"]:
         parts.append("已领取 F2 环期通行证等级奖励")
-    return complete(
-        "，".join(parts),
-        activity=activity,
-        thresholds=collected,
-        reward_batches=reward_batches,
-        battle_pass=bp,
-    )
+    details = dict(activity=activity, thresholds=collected, reward_batches=reward_batches, battle_pass=bp)
+    if bp.get("unconfirmed"):
+        parts.append(f"F2 {'、'.join(bp['unconfirmed'])}领取状态待核对")
+        return StepResult("partial", "，".join(parts), False, details)
+    return complete("，".join(parts), **details)
 
 
 async def battle_pass(game: VisualGame):
