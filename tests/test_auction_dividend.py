@@ -10,7 +10,7 @@ import pytest
 from cloud_nte.game.modules.auction import session, task
 from cloud_nte.game.modules.auction.analytics import analysis
 from cloud_nte.game.modules.auction.config import DIVIDEND_BID, AuctionConfig
-from cloud_nte.game.modules.auction.controls import fill_price
+from cloud_nte.game.modules.auction.controls import fill_price, paid_bid_budget
 from cloud_nte.game.modules.auction.policy import fixed_offer, spendable, stop_reason
 from cloud_nte.game.modules.auction.vision import Sample, classify_pair
 from cloud_nte.runtime.browser import TaskError
@@ -240,6 +240,44 @@ def test_no_rival_estimate_or_round_changes_dividend(rd, estimate):
     assert fixed_offer(cfg, b, spent=0, **kwargs).amount == 0
     assert stop_reason(cfg, matches=0, elapsed=0, reds=0, assets=b.assets, spent=0)
     assert stop_reason(cfg, matches=0, elapsed=0, reds=0, assets=900_000, spent=10_001)
+
+
+def test_fixed_short_budget_uses_actual_read_time_even_for_the_full_board():
+    now = 100.0
+    # 11 seconds shown, 10.453 left after both full frames of the same board.
+    pair = [Sample(i, now - age, str(i), []) for i, age in enumerate((1.394, 0.547), 1)]
+    short = SimpleNamespace(field="紧迫危机")
+    panel = SimpleNamespace(field="标准对局")
+    assert paid_bid_budget(short, pair, 10_000, now, fixed_dividend=True) == 10
+    assert paid_bid_budget(short, pair, 10_000, now) == 16
+    assert paid_bid_budget(short, pair, 10_001, now, fixed_dividend=True) == 16
+    assert paid_bid_budget(panel, pair, 10_000, now, fixed_dividend=True) == 16
+    assert paid_bid_budget(short, pair, 10_000, now + 0.7, fixed_dividend=True) == 16
+
+
+@pytest.mark.parametrize(
+    "seconds,echo,verified", [(11, 5, True), (10, None, False), (11, 3, False)]
+)
+async def test_fixed_short_offer_still_needs_time_for_the_echo_and_confirmation(
+    tmp_path, monkeypatch, seconds, echo, verified
+):
+    start = board(seconds=seconds)
+    start[8] = replace(start[8], text="紧迫危机")
+    steps = [hall(), FREE, start]
+    if echo:
+        steps.extend([keypad(seconds=8), keypad("10,000", seconds=echo)])
+    if verified:
+        steps.append(revealed(1, 10_000))
+    game = sea_game(tmp_path, monkeypatch, *steps, final_card(price=208_603, value=316_527), hall())
+    result = await session.run_session(game, fixed())
+    (receipt,) = result.details["receipts"]
+    (turn,) = receipt["rounds"]
+    clicks = [c.args for c in game.tap.await_args_list]
+    assert turn["planned"] == 10_000
+    assert bool(turn.get("verified")) == verified
+    assert clicks.count((0.687, 0.885)) == int(verified)
+    assert clicks.count((0.24, 0.535)) == clicks.count((0.414, 0.891)) == int(bool(echo))
+    assert receipt["cash_change"] == 0
 
 
 async def test_changed_wallet_and_winner_banner_do_not_close_the_lot(tmp_path, monkeypatch):

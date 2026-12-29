@@ -201,15 +201,20 @@ def _typing_time(points):
     return 0.45 * len(points) + 0.35
 
 
-def paid_bid_budget(board, pair, price, now):
+def paid_bid_budget(board, pair, price, now, *, fixed_dividend=False):
     """Short clocks can fit a compact price when both panel reads were fast."""
     delay = now - pair[0].captured_at
-    if board.field != "紧迫危机" or not 0 < delay <= 2 or not all(s.cropped for s in pair):
+    if board.field != "紧迫危机" or not 0 < delay <= 2:
+        return 16
+    # The fixed sea offer takes exactly two keys (1, 0000). Even a full
+    # board pair can arrive in under two seconds after an opening reveal.
+    fixed = fixed_dividend and price == DIVIDEND_BID
+    if not fixed and not all(s.cropped for s in pair):
         return 16
     # Deliberate open, two paired reads, every individual digit tap and
     # confirmation. The final input still expires two seconds early.
     typing = _typing_time(_points(price, True))
-    return max(11, PAID_BID_MARGIN + 1.8 + 2 * max(1.5, delay) + typing + 1)
+    return max(10 if fixed else 11, PAID_BID_MARGIN + 1.8 + 2 * max(1.5, delay) + typing + 1)
 
 
 def _keypad_reveal(board, samples):
@@ -254,8 +259,9 @@ async def fill_price(
     short = compact and board.field == "紧迫危机"
     if short:
         now = time.monotonic()
+        needed = paid_bid_budget(board, pair, value, now, fixed_dividend=fixed_dividend)
         require(
-            deadline + safety - now >= paid_bid_budget(board, pair, value, now),
+            deadline + safety - now >= needed,
             "短回合剩余时间不足，未打开键盘",
         )
     previous = board
@@ -407,7 +413,7 @@ async def fill_price(
     require(
         echo.entered == value
         and 0 <= now - pair[-1].captured_at < MAX_FRAME_AGE
-        and now < deadline,
+        and now + (1 if short and fixed_dividend else 0) < deadline,
         "输入金额或剩余时间未核对",
     )
     return echo, pair, deadline

@@ -1042,7 +1042,11 @@ class AuctionSession:
 
             offer = quote(board)
             price = offer.amount
-            if board.seconds < (12 if self.bidding else 16):
+            # With a positive fixed offer the exact elapsed time and two-key
+            # budget below decide whether the short round can still fit.
+            if board.seconds < (12 if self.bidding else 16) and not (
+                self.settings.dividend_bid and price
+            ):
                 turn["reason"] = "倒计时不足，未操作"
                 self.log.write("wait", round_no=board.round_no, reason="倒计时不足")
                 self.report("倒计时不足，不操作键盘或确认框，只等待结算")
@@ -1079,7 +1083,9 @@ class AuctionSession:
                     "出价超过实际可用额度",
                 )
                 now = time.monotonic()
-                needed = paid_bid_budget(board, pair, price, now)
+                needed = paid_bid_budget(
+                    board, pair, price, now, fixed_dividend=bool(self.settings.dividend_bid)
+                )
                 left = board_end - now
                 if left < needed:
                     turn["reason"] = "剩余时间不足以核实报价"
