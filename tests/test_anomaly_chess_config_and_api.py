@@ -98,7 +98,7 @@ def test_plan_reporting_aggregates_anomaly_chess_metrics(app, account):
         )
         db.add(run)
         db.flush()
-        db.add(
+        db.add_all(
             RunEvent(
                 run_id=run.id,
                 created_at=now,
@@ -106,19 +106,20 @@ def test_plan_reporting_aggregates_anomaly_chess_metrics(app, account):
                 message="异象竞逐完成",
                 details={
                     "recorded_at": now,
-                    "index": 1,
+                    "index": index,
                     "step": "anomaly_chess",
-                    "module_id": "mod_ac_1",
+                    "module_id": f"mod_ac_{index}",
                     "status": "succeeded",
                     "verified": True,
                     "details": {
                         "matches": 2,
                         "wins": 11,
                         "rounds": 14,
-                        "stage_reached": 9,
+                        "stage_reached": stage,
                     },
                 },
             )
+            for index, stage in enumerate((7, 9, 6), start=1)
         )
     with app.state.sessions() as db:
         from cloud_nte.core.models import Account
@@ -133,11 +134,11 @@ def test_plan_reporting_aggregates_anomaly_chess_metrics(app, account):
     )
     ac_stats = today_record["modules"]["anomaly_chess"]
     assert ac_stats["name"] == "异象竞逐"
-    assert ac_stats["outcomes"]["succeeded"] == 1
+    assert ac_stats["outcomes"]["succeeded"] == 3
     assert ac_stats["confirmed"] == {
-        "matches": 2,
-        "wins": 11,
-        "rounds": 14,
+        "matches": 6,
+        "wins": 33,
+        "rounds": 42,
         "stage_reached": 9,
     }
 

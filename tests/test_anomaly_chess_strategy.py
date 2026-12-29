@@ -409,6 +409,52 @@ def test_expanded_board_accepts_supports_and_spends_on_food_and_medicine_upgrade
     assert isinstance(engine.next_action(empty, board, config), StartBattleAction)
 
 
+def test_free_refresh_compares_only_known_offers_in_same_slots():
+    from dataclasses import replace
+
+    from cloud_nte.game.modules.anomaly_chess.task import _refresh_confirmed
+
+    card = _slot(0, "怀表")
+    before = BoardObservation(state=GameState.PREP_SHOP, gold=12, refresh_cost=0, shop_slots=[card])
+    noisy = replace(card, raw_name="OCR", price=None, has_up_badge=True)
+    for slots in ([], [noisy], [_slot(0, None)], [_slot(1, "武器架")], [replace(card, sold_out=True)]):
+        assert not _refresh_confirmed(before, replace(before, gold=None, refresh_cost=None, shop_slots=slots), 0)
+    assert _refresh_confirmed(before, replace(before, refresh_cost=2), 0)
+    assert _refresh_confirmed(before, replace(before, shop_slots=[_slot(0, "武器架")]), 0)
+
+
+@pytest.mark.asyncio
+async def test_paid_refresh_after_ignored_purchase_never_counts_ocr_noise_or_retries(monkeypatch):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from cloud_nte.game.modules.anomaly_chess import task
+
+    initial = BoardObservation(state=GameState.PREP_SHOP, gold=20, refresh_cost=2,
+                               shop_slots=[_slot(i, "怀表") for i in range(4)])
+    after = replace(initial, shop_slots=list(initial.shop_slots))
+    decision = Mock()
+    decision.refresh_limit.return_value = 5
+    decision.next_action.side_effect = [
+        BuyAndPlaceAction(0, "怀表", "backpack", 0, 0, 0, 3),
+        RefreshShopAction(2), RefreshShopAction(2),
+    ]
+    read = AsyncMock(side_effect=[after, replace(after, gold=None), replace(after, gold=19),
+                                 replace(after, refresh_cost=0)])
+    monkeypatch.setattr(task, "observe_board", read)
+    monkeypatch.setattr(task, "execute_prep_action", AsyncMock())
+    monkeypatch.setattr(task.asyncio, "sleep", AsyncMock())
+    result = await task.run_prep_shop_phase(
+        SimpleNamespace(), ShadowBoard.full_unlocked(), AnomalyChessConfig(), initial=initial, engine=decision
+    )
+    assert result["actions"] == ["BuyAndPlaceAction", "RefreshShopAction", "StartBattleAction"]
+    assert result["bought"] == result["refreshes"] == 0
+    assert result["stop_reason"] == "未确认刷新结果"
+    assert len(after.shop_slots) == 4
+    assert len(decision.next_action.call_args_list[1].args[0].shop_slots) == 3
+
+
 @pytest.mark.asyncio
 async def test_first_challenge_fade_reloads_four_slots_and_refreshes_until_low_balance(monkeypatch):
     from types import SimpleNamespace

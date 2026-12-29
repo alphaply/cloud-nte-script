@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from cloud_nte.game.common.results import StepResult, complete
@@ -451,6 +451,22 @@ def _movement_visible(obs, source, target) -> bool:
     return bool(grid and all(grid.cells[r][c] == "empty" for r, c in vacated))
 
 
+def _refresh_confirmed(before: BoardObservation, after: BoardObservation, cost: int) -> bool:
+    if cost:
+        return before.gold is not None and after.gold is not None and before.gold - after.gold == cost
+    if before.refresh_cost == 0 and after.refresh_cost is not None and after.refresh_cost > 0:
+        return True
+    # OCR text, UP badges and missing cards can flicker without a refresh.
+    def offers(panel):
+        return {
+            slot.index: slot.item_name for slot in panel.shop_slots
+            if slot.item_name and not slot.sold_out and not slot.locked
+        }
+
+    previous, current = offers(before), offers(after)
+    return any(previous[i] != current[i] for i in previous.keys() & current.keys())
+
+
 async def _read_prep(game, cal, *, changed=None):
     # Re-read the result of a drag/refresh, never issue the paid input again.
     for attempt in range(3):
@@ -528,8 +544,10 @@ async def run_prep_shop_phase(
                         for r, row in enumerate(grid.cells)
                     ],
                 )
-        obs.shop_slots = [s for s in obs.shop_slots if s.index not in ignored]
-        action = engine.next_action(obs, board, config)
+        choices = obs
+        if ignored:
+            choices = replace(obs, shop_slots=[s for s in obs.shop_slots if s.index not in ignored])
+        action = engine.next_action(choices, board, config)
         if step == max_substeps or time.monotonic() >= deadline:
             stop_reason = "备战时限"
             action = StartBattleAction()
@@ -580,9 +598,7 @@ async def run_prep_shop_phase(
             if source:
                 return _movement_visible(frame, source, target)
             if isinstance(action, RefreshShopAction):
-                return (frame.gold, frame.refresh_cost, frame.shop_slots) != (
-                    obs.gold, obs.refresh_cost, obs.shop_slots
-                )
+                return _refresh_confirmed(obs, frame, action.cost)
             return True
 
         after = await _read_prep(game, cal, changed=changed)
@@ -613,7 +629,7 @@ async def run_prep_shop_phase(
                     continue
         elif isinstance(action, RefreshShopAction):
             if not changed(after):
-                if not retried_free and after.refresh_cost == 0:
+                if not retried_free and action.cost == 0 and after.refresh_cost == 0:
                     retried_free = True
                 else:
                     refresh_blocked = True

@@ -170,7 +170,8 @@ def module_activity(db, account, summary, config):
             for name, value in zip(fields, values):
                 signed = kind == "auction" and name in {"net_income", "cash_change"}
                 if name in metrics.get(kind, ()) and type(value) is int and (signed or value > 0):
-                    confirmed[name] = confirmed.get(name, 0) + value
+                    previous = confirmed.get(name, 0)
+                    confirmed[name] = max(previous, value) if name == "stage_reached" else previous + value
 
 
 def statistics_summary(db, account):
