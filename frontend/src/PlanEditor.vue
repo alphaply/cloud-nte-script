@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { defaultTimeoutMinutes, protectionHint } from './protection'
+import { defaultTimeoutMinutes, protectionHint, setProtectionMinutes } from './protection'
 import ModuleExpiry from './ModuleExpiry.vue'
 import { watchModuleExpiry, expiryLabel } from './moduleExpiry'
 import { computed,ref,watch } from 'vue'
@@ -11,7 +11,7 @@ import ModuleParameters from './ModuleParameters.vue'
 import PlanTimingEditor from './PlanTimingEditor.vue'
 import CombatProfiles from './CombatProfiles.vue'
 import StaminaBalance from './StaminaBalance.vue'
-const props=defineProps<{accounts:Account[];target?:{accountId:string;planId:string}|null;allowedIds?:string[];moduleDefaults?:Record<string,Record<string,any>>}>()
+const props=defineProps<{accounts:Account[];target?:{accountId:string;planId:string}|null;allowedIds?:string[];inheritedMinutes?:number;moduleDefaults?:Record<string,Record<string,any>>}>()
 const emit=defineEmits<{open:[run:Run];saved:[]}>()
 const dialog=useDialog(), message=useMessage(), account=ref<string|null>(null), plans=ref<Plan[]>([]), draft=ref<Plan|null>(null), catalog=ref<ModuleCatalog|null>(null), targets=ref<any>(null), saved=ref(''), busy=ref(false), addKind=ref<string|null>(null), preview=ref<any>(null)
 watchModuleExpiry(catalog)
@@ -61,7 +61,12 @@ async function remove(){if(!draft.value?.id||draft.value.is_default||!account.va
         <section class="panel"><div class="editor-title"><NInput v-model:value="draft.name" placeholder="清单名称" size="large"/><NSwitch v-model:value="draft.enabled" aria-label="启用清单"/></div>
           <div v-if="!allowedIds" class="preset-actions"><span>快速配置</span><NButton size="small" :disabled="dirty" @click="create('daily')">基础日常</NButton><NButton size="small" :disabled="dirty" @click="create('evening')">晚间清体力</NButton><NButton size="small" :disabled="dirty" @click="create('saturday')">周六收菜</NButton><NButton size="small" :disabled="dirty" @click="draft=clonePlan(draft);saved=''">复制清单</NButton></div>
           <details class="timing-section" :open="!draft.id"><summary>运行时间 <span>{{draft.timings.filter(t=>t.enabled).length}} 个已启用</span></summary><div v-for="(timing,i) in draft.timings" :key="timing.id" class="timing-item"><PlanTimingEditor v-model="draft.timings[i]!"/><NButton text type="error" size="small" @click="draft.timings.splice(i,1)">移除此时间</NButton></div><NButton size="small" @click="draft.timings.push({id:instanceId(),cron:'0 20 * * *',timezone:draft.defaults.timezone,enabled:false})">＋ 添加运行时间</NButton><p class="helper">新时间默认停用；同一账号的多套清单按到期顺序执行。</p></details>
-          <div class="field-grid"><label>任务保护上限（分钟）<NInputNumber :value="Math.round((draft.timeout_seconds||defaultTimeoutMinutes*60)/60)" @update:value="v=>{draft!.inherit_timeout=v==null;draft!.timeout_seconds=(v||defaultTimeoutMinutes)*60}" clearable :min="1" :max="420"/></label></div><p class="helper">{{protection || '各模块的轮数与时限同时生效。'}}</p>
+          <div class="field-grid"><label>任务保护上限（分钟）
+            <NInputNumber :value="draft.inherit_timeout ? null : Math.ceil((draft.timeout_seconds ?? defaultTimeoutMinutes * 60) / 60)"
+              :placeholder="'继承默认 · '+(inheritedMinutes ?? defaultTimeoutMinutes)+' 分钟'" clearable :min="1" :max="420" :precision="0"
+              @update:value="v => setProtectionMinutes(draft!, v, inheritedMinutes)"/>
+          </label></div>
+          <p class="helper">{{protection || '各模块的轮数与时限同时生效。'}}</p>
         </section>
         <section class="panel checklist-panel"><div class="section-title"><h2>任务清单</h2><span class="subtle">按顺序执行 · 每项独立参数</span></div>
           <NEmpty v-if="!draft.modules.length" description="从下方选择需要的模块"/>

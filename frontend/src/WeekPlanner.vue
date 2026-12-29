@@ -396,7 +396,7 @@ async function estimate(){
           <NButton v-if="runSlot" type="primary" :loading="busy" :disabled="!activeAccount" @click="execute">{{dirty?'保存最新草稿并执行':'确认立即执行'}}</NButton></div></template>
       </NModal>
       <NModal v-model:show="moreOpen" preset="card" class="legacy-week-modal" title="手动清单与高级规则">
-        <PlanEditor v-if="moreOpen" :accounts="accounts.filter(a=>a.id===accountId)" :target="{accountId,planId:legacyId}" :allowed-ids="week.more.map(p=>p.id)" :module-defaults="week.module_defaults" @open="r=>emit('open',r)" @saved="legacySaved"/>
+        <PlanEditor v-if="moreOpen" :accounts="accounts.filter(a=>a.id===accountId)" :target="{accountId,planId:legacyId}" :allowed-ids="week.more.map(p=>p.id)" :inherited-minutes="week.default_timeout_minutes" :module-defaults="week.module_defaults" @open="r=>emit('open',r)" @saved="legacySaved"/>
       </NModal>
       <NModal v-model:show="archiveManagerOpen" preset="card" class="week-modal" title="整周方案存档">
         <div class="archive-modal-stack">

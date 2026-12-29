@@ -48,9 +48,9 @@ const initialSnapshot = ref('')
 const protection = computed(() => {
   if (!selected.value) return ''
   const other = (props.modules ?? []).filter(m => m.id !== props.module?.id)
-  const current = { kind: selected.value.kind, params: form.value, enabled: true }
+  const current = { kind: selected.value.kind, params: form.value, enabled: props.module?.enabled ?? true }
   const base = props.timeoutSeconds ?? (props.week.default_timeout_minutes ?? defaultTimeoutMinutes) * 60
-  return protectionHint([...other, current], base)
+  return protectionHint([...other, current], base, !props.modules)
 })
 
 const common = computed(() => props.mode === 'account')
