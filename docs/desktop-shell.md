@@ -77,6 +77,8 @@
 - 首次或运行环境变化后执行离线浏览器和 OCR 自检。FastAPI 必须通过 `/api/v1/health` 的版本、构建标识和首页响应检查，窗口才跳转到受管进程的回环地址。启动页使用本地资源，原生命令校验窗口和来源。运行中的 WebUI 和外部网页没有托盘、文件或任意命令权限。
 - 复用现有 `latest.json`、`mirrors.json`、SHA-256 校验、受管覆盖、备份和回滚。托盘与 WebUI 手动更新共用队列，等待任务、诊断台与塔吉多签到空闲，再暂停调度、阻止新写入，关闭服务并应用 ZIP。依赖变化使用按锁文件隔离的新环境。重启后通过真实健康检查才确认更新，启动不成功或上次覆盖被中断时使用原环境和备份恢复。
 - 开启自动更新后，覆盖安装时会先检查安装包内的应用版本。若版本较新且没有失败回滚记录，直接校验随包 ZIP 并使用同一套备份与健康检查流程升级，已更新至更高版本的应用保持不变。托盘、下载源与启动器变更需要安装新版桌面程序。
+- v1.0.1 桌面壳手动更新时，下载和校验阶段可能持续显示 15%。请等待重启，保留运行目录和账号数据。新版启动器会显示下载源序号、已下载大小和验证阶段。若在下载 Python 时失败，轻量更新还无法启动，请覆盖安装新版桌面程序。
+- Windows 服务保留托盘命令管道供自身读取，并在启动调度器前将它与子进程的标准输入隔离，避免同时读取同一管道导致 Python 启动阻塞。此修复随轻量更新生效。执行日志会依次显示进程启动、接收配置、加载任务和浏览器就绪状态。登录与手动游玩可以跳过游戏识别模块的加载。
 - 退出命令只走父子进程管道。强制退出时，后端暂停调度、取消排队任务并中断执行，宿主最多等待 10 秒，超时通过 Unix 进程组或 Windows Job Object 回收进程。若服务在取消排队任务前已无响应，下次启动会先处理遗留队列。没有公共关机 HTTP 接口。
 - 桌面壳版本独立维护在 `desktop/Cargo.toml`，同步调整 `desktop/package.json` 和锁文件。手动检查更新时，只有发现更高的壳版本才提示下载新的安装包。客户端只读取 `desktop-latest.json` 的版本，下载页固定指向项目 Release，绝不执行清单里的链接。
 
@@ -138,4 +140,4 @@ Windows 构建完成后，工作流在 [GitHub 托管的临时运行器](https:/
 Windows 正式安装包在 Windows 运行器生成。macOS 或 Linux 上可按 [Tauri 跨平台打包指南](https://v2.tauri.app/distribute/windows-installer/)用 `cargo-xwin` 和 NSIS 交叉验证 `.exe`，MSI 与安装运行验证保留在 Windows 上执行。
 
 
-独立测试版从 `main` 手动运行 `desktop-release.yml`，设置 `publish=false` 和 `preview_tag=desktop-v1.0.2-preview.1`（版本号与 `desktop/Cargo.toml` 一致）。下载合并后的 Actions 产物并核对 `desktop-SHA256SUMS.txt`，再从相同构建提交创建同名 GitHub 预发布，明确设置 `--prerelease --latest=false`。此标签以 `desktop-` 开头，避开稳定版的 `v*` 发布触发器。请勿把预发布设为最新稳定版本。
+独立测试版从 `main` 手动运行 `desktop-release.yml`，设置 `publish=false` 和 `preview_tag=desktop-v1.0.3-preview.1`（版本号与 `desktop/Cargo.toml` 一致）。下载合并后的 Actions 产物并核对 `desktop-SHA256SUMS.txt`，再从相同构建提交创建同名 GitHub 预发布，明确设置 `--prerelease --latest=false`。此标签以 `desktop-` 开头，避开稳定版的 `v*` 发布触发器。请勿把预发布设为最新稳定版本。

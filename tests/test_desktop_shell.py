@@ -30,6 +30,20 @@ ROOT = Path(__file__).resolve().parents[1]
 ENGINE = ROOT / "desktop" / "resources"
 
 
+def test_manual_update_reports_download_size_and_mirror_retries(engine, monkeypatch):
+    shown = []
+    monkeypatch.setattr(engine.updates, "progress", lambda percent, message: shown.append((percent, message)))
+    report = engine.updates.download_progress(16, 25)
+    report(1, 0, 4 << 20)
+    report(1, 1000, 4 << 20)
+    report(1, 2 << 20, 4 << 20)
+    report(2, 0, 4 << 20)
+    report(2, 4 << 20, 4 << 20)
+    assert [row[0] for row in shown] == [16, 20, 16, 25]
+    assert "2.0 / 4.0 MiB" in shown[1][1]
+    assert "来源 2" in shown[-1][1]
+
+
 def test_windows_smoke_rejects_a_console_host_or_the_wrong_architecture(tmp_path):
     import struct
 

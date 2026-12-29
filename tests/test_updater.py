@@ -672,8 +672,12 @@ def test_broken_release_auto_rolls_back_and_skips_failed_version(tmp_path, monke
             sync_deps_fn=lambda _: True,
             self_check_fn=verify_core_imports,
         )
+        downloads = []
+        service.download_progress = lambda *args: downloads.append(args)
         # First startup tries to update to v0.1.5.9 -> real subprocess import probe fails -> rolls back!
         outcome1 = service.run_startup_update()
+        assert downloads[0] == (1, 0, len(zip_bytes))
+        assert downloads[-1] == (1, len(zip_bytes), len(zip_bytes))
         assert outcome1.action == "rolled_back"
         assert outcome1.needs_reexec is False
         assert detect_current_version(install_dir) == "0.1.5.8"

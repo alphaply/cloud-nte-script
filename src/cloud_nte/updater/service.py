@@ -69,6 +69,7 @@ class UpdaterService:
         self._check_timeout = check_timeout
         self._sync_deps_fn = sync_deps_fn
         self._self_check_fn = self_check_fn
+        self.download_progress: Callable[[int, int, int], None] | None = None
 
     @property
     def mode(self):
@@ -316,6 +317,7 @@ class UpdaterService:
                         custom_mirror=cfg.update_mirror_url,
                         dynamic_mirrors=dynamic_mirrors,
                         client=self._http_client,
+                        progress=self.download_progress,
                     )
                     apply_zip_archive(
                         self.app_root,

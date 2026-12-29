@@ -245,6 +245,7 @@ class Runtime:
     def verify(self, _root):
         try:
             self.sync()
+            progress(49, "正在验证新版本的服务和依赖")
             self.run(
                 [self.python, "-c", "from cloud_nte.web.api import create_app; create_app()"],
                 timeout=60,

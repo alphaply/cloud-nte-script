@@ -671,7 +671,7 @@ class BrowserSession:
             self.page = (
                 self.context.pages[0] if self.context.pages else await self.context.new_page()
             )
-            from cloud_nte.game.combat.audio_dodge import OUTPUT_INIT, RTC_INIT
+            from cloud_nte.runtime.audio_init import OUTPUT_INIT, RTC_INIT
             await self.context.add_init_script(RTC_INIT)
             await self.context.add_init_script(OUTPUT_INIT)
             if self.headless and self.fast_game_capture and not self.has_gpu:

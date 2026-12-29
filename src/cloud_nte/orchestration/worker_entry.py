@@ -1,5 +1,6 @@
 """Keep the spawn entry point importable before the game or vision libraries load."""
 
+import queue
 import re
 
 
@@ -20,7 +21,16 @@ def run_worker(target, events, commands, cancel, preview_channels):
     # Only small IPC handles go through multiprocessing's synchronous spawn pipe.
     # The controller queues the private spec before opening the process guard gate.
     try:
-        spec = commands.get(timeout=10)
+        events.put({"type": "worker_entered"}, timeout=1)
+        try:
+            spec = commands.get(timeout=10)
+        except queue.Empty:
+            events.put({"type": "result", "result": {
+                "status": "failed", "code": "worker_ipc",
+                "message": "子进程已启动，但未收到任务配置，请检查进程通信",
+            }}, timeout=1)
+            return
+        events.put({"type": "worker_configured"}, timeout=1)
         spec["preview_channels"] = preview_channels
         if target is None:
             from cloud_nte.orchestration.worker import worker_main

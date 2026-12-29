@@ -2,8 +2,11 @@
 
 import multiprocessing as mp
 import queue
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -11,15 +14,32 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from starlette.websockets import WebSocketDisconnect
 
+from cloud_nte.core import process_guard
 from cloud_nte.core.config import Settings
 from cloud_nte.core.models import Run, RunEvent
 from cloud_nte.orchestration import controller as dispatch
-from cloud_nte.orchestration.worker_entry import error_label
+from cloud_nte.orchestration.worker_entry import error_label, run_worker
 from cloud_nte.web.api import create_app
 from desktop.windows_smoke import verify_offline_browser
 from tests.fake_worker import fake_worker
 
 ORIGIN = {"origin": "http://testserver"}
+
+
+def test_only_windows_desktop_detaches_child_stdin(monkeypatch):
+    kernel = Mock()
+    monkeypatch.setattr(process_guard.ctypes, "WinDLL", Mock(return_value=kernel), raising=False)
+    monkeypatch.setenv("CLOUD_NTE_DESKTOP_RUNTIME", "C:/用户 数据/runtime")
+    with monkeypatch.context() as system:
+        system.setattr(sys, "platform", "darwin")
+        process_guard.isolate_desktop_input()
+        system.setattr(sys, "platform", "win32")
+        system.delenv("CLOUD_NTE_DESKTOP_RUNTIME")
+        process_guard.isolate_desktop_input()
+        kernel.SetStdHandle.assert_not_called()
+        system.setenv("CLOUD_NTE_DESKTOP_RUNTIME", "C:/用户 数据/runtime")
+        process_guard.isolate_desktop_input()
+        kernel.SetStdHandle.assert_called_once_with(-10, None)
 
 
 @pytest.mark.browser
@@ -28,6 +48,33 @@ def test_real_headless_login_stream_with_reconnect(tmp_path):
     if not runtime.chrome_path.is_file():
         pytest.skip("requires the pinned Chrome runtime")
     verify_offline_browser(tmp_path / "离线 测试", runtime.runtime_dir)
+
+
+def test_login_spawn_does_not_load_game_or_native_vision_libraries(tmp_path):
+    # The pytest process already imported the entire application through conftest.
+    # Check the isolated interpreter used by the actual desktop worker.
+    src = Path(dispatch.__file__).resolve().parents[2]
+    subprocess.run(
+        [sys.executable, "-I", "-B", "-X", "utf8", "-c", """
+import sys
+sys.path.insert(0, sys.argv[1])
+from cloud_nte.orchestration.worker import BROWSER_TASKS
+assert "login" in BROWSER_TASKS
+unexpected = {"cv2", "numpy", "onnxruntime", "rapidocr", "sqlalchemy", "fastapi",
+              "cloud_nte.game.runner", "cloud_nte.orchestration.tasks"}.intersection(sys.modules)
+assert not unexpected, unexpected
+""", str(src)],
+        cwd=tmp_path, check=True, timeout=60,
+    )
+
+
+def test_missing_worker_configuration_is_reported_separately():
+    events, commands = queue.Queue(), Mock()
+    commands.get.side_effect = queue.Empty
+    run_worker(None, events, commands, threading.Event(), None)
+    assert events.get_nowait()["type"] == "worker_entered"
+    result = events.get_nowait()["result"]
+    assert result["code"] == "worker_ipc" and "未收到任务配置" in result["message"]
 
 
 def login(client, account_id):
@@ -162,7 +209,13 @@ def test_real_spawn_missing_runtime_has_stage_logs_on_unicode_paths(tmp_path):
 
 def test_import_and_browser_start_timeouts_close_process(client, account, monkeypatch):
     ctrl = client.app.state.controller
-    for phase in ("加载任务模块", "启动浏览器"):
+    for stage, phase in (
+        (None, "等待 Python 子进程响应"),
+        ("worker_entered", "接收任务配置"),
+        ("worker_configured", "加载任务模块"),
+        ("task_loaded", "初始化异步运行环境"),
+        ("browser_starting", "启动浏览器"),
+    ):
         process = Mock()
         process.is_alive.return_value = True
         events = Mock()
@@ -174,12 +227,13 @@ def test_import_and_browser_start_timeouts_close_process(client, account, monkey
         client.portal.call(ctrl.tick)
         ctrl.active["launch"].result(timeout=3)
         client.portal.call(ctrl.tick)
-        if phase == "启动浏览器":
-            events.get_nowait.side_effect = [{"type": "browser_starting"}, queue.Empty, queue.Empty]
+        if stage:
+            events.get_nowait.side_effect = [{"type": stage}, queue.Empty, queue.Empty]
             client.portal.call(ctrl.tick)
         ctrl.active["startup_deadline"] = 0
         result = advance(client, path)["result"]
         assert result["code"] == "worker_ready_timeout" and phase in result["message"]
+        assert result["details"]["stage"] == phase
         assert not ctrl.active
         process.kill.assert_called_once()
 

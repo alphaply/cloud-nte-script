@@ -27,7 +27,7 @@ from cloud_nte.core.models import (
     RunEvent,
     Schedule,
 )
-from cloud_nte.core.process_guard import ProcessGuard, isolated_worker
+from cloud_nte.core.process_guard import ProcessGuard, isolate_desktop_input, isolated_worker
 from cloud_nte.core.remote_catalog import code_expired
 from cloud_nte.core.schemas import CloudBalanceView
 from cloud_nte.orchestration.inspection import ConsoleConflict, InspectionManager
@@ -259,6 +259,7 @@ class Controller:
                 enqueue_notifications(db, run)
 
     def start(self):
+        isolate_desktop_input()
         self.recover()
         self.last_tick = time.monotonic()
         # File cleanup can wait on antivirus scans or locked recordings on Windows.
@@ -614,7 +615,14 @@ class Controller:
                 })
                 self.kill_tree(active["process"])
                 break
-            if event["type"] == "browser_starting":
+            if event["type"] == "worker_entered":
+                active["startup_phase"] = "接收任务配置"
+            elif event["type"] == "worker_configured":
+                active["startup_phase"] = "加载任务模块"
+                self.event(db, run.id, "子进程已收到配置，正在加载任务模块")
+            elif event["type"] == "task_loaded":
+                active["startup_phase"] = "初始化异步运行环境"
+            elif event["type"] == "browser_starting":
                 active["startup_phase"] = "启动浏览器"
                 active["startup_deadline"] = time.monotonic() + BROWSER_TIMEOUT
                 self.event(db, run.id, "任务模块已加载，正在启动浏览器")
@@ -838,9 +846,9 @@ class Controller:
             except Exception as exc:
                 result = self._start_error(exc, launch.stage)
             else:
-                active["startup_phase"] = "加载任务模块"
+                active["startup_phase"] = "等待 Python 子进程响应"
                 active["startup_deadline"] = time.monotonic() + IMPORT_TIMEOUT
-                self.event(db, run.id, "执行进程已启动，正在加载任务模块")
+                self.event(db, run.id, "执行进程已启动，等待 Python 子进程响应")
                 return
         self.finish(db, run, result)
         self._close_worker(active)
@@ -867,6 +875,7 @@ class Controller:
                             and active["process"].is_alive() and not run.cancel_requested):
                         self.finish(db, run, {
                             "status": "failed", "code": "worker_ready_timeout",
+                            "details": {"stage": active["startup_phase"]},
                             "message": f"{active['startup_phase']}超时，已回收执行进程，请检查运行环境",
                         })
                         self._close_worker(active)

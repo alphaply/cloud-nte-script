@@ -2,10 +2,6 @@
 
 import time
 
-from sqlalchemy import func, select
-
-from cloud_nte.core.models import Account, Run, RunEvent
-
 QUEUE_EVENT = "官方排队状态"
 
 
@@ -36,6 +32,10 @@ class QueueTracker:
 
 
 def queue_statistics(db, retention_days):
+    from sqlalchemy import func, select
+
+    from cloud_nte.core.models import Account, Run, RunEvent
+
     cutoff = time.time() - retention_days * 86400
     latest = (
         select(func.max(RunEvent.id).label("id"))

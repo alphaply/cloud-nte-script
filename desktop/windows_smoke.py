@@ -73,6 +73,9 @@ def offline_login(spec, events, commands, cancel):
     """Spawn target for the second probe. No request to the game or a real account."""
     from urllib.parse import quote
 
+    # A login must still open and stream even if native game libraries cannot load.
+    for name in ("cv2", "numpy", "onnxruntime", "rapidocr", "cloud_nte.game.runner"):
+        sys.modules[name] = None
     from cloud_nte.orchestration.worker import worker_main
     from cloud_nte.runtime import browser
 
@@ -114,9 +117,13 @@ def verify_offline_browser(data, assets):
 
         status("running")
         for _ in range(2):
-            with client.websocket_connect(path + "/control", headers={"origin": "http://testserver"}) as ws:
-                assert ws.receive_json()["type"] == "view_geometry"
-                assert ws.receive_bytes().startswith(b"\xff\xd8\xff")
+            try:
+                with client.websocket_connect(path + "/control", headers={"origin": "http://testserver"}) as ws:
+                    assert ws.receive_json()["type"] == "view_geometry"
+                    assert ws.receive_bytes().startswith(b"\xff\xd8\xff")
+            except Exception:
+                print("离线登录异常", client.get(path).json().get("result"), flush=True)
+                raise
         client.post(path + "/cancel").raise_for_status()
         status("cancelled")
         assert not app.state.controller.workers
@@ -185,7 +192,8 @@ def smoke(installer, root):
             run = post("runs", {"account_id": account["id"], "task_id": "login"})
             path = "runs/" + run["id"]
             wait_for(process, lambda: get(path)["status"] not in ("queued", "running"), 120)
-            assert get(path)["result"]["code"] == "browser_start"
+            result = get(path)["result"]
+            assert result["code"] == "browser_start", result
             items = get(path + "/event-page?channel=execution")["items"]
             assert items[-1]["level"] == "error" and "FileExistsError" in items[-1]["message"]
         finally:

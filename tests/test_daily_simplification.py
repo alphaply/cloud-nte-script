@@ -7,7 +7,7 @@ from alembic.config import Config
 from sqlalchemy import create_engine, text
 
 from cloud_nte.core.db import make_database
-from cloud_nte.orchestration import tasks
+from cloud_nte.orchestration import browser_tasks, tasks
 from cloud_nte.planning.routine import STEP_LABELS, RoutineConfig, apply_preset
 
 
@@ -78,9 +78,9 @@ async def test_daily_cloud_signin_requires_official_notice(monkeypatch, observed
             return_value={"free_minutes": 90, "award_notice_observed": observed}
         ),
     )
-    monkeypatch.setattr(tasks, "CloudSite", lambda _: site)
+    monkeypatch.setattr(browser_tasks, "CloudSite", lambda _: site)
     ctx = SimpleNamespace(browser=object(), expected_uid="test", log=Mock())
-    result = await tasks.time_task(ctx, tasks.TimeParams())
+    result = await browser_tasks.time_task(ctx, browser_tasks.TimeParams())
     assert result["claim_verified"] is observed
     assert result["status"] == ("succeeded" if observed else "skipped")
     # A large existing balance is not proof of today's grant.

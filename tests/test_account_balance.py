@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from cloud_nte.core.models import Run
-from cloud_nte.orchestration import worker
+from cloud_nte.orchestration import tasks, worker
 from cloud_nte.runtime.browser import TaskError
 from tests.test_sharing import share
 
@@ -98,7 +98,7 @@ def test_worker_refreshes_once_after_the_entire_run(
     )
     monkeypatch.setattr(worker, "BrowserSession", lambda *args, **kwargs: session)
     monkeypatch.setattr(worker, "CloudSite", lambda browser: site)
-    monkeypatch.setitem(worker.TASKS["daily_routine"], "run", AsyncMock(return_value=outcome))
+    monkeypatch.setitem(tasks.TASKS["daily_routine"], "run", AsyncMock(return_value=outcome))
     events = Queue()
     worker.worker_main(
         {

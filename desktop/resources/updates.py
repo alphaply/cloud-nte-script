@@ -58,6 +58,25 @@ def upgrade_from_installer(runtime, updater):
     return True
 
 
+def download_progress(start, end):
+    """Show source retries and bytes without disclosing a custom mirror URL."""
+    previous = None
+
+    def report(attempt, received, size):
+        nonlocal previous
+        current = (attempt, received // 1048576)
+        if current == previous and received != size:
+            return
+        previous = current
+        percent = start + min(end - start, (end - start) * received // size) if size > 0 else start
+        amount = f"{received / 1048576:.1f}"
+        if size > 0:
+            amount += f" / {size / 1048576:.1f}"
+        progress(percent, f"正在下载轻量更新 · 来源 {attempt} · {amount} MiB")
+
+    return report
+
+
 def update(runtime, mode):
     state_path = runtime.app / ".update_state.json"
     if mode == "rollback":
@@ -84,6 +103,8 @@ def update(runtime, mode):
     )
     if updater.mode != "zip":
         raise ValueError("桌面托管服务只允许更新独立应用目录")
+    # Older installed cores still accept the normal constructor during a repair.
+    updater.download_progress = download_progress(46, 48) if mode == "auto" else download_progress(16, 25)
     try:
         if mode == "auto":
             if not updater.effective_auto_update():
@@ -98,6 +119,7 @@ def update(runtime, mode):
             elif outcome.needs_reexec:
                 progress(51, "轻量更新已安装，正在验证新版本")
         else:
+            progress(16, "正在获取轻量更新清单")
             result = updater.apply_update()
             if not result.ok:
                 emit("problem", message=result.message[:260])

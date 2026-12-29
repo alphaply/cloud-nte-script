@@ -8,6 +8,23 @@ import threading
 import time
 
 
+def isolate_desktop_input():
+    """Leave the shell's command pipe with its one reader, including on older shells."""
+    if sys.platform != "win32" or not os.environ.get("CLOUD_NTE_DESKTOP_RUNTIME"):
+        return
+    from ctypes import wintypes
+
+    # Windows spawn can block during interpreter initialization if the inherited
+    # standard input already has a pending ReadFile (CPython issue 34780).
+    # The desktop reads fd 0 via the CRT. Change only the Win32 standard handle
+    # used for future children, never close or replace the existing descriptor.
+    set_handle = ctypes.WinDLL("kernel32", use_last_error=True).SetStdHandle
+    set_handle.argtypes = [wintypes.DWORD, wintypes.HANDLE]
+    set_handle.restype = wintypes.BOOL
+    if not set_handle(-10, None):  # STD_INPUT_HANDLE
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
 def isolated_worker(target, parent_pid, gate, *args):
     if os.name != "nt":
         os.setsid()

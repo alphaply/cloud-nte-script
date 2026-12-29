@@ -9,7 +9,7 @@ import re
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 from urllib.parse import urlsplit
 
 import httpx
@@ -341,6 +341,7 @@ def download_release_archive(
     connect_timeout: float = 5.0,
     read_timeout: float = 60.0,
     client: httpx.Client | None = None,
+    progress: Callable[[int, int, int], None] | None = None,
 ) -> DownloadResult:
     """Download a prebuilt ZIP through mirror fallback and verify its SHA256."""
     expected_sha = (release.sha256 or "").strip().lower()
@@ -368,7 +369,9 @@ def download_release_archive(
     errors: list[str] = []
     checksum_failures = 0
     try:
-        for mirror_label, url in candidates:
+        for attempt, (mirror_label, url) in enumerate(candidates, 1):
+            if progress:
+                progress(attempt, 0, release.size)
             fd, tmp_name = tempfile.mkstemp(dir=dest_path.parent, prefix=".dl-", suffix=".zip")
             tmp_path = Path(tmp_name)
             try:
@@ -383,6 +386,8 @@ def download_release_archive(
                                 raise ValueError("安装包体积超过安全上限")
                             digest.update(chunk)
                             out.write(chunk)
+                            if progress:
+                                progress(attempt, total, release.size)
                 actual_sha = digest.hexdigest().lower()
                 if actual_sha != expected_sha:
                     checksum_failures += 1

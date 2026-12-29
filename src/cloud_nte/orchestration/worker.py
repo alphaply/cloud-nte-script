@@ -11,7 +11,7 @@ from filelock import Timeout as ProfileBusy
 
 from cloud_nte.core.resources import cgroup_memory
 from cloud_nte.core.schemas import ControlInput
-from cloud_nte.orchestration.tasks import TASKS, TaskContext
+from cloud_nte.orchestration.browser_tasks import BROWSER_TASKS, TaskContext
 from cloud_nte.orchestration.worker_entry import error_label
 from cloud_nte.runtime.browser import (
     BrowserSession,
@@ -28,6 +28,15 @@ from cloud_nte.runtime.vision import configure_vision_worker
 def worker_main(spec: dict, events, commands, cancel):
     """Spawn-safe worker entry point. Only the controller writes SQLite."""
 
+    # Importing the full catalog also loads OpenCV and the game modules. A new
+    # Windows interpreter must be able to open the login page without them.
+    task_id = spec["task_id"]
+    if task_id in BROWSER_TASKS:
+        task_definition = BROWSER_TASKS[task_id]
+    else:
+        from cloud_nte.orchestration.tasks import TASKS
+
+        task_definition = TASKS[task_id]
     suggestions = set()
 
     def emit(event):
@@ -37,7 +46,8 @@ def worker_main(spec: dict, events, commands, cancel):
             "step_result", "account_observation", "cultivation_snapshot", "combat_summary", "redeem_outcome",
         }
         critical = receipt or event.get("type") in {
-            "result", "automation_state", "cleanup", "heist_round", "browser_starting", "worker_ready",
+            "result", "automation_state", "cleanup", "heist_round", "task_loaded",
+            "browser_starting", "worker_ready",
         }
         if receipt:
             event = {
@@ -64,12 +74,14 @@ def worker_main(spec: dict, events, commands, cancel):
     recording = None
     browser_ready = False
 
+    params = task_definition["params"].model_validate(spec["params"])
+    profile = spec.get("vision_settings", {}).get("ocr_profile", "balanced")
+    if task_id not in BROWSER_TASKS and task_id != "cloud_management":
+        configure_vision_worker(profile)
+    emit({"type": "task_loaded"})
+
     async def execute():
         nonlocal artifact, balance_update, collecting_balance, recording, browser_ready
-        params = TASKS[spec["task_id"]]["params"].model_validate(spec["params"])
-        profile = spec.get("vision_settings", {}).get("ocr_profile", "balanced")
-        if spec.get("task_id") not in ("login", "manual_play", "cloud_balance", "cloud_management"):
-            configure_vision_worker(profile)
         emit({"type": "browser_starting"})
         async with BrowserSession(
             Path(spec["chrome"]), Path(spec["profile"]), spec["headless"],
@@ -255,7 +267,7 @@ def worker_main(spec: dict, events, commands, cancel):
                 )))
             identity = ctx.expected_uid
             try:
-                result = await TASKS[spec["task_id"]]["run"](ctx, params)
+                result = await task_definition["run"](ctx, params)
                 if spec["task_id"] == "login":
                     identity = result.get("identity")
                 if result.get("status") in {"waiting_login", "cancelled", "interrupted"}:
