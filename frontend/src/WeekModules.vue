@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { defaultTimeoutMinutes, protectionHint } from './protection'
 import ModuleExpiry from './ModuleExpiry.vue'
 import { computed, ref, watch } from 'vue'
 import { NAlert, NButton, NModal, useDialog, useMessage } from 'naive-ui'
@@ -18,6 +19,8 @@ const props = defineProps<{
   catalog: ModuleCatalog
   targets: any
   module?: ModuleInstance
+  modules?: ModuleInstance[]
+  timeoutSeconds?: number
   slotName?: string
   initialKind?: string
   initialGroup?: ModuleFrequency
@@ -41,6 +44,14 @@ const saving = ref(false)
 const selected = ref<ModuleDefinition>()
 const form = ref<Record<string, any>>({})
 const initialSnapshot = ref('')
+
+const protection = computed(() => {
+  if (!selected.value) return ''
+  const other = (props.modules ?? []).filter(m => m.id !== props.module?.id)
+  const current = { kind: selected.value.kind, params: form.value, enabled: true }
+  const base = props.timeoutSeconds ?? (props.week.default_timeout_minutes ?? defaultTimeoutMinutes) * 60
+  return protectionHint([...other, current], base)
+})
 
 const common = computed(() => props.mode === 'account')
 const choices = computed(() => filterModules(
@@ -270,7 +281,7 @@ function requestClose() {
         </div>
 
         <fieldset v-if="selected.fields.length" class="parameter-fields" :disabled="saving">
-          <ModuleParameters v-model="form" :kind="selected.kind" :catalog="targets" :account-defaults="common"
+          <ModuleParameters v-model="form" :kind="selected.kind" :catalog="targets" :account-defaults="common" :protection="protection"
                             :preview-day="previewDay" :weekly-focus="group === 'weekly' || /周本|巡礼/.test(search)" />
         </fieldset>
       </template>

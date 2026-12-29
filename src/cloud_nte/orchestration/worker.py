@@ -75,6 +75,8 @@ def worker_main(spec: dict, events, commands, cancel):
     browser_ready = False
 
     params = task_definition["params"].model_validate(spec["params"])
+    if "effective_timeout_seconds" in spec:
+        params = params.model_copy(update={"timeout_seconds": spec["effective_timeout_seconds"]})
     profile = spec.get("vision_settings", {}).get("ocr_profile", "balanced")
     if task_id not in BROWSER_TASKS and task_id != "cloud_management":
         configure_vision_worker(profile)
@@ -317,7 +319,7 @@ def worker_main(spec: dict, events, commands, cancel):
 
     async def main():
         task = asyncio.create_task(execute())
-        timeout = spec["params"].get("timeout_seconds", 600)
+        timeout = params.timeout_seconds
         deadline = time.monotonic() + timeout
         reason = None
         cooperative_cancel = spec["task_id"] == "routine_plan" and any(

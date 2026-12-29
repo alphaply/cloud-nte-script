@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { defaultTimeoutMinutes, protectionHint } from './protection'
 import { computed, ref } from 'vue'
 import {
   NButton,
@@ -148,11 +149,12 @@ function setTime(value: string | null) {
     />
 
     <div class="week-form">
-      <label>单时段超时（分钟，可选）
+      <label>时段保护上限（分钟，可选）
         <NInputNumber :value="form.inherit_timeout ? null : form.timeout_seconds / 60" clearable
-          :placeholder="'继承默认 · '+(week.default_timeout_minutes ?? 65)+' 分钟'" :min="1" :max="420" :precision="0"
-          @update:value="v => { form.inherit_timeout = v === null; form.timeout_seconds = (v ?? week.default_timeout_minutes ?? 65) * 60 }"/>
+          :placeholder="'继承默认 · '+(week.default_timeout_minutes ?? defaultTimeoutMinutes)+' 分钟'" :min="1" :max="420" :precision="0"
+          @update:value="v => { form.inherit_timeout = v === null; form.timeout_seconds = (v ?? week.default_timeout_minutes ?? defaultTimeoutMinutes) * 60 }"/>
       </label>
+      <p v-if="protectionHint(form.modules,form.timeout_seconds)" class="helper">{{protectionHint(form.modules,form.timeout_seconds)}}</p>
       <p class="helper">战斗策略与刷新时间请到
         <template v-if="!shareId"><a href="#/system/strategy">系统设置 → 战斗与执行策略</a> 或 </template>
         <a href="#/workspace">工作台 → 账号设置</a> 调整。

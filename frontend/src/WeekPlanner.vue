@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { protectionHint } from './protection'
 import ModuleExpiry from './ModuleExpiry.vue'
 import { watchModuleExpiry } from './moduleExpiry'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -40,6 +41,7 @@ const dirty=computed(()=>!!week.value && draft.value!==original.value)
 const canUndoRemoval=computed(()=>lastRemoval.value?.after === draft.value)
 const slots=computed(()=>(week.value?.slots || []).filter(s=>s.weekday===day.value).sort(compareWeekSlots))
 const runSlot=computed(()=>week.value?.slots.find(s=>s.id===runId.value))
+const protection = computed(() => runSlot.value && protectionHint(runSlot.value.modules, runSlot.value.timeout_seconds))
 const defs=computed(()=>Object.fromEntries((catalog.value?.modules||[]).map(m=>[m.kind,m])))
 const runnable=(s:WeekSlot)=>s.enabled && s.modules.some(m=>m.enabled && defs.value[m.kind]?.available !== false)
 const daySummary=computed(()=>dayLabels.map((_,i)=>{
@@ -382,6 +384,7 @@ async function estimate(){
           <li v-for="m in runSlot.modules.filter(m=>m.enabled)" :key="m.id">
             <span class="run-module"><ModuleIcon :kind="m.kind" /><span>{{defs[m.kind]?.name || m.kind}}<ModuleExpiry :module="defs[m.kind]"/><small>{{m.kind==='cloud_check'&&week.cloud_checked_today?'今日已检查，将跳过':moduleSummary(m,defs[m.kind])}}</small></span></span>
           </li></ol>
+          <p v-if="protection" class="run-site-note">{{protection}}</p>
           <p class="run-site-note">{{runSlot.modules.some(m=>m.enabled&&m.kind!=='cloud_check')?'本次将进入游戏，使用云时长。':'本次仅访问云游戏官网。'}}</p>
           <template v-if="runSlot.modules.some(m=>m.enabled&&m.kind==='stamina')">
             <StaminaBalance :reading="account?.stamina"/>

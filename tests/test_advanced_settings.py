@@ -39,7 +39,7 @@ def test_override_precedence_and_isolation(client, account):
     url = account_path(account) + "/advanced-settings"
     defaults = client.get(SYSTEM).json()
     assert defaults["execution"] == dict(
-        default_timeout_minutes=65,
+        default_timeout_minutes=120,
         timezone="Asia/Shanghai",
         refresh_hour=4,
         continue_on_step_failure=False,

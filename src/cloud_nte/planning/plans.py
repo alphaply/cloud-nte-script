@@ -12,7 +12,12 @@ from sqlalchemy import select
 from cloud_nte.core.models import Account, RoutinePlan, Schedule
 from cloud_nte.core.schemas import ScheduleInput, StrictModel
 from cloud_nte.game.modules.anomaly_chess.config import EXPIRES_AT as CHESS_EXPIRY
-from cloud_nte.planning.advanced import effective_routine, effective_settings, merge_fields
+from cloud_nte.planning.advanced import (
+    DEFAULT_TIMEOUT_MINUTES,
+    effective_routine,
+    effective_settings,
+    merge_fields,
+)
 from cloud_nte.planning.routine import STEP_LABELS, RoutineConfig
 
 ModuleKind = Literal[
@@ -170,7 +175,7 @@ class PlanInput(StrictModel):
     weekday: int | None = Field(default=None, ge=1, le=7)
     name: str = Field(min_length=1, max_length=80)
     enabled: bool = True
-    timeout_seconds: int = Field(default=3900, ge=60, le=25200)
+    timeout_seconds: int = Field(default=DEFAULT_TIMEOUT_MINUTES * 60, ge=60, le=25200)
     defaults: RoutineConfig = Field(default_factory=RoutineConfig)
     modules: list[ModuleInstance] = Field(default_factory=list, max_length=50)
     timings: list[PlanTiming] = Field(default_factory=list, max_length=28)
@@ -231,6 +236,23 @@ def module_config(defaults, module):
     data = merge_fields(data, module.params)
     data.update(execution_style="checklist", use_weekday_plan=False)
     return RoutineConfig.model_validate(data)
+
+
+def effective_timeout_seconds(plan: PlanInput, configured: int, weekday: int) -> int:
+    """Include explicit play-time goals, not safety caps on other modules."""
+    minutes = 0
+    for module in plan.modules:
+        if not module.enabled or module.kind not in {"auction", "volleyball"}:
+            continue
+        if plan.weekday is None and weekday not in module.weekdays:
+            continue
+        config = module_config(plan.defaults, module)
+        if module.kind == "auction" and config.auction.run_by == "time":
+            minutes += config.auction.minutes
+        if (module.kind == "volleyball" and config.volleyball.mode == "challenge"
+                and config.volleyball.limit == "minutes"):
+            minutes += config.volleyball.minutes
+    return max(configured, (minutes + 30) * 60) if minutes else configured
 
 
 def run_once_plan(account, modules, timeout_seconds):
@@ -391,8 +413,9 @@ def migrate_plans(db):
                 )
                 db.add(target)
                 db.flush()
-            elif (schedule.params.get("timeout_seconds", plan.content.get("timeout_seconds", 3900))
-                  != plan.content.get("timeout_seconds", 3900) or len(plan.content["timings"]) >= 28 or any(
+            elif (("timeout_seconds" in schedule.params and schedule.params["timeout_seconds"]
+                   != plan.content.get("timeout_seconds", DEFAULT_TIMEOUT_MINUTES * 60))
+                  or len(plan.content["timings"]) >= 28 or any(
                 t["enabled"] and schedule.enabled and (t["cron"], t["timezone"]) == (schedule.cron, schedule.timezone)
                 for t in plan.content["timings"]
             )):

@@ -20,6 +20,7 @@ import {
   type AuctionSettings,
 } from './auction'
 
+defineProps<{ protection?: string }>()
 const config = defineModel<AuctionSettings>({ required: true })
 const paid = computed(() => biddingMode(config.value?.mode))
 const fixedDividend = computed(() =>
@@ -154,7 +155,7 @@ function toggleLimit(key: LimitKey, value: number | null) {
           v-if="config.run_by === 'time'"
           v-model:value="config.minutes"
           :min="1"
-          :max="420"
+          :max="720"
           :precision="0"
         >
           <template #suffix>分钟</template>
@@ -170,7 +171,8 @@ function toggleLimit(key: LimitKey, value: number | null) {
         </NInputNumber>
       </div>
       <p v-if="config.run_by === 'time' || config.run_by === 'goal'">
-        还受整个清单的最长用时和云游戏时长限制。任务剩余不足 6 分钟时不再匹配。
+        <template v-if="config.run_by === 'time'">{{ protection }}</template>
+        仍受云游戏可用时长限制。任务剩余不足 6 分钟时不再匹配。
       </p>
       <template v-if="config.mode === 'dividend'">
         <NCheckbox

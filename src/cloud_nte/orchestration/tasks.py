@@ -21,13 +21,14 @@ from cloud_nte.game.runner import (
     weekly_task,
 )
 from cloud_nte.orchestration.browser_tasks import BROWSER_TASKS, TaskContext, available_budget
+from cloud_nte.planning.advanced import DEFAULT_TIMEOUT_MINUTES
 from cloud_nte.runtime.browser import CloudSite, TaskError
 from cloud_nte.runtime.vision import Vision
 from cloud_nte.web.cloud_management import CloudParams, cloud_task
 
 
 class ProbeParams(StrictModel):
-    timeout_seconds: int = Field(default=3900, ge=60, le=25200)
+    timeout_seconds: int = Field(default=DEFAULT_TIMEOUT_MINUTES * 60, ge=60, le=25200)
     observe_seconds: int = Field(default=30, ge=10, le=3600)
     queue_timeout_seconds: int = Field(default=3600, ge=10, le=21600)
     enter_world: bool = False

@@ -303,6 +303,8 @@ function handleModalApply(kind: string, params: Record<string, any>) {
     :module="modal.module ?? slot.modules.find(m => m.kind === modal?.def?.kind && !m.enabled)"
     :initial-kind="modal.def?.kind"
     :slot-name="slot.name"
+    :modules="slot.modules"
+    :timeout-seconds="slot.timeout_seconds"
     :initial-group="/周本|巡礼/.test(candidateSearch) ? 'weekly' : group"
     :preview-day="gameWeekday(slot)"
     :account-name="accountName"

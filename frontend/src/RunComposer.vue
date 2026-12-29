@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { defaultTimeoutMinutes, protectionHint } from './protection'
 import ModuleExpiry from './ModuleExpiry.vue'
 import { watchModuleExpiry } from './moduleExpiry'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
@@ -17,6 +18,8 @@ const selected=ref(props.accountId), modules=ref<ModuleInstance[]>([])
 const timeoutSeconds=ref<number>()
 const week=ref<WeekPlan>(), catalog=ref<ModuleCatalog>(), targets=ref<any>()
 watchModuleExpiry(catalog)
+const configuredSeconds = computed(() => timeoutSeconds.value ?? (week.value?.default_timeout_minutes ?? defaultTimeoutMinutes) * 60)
+const protection = computed(() => protectionHint(modules.value, configuredSeconds.value))
 const today=ref(!props.previous)
 const shortcuts=[['stamina','清体力'],['bagel','呗果日常'],['overworld_v2','锄大地 v2'],['mail','仅领邮件']]
 const slots=computed(()=>week.value?.slots.filter(s=>s.weekday===weekdayIn(week.value!.timezone) && s.enabled)
@@ -118,7 +121,8 @@ async function run(){
         <NEmpty v-if="!slots.length" description="今天还没有可运行的时段"/>
         <article v-for="slot in slots" :key="slot.id">
           <div><b>{{slot.automatic ? slot.time : '手动'}} · {{slot.name}}</b>
-            <p class="helper">{{slot.modules.filter(m=>m.enabled).map(m=>[definitions[m.kind]?.name||m.kind, definitions[m.kind]?.notice].filter(Boolean).join(' ')).join(' → ')||'未启用模块'}}</p></div>
+            <p class="helper">{{slot.modules.filter(m=>m.enabled).map(m=>[definitions[m.kind]?.name||m.kind, definitions[m.kind]?.notice].filter(Boolean).join(' ')).join(' → ')||'未启用模块'}}</p>
+            <small v-if="protectionHint(slot.modules,slot.timeout_seconds)">{{protectionHint(slot.modules,slot.timeout_seconds)}}</small></div>
           <NButton type="primary" secondary :loading="sending" :disabled="!slot.modules.some(m=>m.enabled && definitions[m.kind]?.available !== false)" @click="launch(slot)">立即执行</NButton>
         </article>
         <NButton text type="primary" :disabled="sending" @click="emit('plan',selected)">去配置执行计划 →</NButton>
@@ -128,9 +132,10 @@ async function run(){
         <NButton v-for="[kind,label] in shortcuts" :key="kind" size="small" secondary type="primary"
           :disabled="sending||modules.length>=50||!definitions[kind]?.available" @click="shortcut(kind)">{{label}}</NButton>
       </div>
-      <label>整个清单最长用时（分钟）<NInputNumber :value="timeoutSeconds===undefined ? null : Math.ceil(timeoutSeconds/60)"
-        :min="1" :max="420" :precision="0" clearable :placeholder="'默认 '+(week.default_timeout_minutes??65)+' 分钟'" :disabled="sending"
+      <label>任务保护上限（分钟）<NInputNumber :value="timeoutSeconds===undefined ? null : Math.ceil(timeoutSeconds/60)"
+        :min="1" :max="420" :precision="0" clearable :placeholder="'默认 '+(week.default_timeout_minutes??defaultTimeoutMinutes)+' 分钟'" :disabled="sending"
         @update:value="setTimeoutMinutes"/></label>
+      <p v-if="protection" class="helper">{{protection}}</p>
       <NEmpty v-if="!modules.length" description="选择本次要运行的模块"/>
       <ol v-else class="compose-list">
         <li v-for="(m,i) in modules" :key="m.id">
@@ -144,7 +149,7 @@ async function run(){
         </li>
       </ol>
       <NButton :disabled="sending||modules.length>=50" @click="edit={}">＋ 添加更多模块</NButton>
-      <WeekModules v-if="edit" immediate :initial-kind="edit.kind" :mode="edit.item?'edit':'add'" :module="edit.item" :week="week"
+      <WeekModules v-if="edit" immediate :modules="modules" :timeout-seconds="configuredSeconds" :initial-kind="edit.kind" :mode="edit.item?'edit':'add'" :module="edit.item" :week="week"
         :account-name="options.find(a=>a.value===selected)?.label || ''" :catalog="catalog" :targets="targets"
         @apply="apply" @close="edit=undefined"/>
       </template>

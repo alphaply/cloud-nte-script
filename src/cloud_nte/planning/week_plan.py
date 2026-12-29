@@ -15,7 +15,13 @@ from sqlalchemy import select
 
 from cloud_nte.core.models import Account, CloudReceipt, RoutinePlan, Schedule
 from cloud_nte.core.schemas import ScheduleInput, StrictModel
-from cloud_nte.planning.advanced import effective_plan, effective_settings, merge_fields, unpin
+from cloud_nte.planning.advanced import (
+    DEFAULT_TIMEOUT_MINUTES,
+    effective_plan,
+    effective_settings,
+    merge_fields,
+    unpin,
+)
 from cloud_nte.planning.plans import (
     MODULE_FIELDS,
     ModuleInstance,
@@ -42,7 +48,7 @@ class WeekSlot(StrictModel):
     time: str | None = Field(default=None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
     automatic: bool = False
     enabled: bool = True
-    timeout_seconds: int = Field(default=3900, ge=60, le=25200)
+    timeout_seconds: int = Field(default=DEFAULT_TIMEOUT_MINUTES * 60, ge=60, le=25200)
     defaults: RoutineConfig
     modules: list[ModuleInstance] = Field(max_length=50)
 

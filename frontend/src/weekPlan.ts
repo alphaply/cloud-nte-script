@@ -1,3 +1,4 @@
+import { defaultTimeoutMinutes } from './protection'
 import { describeChess } from './modules/anomaly_chess/settings'
 import { describeRealm } from './modules/trackless_realm/settings'
 import { auctionSummary } from './auction'
@@ -38,7 +39,7 @@ export function weekdayIn(zone: string, at = new Date()): number {
 }
 export function createSlot(week: WeekPlan, day: number): WeekSlot {
   return {id:instanceId(), weekday:day, name:'新时段', time:null, automatic:false, enabled:true,
-    inherit_advanced:true, inherit_timeout:true, timeout_seconds:(week.default_timeout_minutes??65)*60, defaults:cloneData(week.base), modules:[{id:instanceId(), kind:'cloud_check',
+    inherit_advanced:true, inherit_timeout:true, timeout_seconds:(week.default_timeout_minutes??defaultTimeoutMinutes)*60, defaults:cloneData(week.base), modules:[{id:instanceId(), kind:'cloud_check',
       enabled:true, params:cloneData(week.module_defaults.cloud_check)}]}
 }
 export function slotsForDays(slot: WeekSlot, days: number[]): WeekSlot[] {
@@ -78,7 +79,7 @@ export function createUniformWeekSlots(week: WeekPlan, name = '每日日常'): W
     time: null,
     automatic: false,
     enabled: true,
-    inherit_advanced:true, inherit_timeout:true, timeout_seconds:(week.default_timeout_minutes??65)*60,
+    inherit_advanced:true, inherit_timeout:true, timeout_seconds:(week.default_timeout_minutes??defaultTimeoutMinutes)*60,
     defaults: cloneData(week.base),
     modules: baseModules,
   }

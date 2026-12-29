@@ -419,7 +419,7 @@ class Controller:
                 plan=body.model_dump(mode="json"), plan_id=plan.id, plan_revision=plan.revision
             )
             snapshot["routine"] = body.defaults.model_dump(mode="json")
-            if not explicit_timeout:
+            if not explicit_timeout or (source == "schedule" and body.inherit_timeout):
                 params["timeout_seconds"] = body.timeout_seconds
         existing = db.scalar(
             select(Run).where(Run.account_id == account_id, Run.status.in_(ACTIVE))
@@ -992,6 +992,21 @@ class Controller:
         from cloud_nte.web.account_activity import activity_summary, game_day, witch_claims
         from cloud_nte.web.system_settings import read_vision_llm
 
+        if plan and any(m["kind"] in {"auction", "volleyball"} for m in plan["modules"]):
+            from cloud_nte.planning.plans import PlanInput, effective_timeout_seconds
+
+            body = PlanInput.from_stored(plan)
+            configured = run.params["timeout_seconds"]
+            effective = effective_timeout_seconds(
+                body, configured, game_day(time.time(), body.defaults).isoweekday()
+            )
+            if effective > configured:
+                # Keep the original request valid for editing and retrying. The worker and
+                # its watchdog share this per-run limit, even above the input field's max.
+                spec["effective_timeout_seconds"] = effective
+                self.event(db, run.id, f"按挂机时长自动放宽，本次任务保护上限为 {effective // 60} 分钟",
+                           details={"effective_timeout_seconds": effective,
+                                    "configured_timeout_seconds": configured})
         spec["vision_llm"] = read_vision_llm(db)
         activity = activity_summary(db, account)
         spec["account_state"] = {r["resource"]: r for r in activity["resources"]}
@@ -1072,7 +1087,7 @@ class Controller:
             "launch": launch,
             "startup_deadline": time.monotonic() + SPAWN_TIMEOUT,
             "stop_at": None,
-            "deadline": now + run.params.get("timeout_seconds", 600) + 15,
+            "deadline": now + spec.get("effective_timeout_seconds", run.params.get("timeout_seconds", 600)) + 15,
         }
         self.event(db, run.id, "正在启动执行进程")
 

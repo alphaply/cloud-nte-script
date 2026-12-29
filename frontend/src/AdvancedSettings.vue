@@ -99,7 +99,7 @@ const numeric:Partial<Record<Group,NumericField[]>>={
               <label>游戏刷新小时<NInputNumber v-model:value="form.execution.refresh_hour" :disabled="inherited(key)" :min="0" :max="23" :precision="0"/></label>
             </template>
             <template v-if="accountId || section==='strategy'">
-              <label>默认任务总超时（分钟）<NInputNumber v-model:value="form.execution.default_timeout_minutes" :disabled="inherited(key)" :min="1" :max="420" :precision="0"/></label>
+              <label>默认任务保护上限（分钟）<NInputNumber v-model:value="form.execution.default_timeout_minutes" :disabled="inherited(key)" :min="1" :max="420" :precision="0"/><small>默认 120 分钟。按时长挂机时，至少预留目标总时长加 30 分钟。</small></label>
               <label>单项失败后继续<NSwitch v-model:value="form.execution.continue_on_step_failure" :disabled="inherited(key)"/></label>
             </template>
           </template>

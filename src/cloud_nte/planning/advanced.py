@@ -10,13 +10,15 @@ from cloud_nte.core.models import AppPreference
 from cloud_nte.core.schemas import ScheduleInput, StrictModel
 from cloud_nte.planning.routine import CombatConfig, RoutineConfig
 
+DEFAULT_TIMEOUT_MINUTES = 120
+
 
 class SettingsGroup(StrictModel):
     model_config = ConfigDict(strict=True, allow_inf_nan=False)
 
 
 class Execution(SettingsGroup):
-    default_timeout_minutes: int = Field(65, ge=1, le=420)
+    default_timeout_minutes: int = Field(DEFAULT_TIMEOUT_MINUTES, ge=1, le=420)
     continue_on_step_failure: bool = False
     refresh_hour: int = Field(4, ge=0, le=23)
     timezone: str = "Asia/Shanghai"

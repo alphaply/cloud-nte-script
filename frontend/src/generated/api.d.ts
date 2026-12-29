@@ -2521,7 +2521,7 @@ export interface components {
         Execution: {
             /**
              * Default Timeout Minutes
-             * @default 65
+             * @default 120
              */
             default_timeout_minutes: number;
             /**
@@ -3135,7 +3135,7 @@ export interface components {
             enabled: boolean;
             /**
              * Timeout Seconds
-             * @default 3900
+             * @default 7200
              */
             timeout_seconds: number;
             defaults?: components["schemas"]["RoutineConfig"];
@@ -4527,7 +4527,7 @@ export interface components {
             enabled: boolean;
             /**
              * Timeout Seconds
-             * @default 3900
+             * @default 7200
              */
             timeout_seconds: number;
             defaults: components["schemas"]["RoutineConfig"];

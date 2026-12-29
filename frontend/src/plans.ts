@@ -1,3 +1,4 @@
+import { defaultTimeoutMinutes } from './protection'
 import type { Routine } from './api'
 import { newAuctionSettings } from './auction'
 import { newRealmSettings } from './modules/trackless_realm/settings'
@@ -18,7 +19,7 @@ export function newModuleParams(kind: string, defaults: ModuleInstance['params']
 export const instanceId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte=>byte.toString(16).padStart(2,'0')).join('')
 export function hydratePlan(plan:Plan,catalog:ModuleCatalog):Plan {
   const next=cloneData(plan)
-  next.timeout_seconds??=3900
+  next.timeout_seconds??=defaultTimeoutMinutes*60
   next.modules=next.modules.map(module=>{
     const fields=catalog.modules.find(item=>item.kind===module.kind)?.fields||[]
     const params = Object.fromEntries(fields.map(key=>{
@@ -31,7 +32,7 @@ export function hydratePlan(plan:Plan,catalog:ModuleCatalog):Plan {
   return next
 }
 export function planBody(plan:Plan) {
-  return {version:2,inherit_advanced:plan.inherit_advanced,inherit_timeout:plan.inherit_timeout,name:plan.name,enabled:plan.enabled,timeout_seconds:plan.timeout_seconds??3900,defaults:plan.defaults,modules:plan.modules,timings:plan.timings,expected_revision:plan.revision??null}
+  return {version:2,inherit_advanced:plan.inherit_advanced,inherit_timeout:plan.inherit_timeout,name:plan.name,enabled:plan.enabled,timeout_seconds:plan.timeout_seconds??defaultTimeoutMinutes*60,defaults:plan.defaults,modules:plan.modules,timings:plan.timings,expected_revision:plan.revision??null}
 }
 export function clonePlan(plan:Plan):Plan {
   const next=cloneData(plan)

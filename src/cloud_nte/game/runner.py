@@ -28,6 +28,7 @@ from cloud_nte.game.modules.stamina.cultivation import (
 )
 from cloud_nte.game.modules.stamina.farming import stamina, stamina_operation
 from cloud_nte.game.modules.stamina.weekly import read_allowance, weekly, weekly_operation
+from cloud_nte.planning.advanced import DEFAULT_TIMEOUT_MINUTES
 from cloud_nte.planning.plans import ModuleInstance
 from cloud_nte.planning.routine import FarmTarget, RoutineConfig, resolve_plan
 from cloud_nte.runtime.browser import (
@@ -41,7 +42,7 @@ from cloud_nte.runtime.vision import release_unused_working_memory
 
 
 class RoutineParams(StrictModel):
-    timeout_seconds: int = Field(default=7200, ge=60, le=25200)
+    timeout_seconds: int = Field(default=DEFAULT_TIMEOUT_MINUTES * 60, ge=60, le=25200)
     queue_timeout_seconds: int = Field(default=3600, ge=10, le=21600)
     allow_paid_time: bool = False
 
@@ -52,7 +53,6 @@ class GiftScanParams(RoutineParams):
 
 
 class PlanRunParams(RoutineParams):
-    timeout_seconds: int = Field(default=7200, ge=60, le=25200)
     plan_id: str | None = Field(default=None, min_length=1, max_length=32)
     modules: list[ModuleInstance] | None = Field(default=None, min_length=1, max_length=50)
     request_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,64}$")

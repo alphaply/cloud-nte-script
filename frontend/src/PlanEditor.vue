@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import { defaultTimeoutMinutes, protectionHint } from './protection'
 import ModuleExpiry from './ModuleExpiry.vue'
 import { watchModuleExpiry, expiryLabel } from './moduleExpiry'
 import { computed,ref,watch } from 'vue'
 import { NButton,NCheckbox,NCheckboxGroup,NEmpty,NInput,NInputNumber,NSelect,NSwitch,NTag,useDialog,useMessage } from 'naive-ui'
 import { api,type Account,type Run } from './api'
 import { cloneData,clonePlan,hydratePlan,instanceId,newModuleParams,planBody,type Plan,type ModuleCatalog } from './plans'
-import { moduleSummary } from './weekPlan'
+import { moduleSummary, weekdayIn } from './weekPlan'
 import ModuleParameters from './ModuleParameters.vue'
 import PlanTimingEditor from './PlanTimingEditor.vue'
 import CombatProfiles from './CombatProfiles.vue'
@@ -14,6 +15,12 @@ const props=defineProps<{accounts:Account[];target?:{accountId:string;planId:str
 const emit=defineEmits<{open:[run:Run];saved:[]}>()
 const dialog=useDialog(), message=useMessage(), account=ref<string|null>(null), plans=ref<Plan[]>([]), draft=ref<Plan|null>(null), catalog=ref<ModuleCatalog|null>(null), targets=ref<any>(null), saved=ref(''), busy=ref(false), addKind=ref<string|null>(null), preview=ref<any>(null)
 watchModuleExpiry(catalog)
+const protection = computed(() => {
+  if (!draft.value) return ''
+  const { defaults, modules, timeout_seconds } = draft.value
+  const day = weekdayIn(defaults.timezone, new Date(Date.now() - defaults.refresh_hour * 3600000))
+  return protectionHint(modules.filter(m => !m.weekdays || m.weekdays.includes(day)), timeout_seconds)
+})
 const dirty=computed(()=>!!draft.value&&JSON.stringify(draft.value)!==saved.value)
 const available=(kind:string)=>catalog.value?.modules.find(m=>m.kind===kind)?.available!==false
 const names=computed(()=>Object.fromEntries((catalog.value?.modules||[]).map(m=>[m.kind,m.name])))
@@ -38,7 +45,7 @@ function addModule(){
 function move(i:number,offset:number){if(!draft.value)return;const rows=draft.value.modules;[rows[i],rows[i+offset]]=[rows[i+offset]!,rows[i]!]}
 function duplicate(i:number){if(!draft.value)return;const row=cloneData(draft.value.modules[i]!);row.id=instanceId();draft.value.modules.splice(i+1,0,row)}
 async function save(){if(!draft.value||!account.value)return false;busy.value=true;try{const path=`/accounts/${account.value}/plans${draft.value.id?'/'+draft.value.id:''}`;const next=await api<Plan>(path,draft.value.id?'PUT':'POST',planBody(draft.value));select(next);plans.value=visiblePlans(await api<Plan[]>(`/accounts/${account.value}/plans`));emit('saved');message.success('清单已保存');return true}catch(e){message.error((e as Error).message);return false}finally{busy.value=false}}
-function confirmRun(){if(!draft.value)return;dialog.info({title:"确认执行",content:draft.value.name+" · "+draft.value.modules.filter(m=>m.enabled).map(m=>names.value[m.kind]).join("、"),positiveText:dirty.value?"保存并执行":"确认执行",negativeText:"取消",onPositiveClick:run})}
+function confirmRun(){if(!draft.value)return;dialog.info({title:"确认执行",content:draft.value.name+" · "+draft.value.modules.filter(m=>m.enabled).map(m=>names.value[m.kind]).join("、")+(protection.value?"。"+protection.value:""),positiveText:dirty.value?"保存并执行":"确认执行",negativeText:"取消",onPositiveClick:run})}
 async function run(){if(!draft.value||!account.value)return;if((dirty.value||!draft.value.id)&&!await save())return;busy.value=true;try{emit('open',await api<Run>('/runs','POST',{account_id:account.value,task_id:'routine_plan',params:{plan_id:draft.value.id}}))}catch(e){message.error((e as Error).message)}finally{busy.value=false}}
 async function estimate(){if(!draft.value||!account.value)return;try{preview.value=await api(`/accounts/${account.value}/plans/preview`,'POST',planBody(draft.value))}catch(e){message.error((e as Error).message)}}
 function discard(){if(!saved.value){select(plans.value[0]||null);return}draft.value=JSON.parse(saved.value)}
@@ -54,11 +61,11 @@ async function remove(){if(!draft.value?.id||draft.value.is_default||!account.va
         <section class="panel"><div class="editor-title"><NInput v-model:value="draft.name" placeholder="清单名称" size="large"/><NSwitch v-model:value="draft.enabled" aria-label="启用清单"/></div>
           <div v-if="!allowedIds" class="preset-actions"><span>快速配置</span><NButton size="small" :disabled="dirty" @click="create('daily')">基础日常</NButton><NButton size="small" :disabled="dirty" @click="create('evening')">晚间清体力</NButton><NButton size="small" :disabled="dirty" @click="create('saturday')">周六收菜</NButton><NButton size="small" :disabled="dirty" @click="draft=clonePlan(draft);saved=''">复制清单</NButton></div>
           <details class="timing-section" :open="!draft.id"><summary>运行时间 <span>{{draft.timings.filter(t=>t.enabled).length}} 个已启用</span></summary><div v-for="(timing,i) in draft.timings" :key="timing.id" class="timing-item"><PlanTimingEditor v-model="draft.timings[i]!"/><NButton text type="error" size="small" @click="draft.timings.splice(i,1)">移除此时间</NButton></div><NButton size="small" @click="draft.timings.push({id:instanceId(),cron:'0 20 * * *',timezone:draft.defaults.timezone,enabled:false})">＋ 添加运行时间</NButton><p class="helper">新时间默认停用；同一账号的多套清单按到期顺序执行。</p></details>
-          <div class="field-grid"><label>整个清单最长用时（分钟）<NInputNumber :value="Math.round((draft.timeout_seconds||3900)/60)" @update:value="v=>{draft!.inherit_timeout=v==null;draft!.timeout_seconds=(v||65)*60}" clearable :min="1" :max="420"/></label></div><p class="helper">整个清单共用此上限；各模块的轮数与时限同时生效。</p>
+          <div class="field-grid"><label>任务保护上限（分钟）<NInputNumber :value="Math.round((draft.timeout_seconds||defaultTimeoutMinutes*60)/60)" @update:value="v=>{draft!.inherit_timeout=v==null;draft!.timeout_seconds=(v||defaultTimeoutMinutes)*60}" clearable :min="1" :max="420"/></label></div><p class="helper">{{protection || '各模块的轮数与时限同时生效。'}}</p>
         </section>
         <section class="panel checklist-panel"><div class="section-title"><h2>任务清单</h2><span class="subtle">按顺序执行 · 每项独立参数</span></div>
           <NEmpty v-if="!draft.modules.length" description="从下方选择需要的模块"/>
-          <article v-for="(module,i) in draft.modules" :key="module.id" class="module-card" :class="{disabled:!module.enabled||!available(module.kind)}"><details><summary><NCheckbox v-model:checked="module.enabled" :disabled="catalog.modules.find(m=>m.kind===module.kind)?.available===false" @click.stop/><span class="module-index">{{i+1}}</span><b>{{names[module.kind]}}<ModuleExpiry :module="catalog.modules.find(m=>m.kind===module.kind)"/></b><span class="module-summary">{{module.enabled?(moduleSummary(module,catalog.modules.find(m=>m.kind===module.kind))||'展开设置'):'已停用'}}</span></summary><div v-if="available(module.kind)" class="module-weekdays"><span>执行星期</span><NCheckboxGroup :value="module.weekdays||[1,2,3,4,5,6,7]" @update:value="value=>module.weekdays=value.map(Number)"><NCheckbox v-for="(day,di) in ['一','二','三','四','五','六','日']" :key="day" :value="di+1">周{{day}}</NCheckbox></NCheckboxGroup></div><ModuleParameters v-if="available(module.kind)" v-model="module.params" :kind="module.kind" :catalog="targets" :help="catalog.modules.find(m=>m.kind===module.kind)?.help"/></details><div class="module-actions"><NButton size="tiny" quaternary :disabled="i===0" :aria-label="`上移${names[module.kind]}`" @click="move(i,-1)">↑</NButton><NButton size="tiny" quaternary :disabled="i===draft.modules.length-1" :aria-label="`下移${names[module.kind]}`" @click="move(i,1)">↓</NButton><NButton size="tiny" quaternary :disabled="!available(module.kind)" @click="duplicate(i)">复制</NButton><NButton size="tiny" quaternary type="error" @click="draft.modules.splice(i,1)">移除</NButton></div></article>
+          <article v-for="(module,i) in draft.modules" :key="module.id" class="module-card" :class="{disabled:!module.enabled||!available(module.kind)}"><details><summary><NCheckbox v-model:checked="module.enabled" :disabled="catalog.modules.find(m=>m.kind===module.kind)?.available===false" @click.stop/><span class="module-index">{{i+1}}</span><b>{{names[module.kind]}}<ModuleExpiry :module="catalog.modules.find(m=>m.kind===module.kind)"/></b><span class="module-summary">{{module.enabled?(moduleSummary(module,catalog.modules.find(m=>m.kind===module.kind))||'展开设置'):'已停用'}}</span></summary><div v-if="available(module.kind)" class="module-weekdays"><span>执行星期</span><NCheckboxGroup :value="module.weekdays||[1,2,3,4,5,6,7]" @update:value="value=>module.weekdays=value.map(Number)"><NCheckbox v-for="(day,di) in ['一','二','三','四','五','六','日']" :key="day" :value="di+1">周{{day}}</NCheckbox></NCheckboxGroup></div><ModuleParameters v-if="available(module.kind)" v-model="module.params" :kind="module.kind" :protection="protection" :catalog="targets" :help="catalog.modules.find(m=>m.kind===module.kind)?.help"/></details><div class="module-actions"><NButton size="tiny" quaternary :disabled="i===0" :aria-label="`上移${names[module.kind]}`" @click="move(i,-1)">↑</NButton><NButton size="tiny" quaternary :disabled="i===draft.modules.length-1" :aria-label="`下移${names[module.kind]}`" @click="move(i,1)">↓</NButton><NButton size="tiny" quaternary :disabled="!available(module.kind)" @click="duplicate(i)">复制</NButton><NButton size="tiny" quaternary type="error" @click="draft.modules.splice(i,1)">移除</NButton></div></article>
           <div class="add-module"><NSelect v-model:value="addKind" filterable placeholder="添加一个模块…" :options="catalog.modules.map(m=>({label:[m.name,expiryLabel(m.expires_at,m.available===false)].filter(Boolean).join(' · '),value:m.kind,disabled:m.available===false}))"/><NButton :disabled="!addKind||!available(addKind)||draft.modules.length>=50" @click="confirmAdd">添加</NButton></div>
           <p class="helper">适配中的模块可以先查看要求并保存参数，验证完成前保持停用。</p>
         </section>

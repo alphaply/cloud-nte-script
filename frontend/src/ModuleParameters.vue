@@ -10,7 +10,7 @@ import HeistConfigEditor from './modules/heist/HeistConfigEditor.vue'
 const StaminaConfigEditor = defineAsyncComponent(() => import('./modules/stamina/StaminaConfigEditor.vue'))
 const TracklessRealmEditor = defineAsyncComponent(() => import('./modules/trackless_realm/TracklessRealmEditor.vue'))
 const model = defineModel<Record<string, any>>({ required: true })
-const props = defineProps<{ kind: string; catalog: any; accountDefaults?: boolean; previewDay?: number; weeklyFocus?: boolean; help?: { summary: string; description: string } }>()
+const props = defineProps<{ kind: string; catalog: any; protection?: string; accountDefaults?: boolean; previewDay?: number; weeklyFocus?: boolean; help?: { summary: string; description: string } }>()
 const policeTeams = ref<Record<number, string[]>>({})
 watch(() => props.kind === 'overworld_v2' && props.catalog?.accountId, async (id, _, onCleanup) => {
   let current = true
@@ -85,7 +85,7 @@ function addGift() {
       </div>
     </template>
     <label v-else-if="kind==='coffee'">领取等待上限（秒）<NInputNumber v-model:value="model.coffee_wait_seconds" :min="8" :max="180"/></label>
-    <AuctionSettings v-else-if="kind==='auction'" v-model="model.auction"/>
+    <AuctionSettings v-else-if="kind==='auction'" v-model="model.auction" :protection="protection"/>
     <template v-else-if="kind==='city_vitality'">
       <NCheckbox v-model:checked="model.city.afk_build_ready">自动配置挂机队并营业</NCheckbox>
       <div class="field-grid">
@@ -103,6 +103,7 @@ function addGift() {
         <label>结束条件<NSelect v-model:value="model.volleyball.limit" :options="[{label:'按结算局数',value:'matches'},{label:'按运行时长',value:'minutes'}]"/></label>
         <label v-if="model.volleyball.limit==='matches'">比赛局数<NInputNumber v-model:value="model.volleyball.matches" :min="1" :max="500"/></label>
         <label v-else>运行分钟数<NInputNumber v-model:value="model.volleyball.minutes" :min="1" :max="240"/></label>
+        <p v-if="model.volleyball.limit==='minutes' && protection" class="helper">{{ protection }}</p>
       </template>
       <label v-if="model.volleyball.mode==='weekly'">周赛最多场数（留空打完赛程）<NInputNumber v-model:value="model.volleyball.weekly_matches" clearable :min="1" :max="100" placeholder="打完赛程"/></label>
       <p v-if="model.volleyball.mode==='weekly'" class="helper">每周安排一次，场数留空会自动打到本周最终名次。默认主控「零」、队友残虹。</p>

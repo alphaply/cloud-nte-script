@@ -97,7 +97,7 @@ class AuctionConfig(StrictModel):
     collect_showcase: bool | None = Field(default=None, strict=True, exclude_if=_unset)
     run_by: Literal["matches", "time", "goal"] = "matches"
     max_matches: int = Field(default=1, strict=True, ge=1, le=999)
-    minutes: int = Field(default=30, strict=True, ge=1, le=420)
+    minutes: int = Field(default=30, strict=True, ge=1, le=720)
     venue: Venue | None = None
     assistant: Literal["auto", "小吱", "哈尼娅"] = "auto"
     instruments: Literal["off", "stock", "refill"] = "off"

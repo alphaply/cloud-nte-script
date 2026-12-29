@@ -54,7 +54,7 @@ def paid(**kwargs):
         dict(mode="red", red_policy="sell_all", red_target=1),
         dict(mode="dividend", red_policy="keep_all"),
         dict(balance_goal=8000, balance_floor=8000),
-        dict(minutes=421),
+        dict(minutes=721),
         dict(max_matches=1000),
     ],
 )
