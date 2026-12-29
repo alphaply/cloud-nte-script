@@ -273,6 +273,27 @@ async def test_runner_navigates_to_hall_without_claim_or_match(monkeypatch, tmp_
     game.click_text.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    ("title", "navigate"),
+    [("邮件", True), ("商铺管理", True), ("邮件奖励", False), ("确认出价", False)],
+)
+async def test_hall_leaves_only_known_daily_menus(monkeypatch, tmp_path, title, navigate):
+    from cloud_nte.game.modules.auction import session
+
+    game = simulated_game(tmp_path, [])
+    game.find = VisualGame.find.__get__(game)
+    game.texts.side_effect = lambda region, **kw: (
+        [hit(title)] if region == (0, 0, 0.35, 0.15) else []
+    )
+    monkeypatch.setattr(task, "open_leisure", AsyncMock())
+    monkeypatch.setattr(session, "run_session", AsyncMock(return_value="ready"))
+    config = SimpleNamespace(auction=AuctionConfig(mode="dividend"))
+    assert await task.auction(game, config) == "ready"
+    assert task.open_leisure.await_count == int(navigate)
+    assert game.wait_text.await_count == int(navigate)
+    game.press.assert_not_awaited()
+
+
 @pytest.mark.parametrize("case", ["permit", "unknown", "observe", "cancelled", "still_blocked"])
 async def test_reset_overlay_at_hall_never_replays_navigation(monkeypatch, tmp_path, case):
     from cloud_nte.game.modules.auction import session

@@ -847,8 +847,14 @@ async def _auction(game, config):
     settings = config.auction
     await game.frame(fresh=True)
     world = await game.map_ready()
+    # Mail and coffee can finish inside their menus. Only leave a known page,
+    # since an unknown screen could be a bid or settlement already in progress.
     if world or (
-        hasattr(game, "find") and await game.find("环期赏令", (0.7, 0.2, 0.28, 0.5), score=0.9)
+        hasattr(game, "find")
+        and (
+            await game.find("环期赏令", (0.7, 0.2, 0.28, 0.5), score=0.9)
+            or await game.find(["邮件", "商铺管理"], (0, 0, 0.35, 0.15), score=0.9)
+        )
     ):
         await open_leisure(game, "即刻落槌")
         try:
