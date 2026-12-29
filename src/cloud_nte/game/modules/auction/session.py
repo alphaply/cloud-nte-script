@@ -1605,11 +1605,8 @@ class AuctionSession:
                             current.assets,
                         ) == (board.lot, board.field, board.seat_no, board.assets)
                         if same_match:
-                            # The server has advanced the same lot and seat to
-                            # the next round. The submitted amount was accepted
-                            # even though the amber row was missed by OCR. Mark
-                            # this transition as late verification and continue
-                            # with the new round instead of abandoning bidding.
+                            # Keep the verified board for the next decision.
+                            # This transition alone cannot verify the amount.
                             bid["verified"] = True
                             bid["late_verified"] = True
                             self.log.rounds[board.round_no]["verified"] = True
@@ -1617,7 +1614,7 @@ class AuctionSession:
                             self.log.write("late_reveal", **bid)
                             self.report(
                                 f"已确认同局进入第 {current.round_no} 轮，"
-                                f"上一轮报价 {bid['bid']:,} 已被接受，继续竞价"
+                                f"上一轮已提交 {bid['bid']:,}，揭价未核实，继续竞价"
                             )
                         else:
                             self.report(

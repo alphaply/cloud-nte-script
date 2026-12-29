@@ -639,6 +639,10 @@ async def test_missing_ack_only_advances_to_the_next_round_of_the_same_lot(tmp_p
     result = await run_sea(game, "progressive", 8000)
     first, second = result.details["receipts"][0]["bids"]
     assert first["round_no"] == 1 and first["late_verified"] and first["verified"]
+    assert any(
+        "上一轮已提交 8,000，揭价未核实" in evt.args[0].get("message", "")
+        for evt in game.ctx.emit.call_args_list
+    )
     assert second["round_no"] == 2 and not second["verified"]
     assert [a.args for a in game.tap.await_args_list].count((0.687, 0.885)) == 2
 

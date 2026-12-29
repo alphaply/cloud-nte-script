@@ -106,6 +106,13 @@ def ratio(n, d):
     return round(n / d, 2) if d else None
 
 
+def _confirmed_bid(turn):
+    """A later round confirms continuity of the lot, not the amount accepted."""
+    return bool(
+        turn.get("verified") and not turn.get("late_verified") and (turn.get("bid") or 0) > 0
+    )
+
+
 def closing_review(row):
     """Review one fully revealed loss. Never infer the closing round from the sale alone."""
     if (
@@ -123,8 +130,7 @@ def closing_review(row):
     own = last.get("bid")
     rivals = last.get("rivals") or {}
     if (
-        not last.get("verified")
-        or not own
+        not _confirmed_bid(last)
         or not 1 <= number <= 5
         or len(rivals) != 3
         or any(type(n) is not int or n < 0 for n in rivals.values())
@@ -145,11 +151,7 @@ def summarize(rows, *, unassigned=0):
     matches = len(rows)
     bids = [r for r in rows if r["mode"] != "dividend" or r.get("dividend_bid")]
     wins = [r for r in bids if r["won"]]
-    participated = [
-        row
-        for row in bids
-        if any(t.get("verified") and (t.get("bid") or 0) > 0 for t in row["rounds"])
-    ]
+    participated = [row for row in bids if any(_confirmed_bid(t) for t in row["rounds"])]
     active = len(participated)
     reviews = [row["closing"] for row in participated if row.get("closing")]
     # Count the winner's observed spread, not a hypothetical profit for us.
@@ -309,7 +311,8 @@ def analysis(rows, *, unassigned=0):
                 "has_red": sum(n > 0 for n in seen),
                 "visible": ratio(sum(seen), len(seen)),
                 "sent": sum(bool(t.get("bid")) for t, _ in items),
-                "bids": sum(bool(t.get("bid") and t.get("verified")) for t, _ in items),
+                "bids": sum(_confirmed_bid(t) for t, _ in items),
+                "late_bids": sum(bool(t.get("bid") and t.get("late_verified")) for t, _ in items),
                 "wins": sum(
                     r["won"] and t.get("bid") == r["paid"] and number == r["winning_round"]
                     for t, r in items

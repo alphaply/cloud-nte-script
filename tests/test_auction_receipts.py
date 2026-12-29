@@ -2118,6 +2118,12 @@ def test_summary_does_not_mix_unbid_dividends_with_bidding_win_rate():
     assert [(g["ruleset"], g["matches"]) for g in groups] == [(None, 1), ("fixed-2", 1)]
     assert s["matches"] == 2 and s["bidding_matches"] == 1 and s["win_rate"] == 0
     confirmed = dict(row, rounds=[dict(round_no=1, verified=True, bid=10000)], sale_price=20000)
+    advanced = dict(confirmed, rounds=[dict(confirmed["rounds"][0], late_verified=True)])
+    mixed = analysis([confirmed, advanced])
+    assert mixed["summary"]["active"] == 1
+    first = mixed["rounds"][0]
+    assert (first["sent"], first["bids"], first["late_bids"]) == (2, 1, 1)
+    assert mixed["recent"][1]["rounds"][0]["late_verified"]
     summary = analysis(
         [dict(confirmed, actual_value=v) for v in (15000, 17500, 20000, 22000, None)]
         + [dict(row, actual_value=99999, sale_price=1000), free]
@@ -2209,6 +2215,7 @@ def test_review_requires_a_provable_closing_round_and_never_changes_actual_profi
     for invalid in (
         dict(turn, round_no=6),
         dict(turn, verified=False),
+        dict(turn, late_verified=True),
         dict(turn, bid=0),
         dict(turn, bid=470_000),  # No third-round winner at the displayed prices.
         dict(turn, rivals={"1": 600_000, "3": 0}),

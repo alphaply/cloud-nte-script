@@ -81,6 +81,7 @@ type Turn = {
   rank?: number
   bid?: number
   verified?: boolean
+  late_verified?: boolean
   confirmation_stalled?: boolean
   input_failure?: string
   frame_rechecks?: number
@@ -160,6 +161,7 @@ type Data = {
     visible: number | null
     sent: number
     bids: number
+    late_bids?: number
     wins: number
   }[]
   pending?: { phase: string; created: number; amount: number; bid_round?: number; bid?: number } | null
@@ -455,7 +457,11 @@ function stamp(ended: number) {
     <div class="turns">
       <article v-for="r in data.rounds" :key="r.round">
         <b>第 {{ r.round }} 轮</b><span>{{ r.wins }} 中标 / {{ r.bids }} 已核实报价</span>
-        <small v-if="r.sent > r.bids">另有 {{ r.sent - r.bids }} 次已发送，未核实揭价</small>
+        <small v-if="r.sent > r.bids">
+          另有 {{ r.sent - r.bids }} 次已发送，未核实揭价<template v-if="r.late_bids"
+            >，其中 {{ r.late_bids }} 次仅核实进入下一轮</template
+          >
+        </small>
         <progress
           v-if="r.red_samples"
           :max="r.red_samples"
@@ -547,6 +553,7 @@ function stamp(ended: number) {
               <td>
                 <span v-if="t.withdraw_sent">已发送放弃</span>
                 <span v-else-if="t.planned && !t.bid" class="loss">未提交</span>
+                <span v-else-if="t.bid && t.late_verified">{{ n(t.bid) }}（仅核实进入下一轮）</span>
                 <template v-else>{{ n(t.bid) }}{{ t.bid && !t.verified ? '（未核实）' : '' }}</template>
               </td>
               <td>
