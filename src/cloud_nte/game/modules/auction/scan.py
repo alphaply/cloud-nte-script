@@ -126,13 +126,18 @@ async def reset_grid(session, view, pair):
         same = current == view
     else:
         current, fresh = await session.read(scene="board")
-        # The next reveal can change the estimate between the two frames
-        # just as the first page settles. Re-read in place, without moving.
-        if current.phase == "unknown":
-            session.report(f"第 {view.round_no} 轮 · 回顶时盘面未稳定，原位复读首屏")
-            current, fresh = await session.read(scene="board")
         same = same_turn(current, view)
     marker = thumb(session.game.current)
+    # During a stream hitch the header can recover before the scroll thumb.
+    # Share one in-place reread with a changing reveal, never scroll again.
+    if view.phase == "bidding" and (
+        current.phase == "unknown" or (same and (not marker or marker[0] > 10))
+    ):
+        session.report(f"第 {view.round_no} 轮 · 回顶时盘面未稳定，原位复读首屏")
+        previous = current if same else view
+        current, fresh = await session.read(scene="board")
+        same = same_turn(current, previous)
+        marker = thumb(session.game.current)
     if not same or not marker or marker[0] > 10:
         if view.phase == "bidding":
             session.report("回顶后未核实原轮首屏，本局停止出价，等待结算")

@@ -488,6 +488,52 @@ async def test_realign_only_an_inherited_offset_on_the_next_panel(case):
     session.controls.button.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    "case", ["late", "missing", "stuck", "timer", "changed", "wrong_round", "mixed"]
+)
+async def test_rewind_rechecks_a_late_scroll_thumb_once_on_the_same_turn(case):
+    view = Screen(
+        "bidding",
+        "",
+        round_no=4,
+        seconds=48,
+        estimate=722_329,
+        assets=7_295_375,
+        seat_no=1,
+        field="标准对局",
+        lot="完整的保险箱",
+    )
+    game = SimpleNamespace(current=frame(92), scroll=AsyncMock())
+    latest = replace(view, seconds=41)
+
+    async def reread(*, scene):
+        assert scene == "board"
+        if session.read.await_count == 1:
+            game.current = frame(281 if case == "missing" else 48)
+            if case == "mixed":
+                return Screen("unknown", "两帧状态或金额不一致"), []
+            return replace(view, seconds=42, round_no=5 if case == "wrong_round" else 4), []
+        game.current = frame(42 if case in ("stuck", "mixed") else 8)
+        if case == "timer":
+            return replace(latest, seconds=44), []
+        if case == "changed":
+            return replace(latest, assets=7_295_374), []
+        return latest, ["new pair"]
+
+    session = SimpleNamespace(
+        game=game,
+        controls=AsyncMock(),
+        report=Mock(),
+        bid_scroll=2,
+        read=AsyncMock(side_effect=reread),
+    )
+    result = await reset_grid(session, view, [])
+    assert result == ((latest, ["new pair"]) if case in ("late", "missing") else None)
+    assert session.read.await_count == (1 if case == "wrong_round" else 2)
+    assert game.scroll.await_count == 2 and session.bid_scroll == 0
+    session.controls.button.assert_not_awaited()
+
+
 def test_one_pixel_compression_jitter_requires_both_views_to_be_stationary():
     from cloud_nte.game.modules.auction.sale import paired_stitch, stitch
 

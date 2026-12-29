@@ -108,8 +108,13 @@ class Controls:
         self.last_sample = b
         self.static_scan = True
 
-    async def tap(self, x, y, *, deadline=None, settle=0.8, deliberate=False, digit=False):
+    async def tap(
+        self, x, y, *, deadline=None, settle=0.8, deliberate=False, digit=False, press_ms=160
+    ):
         last = self.last_sample
+        hover = 0.32
+        # Include cursor travel and the full button hold before the cutoff.
+        input_time = hover + press_ms / 1000 + 0.07 if deliberate else 0.2
         cutoff = last.captured_at + (STATIC_FRAME_AGE if deadline is None else MAX_FRAME_AGE)
         if deadline is not None:
             cutoff = min(cutoff, deadline)
@@ -129,7 +134,7 @@ class Controls:
                 for delay in delays:
                     if digit or not video or video[1] != floor:
                         break
-                    if time.monotonic() + delay + (0.55 if deliberate else 0.2) >= cutoff:
+                    if time.monotonic() + delay + input_time >= cutoff:
                         break
                     await asyncio.sleep(delay)
                     self.frame_rechecks += 1
@@ -138,10 +143,7 @@ class Controls:
                 require(
                     video
                     and video[1] >= floor > 0
-                    and (
-                        deadline is None
-                        or time.monotonic() + (0.55 if deliberate else 0.2) < cutoff
-                    )
+                    and (deadline is None or time.monotonic() + input_time < cutoff)
                     and time.monotonic() < cutoff,
                     "输入前视频未推进或画面已过期，停止操作",
                 )
@@ -151,7 +153,7 @@ class Controls:
                 # Virtual keypad digits sit on an already focused modal and are
                 # independently verified by a fresh paired echo + glyph read.
                 if deliberate:
-                    options = {"hover_settle": 0.32, "press_ms": 160}
+                    options = {"hover_settle": hover, "press_ms": press_ms}
                 elif digit:
                     options = {"hover_settle": 0.12, "press_ms": 90, "focus_game": False}
                 else:
@@ -294,6 +296,17 @@ async def fill_price(
                     "空键盘新估价复读不符，未输入报价",
                 )
             opening = False  # A transition is not an unchanged board.
+        # A helper reveal can land while the first open tap misses. Only
+        # the fixed 10k quote survives a higher estimate. Compare every
+        # other board field below and use the new estimate as the floor.
+        if (
+            opening
+            and fixed_dividend
+            and value == DIVIDEND_BID
+            and screen.phase == "bidding"
+            and (screen.estimate or 0) > board.estimate
+        ):
+            board = replace(board, estimate=screen.estimate)
         unchanged_board = (
             opening
             and screen.phase == "bidding"

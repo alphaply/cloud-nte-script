@@ -352,6 +352,41 @@ class AuctionSession:
             self.report(f"第 {screen.round_no} 轮 · 仍在竞拍盘面，键盘未打开，剩余约 {left:.0f} 秒")
         return screen, pair
 
+    async def _wait_return_loading(self):
+        """Watch the static loading illustration. Only a new full pair can close a lot."""
+        first = self.game.current
+        started = time.monotonic()
+        previous = first.video_frames
+        repeats = 0
+        # The progress mark can stay at 100% for several seconds. Ignore the
+        # animated footer, but leave immediately on a notice or scene change.
+        for probe in range(1, 11):
+            await asyncio.sleep(1.4 if probe <= 4 else 0.6)
+            frame = await self.game.frame(fresh=True)
+            if (
+                frame.stale
+                or frame.after_interruption
+                or frame.pixels is None
+                or frame.video_frames is None
+            ):
+                break
+            require(
+                frame.video_frames >= previous,
+                "返厅加载期间视频帧计数倒退，停止操作",
+            )
+            repeats += frame.video_frames == previous
+            previous = frame.video_frames
+            if not await check_notice(self.game, frame, first) or not unchanged(
+                frame, first, (0.04, 0.08, 0.88, 0.65)
+            ):
+                break
+        self.log.write(
+            "return_loading",
+            probes=probe,
+            repeated_frames=repeats,
+            elapsed_ms=round((time.monotonic() - started) * 1000),
+        )
+
     async def lobby(
         self,
         *,
@@ -366,6 +401,7 @@ class AuctionSession:
         selected_card=None,
     ):
         transient = after_exit
+        watch_loading = after_exit and assets is not None
         previous_card = None
         credit = 0
         # Keep the passive transition budget even if a close click is lost.
@@ -475,6 +511,15 @@ class AuctionSession:
                 or hall.reason == "未确认大厅，存在兑换入口，停止操作",
                 f"未返回安全大厅。{hall.reason}",
             )
+            if (
+                watch_loading
+                and hall.phase == "unknown"
+                and isinstance(getattr(self.game, "vision", None), Vision)
+                and unique_hit(pair[-1].hits, (0.90, 0.90, 0.08, 0.06), r"(?:100|\d{1,2})%")
+            ):
+                watch_loading = False
+                await self._wait_return_loading()
+                continue
             # Exit can miss. Only two consecutive fresh reads of the exact
             # card that was clicked may authorize a second timed Exit.
             pause = 0.38
@@ -661,20 +706,21 @@ class AuctionSession:
                     return
             await asyncio.sleep(0.35)
 
-    async def _probe_post_reveal(self, round_no):
-        """After our own reveal is verified, wait lightly for the next board or skip button."""
+    async def _probe_post_reveal(self, round_no=None, *, limit=5.0):
+        """Wait for the next board or skip button, never authorize input from a probe."""
         if not (self.bidding and isinstance(getattr(self.game, "vision", None), Vision)):
             return None
-        limit = 3.5 if round_no >= 5 else 5.0
+        if round_no is not None and round_no >= 5:
+            limit = min(limit, 3.5)
         started = time.monotonic()
         last_notice = None
         last_vf = None
         last_vf_at = started
         while time.monotonic() - started < limit:
             frame = await self.game.frame(fresh=True)
-            if frame.pixels is None:
+            if frame.stale or frame.pixels is None:
                 return None
-            if board_controls_visible(frame):
+            if round_no is not None and board_controls_visible(frame):
                 return "board"
             if skip_animation_visible(frame):
                 return "reveal"
@@ -754,7 +800,9 @@ class AuctionSession:
         self.entered_at = time.time()
         self.report(f"{self.venue} · 第 {index} 局 · 入场费 {self.ticket:,}")
         # Reserve once, outside the loop. Never click 开始匹配 again after this point.
-        preview = getattr(self.game, "current", None) if self.paid else None
+        # The free hall can miss the same confirm tap as a paid hall. Only
+        # the first probe may identify the original, still-unpaid prompt.
+        preview = getattr(self.game, "current", None)
         if self.paid:
             await asyncio.sleep(0.25)  # Let the newly rendered confirm row settle.
         clicks = 0
@@ -764,11 +812,11 @@ class AuctionSession:
             check_fee = False
             if confirm:
                 previous = pair
-                await self.controls.button(pair, CONFIRM, "确认", deliberate=self.paid)
+                await self.controls.button(pair, CONFIRM, "确认", deliberate=True)
                 clicks += 1
                 await asyncio.sleep(3.5 if self.paid else 4)
                 probe = await self._probe_opening_board(preview)
-                check_fee = self.paid and (preview is None or probe == "admission")
+                check_fee = preview is None or probe == "admission"
                 confirm = False
             board, pair = await self.read(
                 scene=None if check_fee and preview is not None else "board",
@@ -1117,6 +1165,9 @@ class AuctionSession:
                 deadline=deadline,
                 settle=0.55 if self.bidding else 0.8,
                 deliberate=self.bidding,
+                # A highlighted button can remain over a zero reveal. Hold
+                # this single confirmation longer, never send a second one.
+                press_ms=220,
             )
             sent_at = time.monotonic()
             turn["frame_rechecks"] = self.controls.frame_rechecks - rechecks
@@ -1392,6 +1443,13 @@ class AuctionSession:
                     # Both the winning debit and losing dividend can arrive in
                     # the reveal. Only the final card and lobby close the charge.
                     self.report("揭价时余额已变化，等待结算卡和大厅对账")
+                    if current.phase == "settlement":
+                        self.end_panel = current, pair
+                    else:
+                        # The wallet moved 6–8.5 s before the skip label in
+                        # live play. We are already settling, so ignore the
+                        # lingering bid controls and stop at the first marker.
+                        await self._probe_post_reveal(limit=9.5)
                     return None
             if (
                 self.bidding
@@ -1546,7 +1604,11 @@ class AuctionSession:
                     "未读到本局结算，停止后续匹配",
                 )
                 if end.phase != "settlement":
-                    await asyncio.sleep(0.75)
+                    # Once bidding has ended for us, a live spectator board
+                    # can span several more rounds. Keep fast reads near zero
+                    # and through any transition to the final card.
+                    spectating = end.phase in {"bidding", "waiting"} and (end.seconds or 0) > 10
+                    await asyncio.sleep(3 if spectating else 0.75)
                     continue
                 if end.sale_price is None or (
                     end.reward is None and end.assets is not None and end.assets >= opening.assets
@@ -1570,6 +1632,20 @@ class AuctionSession:
                             ],
                         )
                 if end.sale_price is None:
+                    if (
+                        uncertain_cards == 1
+                        and self.bidding
+                        and not self.animation_skipped
+                        and all(
+                            unique_hit(s.hits, (0.46, 0.48, 0.12, 0.065), "最终成交价")
+                            for s in pair
+                        )
+                    ):
+                        # This center label precedes the real, left-aligned card.
+                        # Always re-read both prices and controls on a fresh pair.
+                        self.log.write("settlement_intro")
+                        await self._probe_post_reveal(limit=2.5)
+                        continue
                     if uncertain_cards >= 3 and self.entered_at and not self.pending_tool:
                         wallet = loss_wallet(pair, opening.assets)
                         if wallet is not None:

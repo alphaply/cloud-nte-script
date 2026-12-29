@@ -3,7 +3,7 @@
 import time
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
@@ -124,6 +124,74 @@ async def test_second_reveal_while_typing_preserves_only_verified_fixed_bid(faul
     reprice.assert_called_once_with(replace(current, estimate=9_630))
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "reopen",
+        "delayed",
+        "dynamic",
+        "amount",
+        "lower",
+        "rollback",
+        "seat",
+        "wallet",
+        "lot",
+        "round",
+        "late",
+    ],
+)
+async def test_missed_fixed_keypad_open_can_follow_an_own_reveal_once(case):
+    # Second run, sea match 26. The keyboard stayed closed while the estimate
+    # advanced from 18,112 to 308,352. No digits had been typed yet.
+    now = time.monotonic()
+
+    def panel(i, hits, value, age, span=0.7):
+        hits[5] = replace(hits[5], text=f"{value:,}")
+        pair = (
+            Sample(i, now - age - span, str(i), hits, 2),
+            Sample(i + 1, now - age, str(i + 1), hits, 2),
+        )
+        return classify_pair(*pair), pair
+
+    start, frames = panel(1, board(seconds=48), 18_112, 7)
+    missed, fresh = panel(3, board(seconds=46), 308_352, 4, 0.3 if case == "delayed" else 0.7)
+    changes = {
+        "lower": dict(estimate=18_111),
+        "seat": dict(seat_no=3),
+        "wallet": dict(assets=start.assets - 1),
+        "lot": dict(lot="其他"),
+        "round": dict(round_no=2),
+        "late": dict(seconds=14),
+    }
+    read = AsyncMock(
+        side_effect=[
+            (replace(missed, **changes.get(case, {})), fresh),
+            panel(5, keypad(seconds=44), 18_112 if case == "rollback" else 308_352, 2),
+            panel(7, keypad("10,000", seconds=42), 308_352, 0.1),
+        ]
+    )
+    controls = SimpleNamespace(button=AsyncMock(), tap=AsyncMock(), last_sample=frames[-1])
+    fill = fill_price(
+        controls,
+        read,
+        start,
+        frames,
+        10_001 if case == "amount" else 10_000,
+        compact=True,
+        reprice=Mock(return_value=10_000),
+        fixed_dividend=case != "dynamic",
+    )
+    if case in {"reopen", "delayed"}:
+        echo, _, _ = await fill
+        assert (echo.entered, echo.estimate, controls.tap.await_count) == (10_000, 308_352, 2)
+    else:
+        with pytest.raises(TaskError):
+            await fill
+        controls.tap.assert_not_awaited()
+    assert controls.button.await_count == (2 if case in {"reopen", "rollback"} else 1)
+    assert all(c.args[2] == "出价" for c in controls.button.await_args_list)
+
+
 @pytest.mark.parametrize("value", [True, False, "10000", 9999, 10_001, 0, -1, 10000.0])
 def test_fixed_bid_has_only_one_price(value):
     with pytest.raises(ValueError):
@@ -174,6 +242,56 @@ def test_no_rival_estimate_or_round_changes_dividend(rd, estimate):
     assert stop_reason(cfg, matches=0, elapsed=0, reds=0, assets=900_000, spent=10_001)
 
 
+async def test_changed_wallet_and_winner_banner_do_not_close_the_lot(tmp_path, monkeypatch):
+    probe = AsyncMock(return_value="reveal")
+    monkeypatch.setattr(session.AuctionSession, "_probe_post_reveal", probe)
+    price = 217_776
+    assets = 1_206_430
+    game = sea_game(
+        tmp_path,
+        monkeypatch,
+        hall(),
+        FREE,
+        board(),
+        keypad(seconds=33),
+        keypad("10,000", seconds=27),
+        wallet(revealed(1, 10000), assets),
+        [hit("最终成交价", 0.52, 0.51), hit("217,776", 0.54, 0.58)],
+        [*final_card(price=price, value=9_938, assets=assets)[:-2], hit("跳过动画", 0.755, 0.928)],
+        final_card(price=price, value=153_471, reward=6_430, assets=assets),
+        wallet(hall(), assets),
+    )
+    result = await session.run_session(game, fixed())
+    (receipt,) = result.details["receipts"]
+    assert probe.await_args_list == [call(limit=9.5), call(limit=2.5)]
+    assert (receipt["actual_value"], receipt["reward"]) == (153_471, 6_430)
+    assert [c.args for c in game.tap.await_args_list][-2:] == [(0.755, 0.928), (0.91, 0.93)]
+
+
+async def test_stuck_fixed_confirmation_is_never_replayed_or_counted_as_verified(
+    tmp_path, monkeypatch
+):
+    game = sea_game(
+        tmp_path,
+        monkeypatch,
+        hall(),
+        FREE,
+        board(),
+        keypad(seconds=38),
+        keypad("10,000", seconds=35),
+        keypad("10,000", seconds=32),
+        keypad("10,000", seconds=29),
+        final_card(price=90_000, value=115_112),
+        hall(),
+    )
+    result = await session.run_session(game, fixed())
+    (receipt,) = result.details["receipts"]
+    turn = receipt["rounds"][0]
+    assert turn["confirmation_stalled"] and not turn["verified"]
+    assert receipt["cash_change"] == 0
+    assert [c.args for c in game.tap.await_args_list].count((0.687, 0.885)) == 1
+
+
 async def test_two_fixed_rounds_ledger_and_summary(tmp_path, monkeypatch):
     game = sea_game(
         tmp_path,
@@ -198,7 +316,8 @@ async def test_two_fixed_rounds_ledger_and_summary(tmp_path, monkeypatch):
     (receipt,) = data["receipts"]
     assert receipt["ruleset"] == "dividend-10k" and receipt["ticket"] == 0
     assert [bid["bid"] for bid in receipt["bids"]] == [10000, 10000]
-    assert [a.args for a in game.tap.await_args_list].count((0.687, 0.885)) == 2
+    confirms = [a for a in game.tap.await_args_list if a.args == (0.687, 0.885)]
+    assert [a.kwargs["press_ms"] for a in confirms] == [220, 220]
     assert analysis([receipt])["summary"]["active"] == 1
 
 

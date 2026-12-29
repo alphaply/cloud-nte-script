@@ -13,7 +13,7 @@ from cloud_nte.game.modules.auction import session as session_mod
 from cloud_nte.game.modules.auction import task, templates
 from cloud_nte.game.modules.auction.config import AuctionConfig
 from cloud_nte.game.modules.auction.controls import Controls
-from cloud_nte.game.modules.auction.vision import Sample
+from cloud_nte.game.modules.auction.vision import Sample, Screen
 from cloud_nte.runtime.browser import TaskError
 from cloud_nte.runtime.vision import Vision
 
@@ -269,6 +269,113 @@ async def test_opening_and_post_reveal_probes_exit_immediately_on_controls_or_al
     game.texts.assert_not_awaited()
 
 
+@pytest.mark.parametrize("limit,expected", [(2.5, None), (9.5, "reveal")])
+async def test_settling_probe_ignores_lingering_bid_controls_and_never_taps(
+    tmp_path, monkeypatch, limit, expected
+):
+    now = 0.0
+
+    async def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(session_mod, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(session_mod.asyncio, "sleep", advance)
+    monkeypatch.setattr(session_mod, "board_controls_visible", lambda frame: True)
+    monkeypatch.setattr(session_mod, "skip_animation_visible", lambda frame: now >= 8.5)
+    monkeypatch.setattr(session_mod, "check_notice", AsyncMock(return_value=True))
+    ctx = SimpleNamespace(expected_uid="u", artifact_dir=tmp_path, run_id="r", emit=Mock())
+    game = SimpleNamespace(
+        ctx=ctx,
+        vision=Vision(tmp_path),
+        frame=AsyncMock(side_effect=lambda **kw: _live_frame(vf=1 + int(10 * now), ts=now)),
+        tap=AsyncMock(),
+    )
+    sess = session_mod.AuctionSession(game, AuctionConfig(mode="red"))
+    assert await sess._probe_post_reveal(limit=limit) == expected
+    assert (8.5 <= now < limit) if expected else (limit <= now < limit + 0.36)
+    game.tap.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "case,probes",
+    [
+        ("changed", 2),
+        ("stuck", 10),
+        ("notice", 1),
+        ("missing", 1),
+        ("interrupted", 1),
+        ("rollback", 1),
+        ("pre_match", 0),
+        ("no_percent", 0),
+        ("mismatch", 2),
+    ],
+)
+async def test_return_loading_only_waits_and_requires_a_new_balanced_hall(
+    tmp_path, monkeypatch, case, probes
+):
+    monkeypatch.setattr(session_mod.asyncio, "sleep", AsyncMock())
+    notice = AsyncMock(return_value=case != "notice")
+    monkeypatch.setattr(session_mod, "check_notice", notice)
+    ctx = SimpleNamespace(expected_uid="u", artifact_dir=tmp_path, run_id="r", emit=Mock())
+    initial = _live_frame(vf=12, width=960, height=540)
+    changed = _live_frame(vf=13, width=960, height=540, fill=165)
+    frames = [initial, changed]
+    if case == "stuck":
+        frames = [initial] * 10
+    if case == "rollback":
+        frames = [_live_frame(vf=11)]
+    if case == "missing":
+        frames = [_live_frame(vf=None)]
+    if case == "interrupted":
+        frames = [_live_frame(vf=12)]
+        frames[0].after_interruption = True
+    game = SimpleNamespace(
+        ctx=ctx,
+        current=initial,
+        vision=Vision(tmp_path),
+        frame=AsyncMock(side_effect=frames),
+        tap=AsyncMock(),
+    )
+    sess = session_mod.AuctionSession(game, AuctionConfig(mode="red"))
+    mark = TextHit("105s" if case == "no_percent" else "100%", 0.98, 0.94, 0.93, 0.05, 0.03)
+    pair = [Sample(i, i, str(i), [mark]) for i in (11, 12)]
+    hall = Screen("lobby", "", assets=1_200_000 + (case == "mismatch"), venue=sess.venue)
+    sess.read = AsyncMock(side_effect=[(Screen("unknown", ""), pair), (hall, [])])
+    visit = sess.lobby(
+        venue=sess.venue, assets=1_200_000, attempts=2, after_exit=case != "pre_match"
+    )
+    if case in {"rollback", "mismatch"}:
+        with pytest.raises(TaskError, match="计数倒退|未核对会场和资产"):
+            await visit
+    else:
+        assert await visit == (hall, [])
+    assert game.frame.await_count == probes
+    assert sess.read.await_count == (1 if case == "rollback" else 2)
+    game.tap.assert_not_awaited()
+
+
+async def test_spectator_polls_slow_only_on_a_verified_live_board(tmp_path, monkeypatch):
+    sleep = AsyncMock()
+    monkeypatch.setattr(session_mod.asyncio, "sleep", sleep)
+    ctx = SimpleNamespace(expected_uid="u", artifact_dir=tmp_path, run_id="r", emit=Mock())
+    game = SimpleNamespace(ctx=ctx, tap=AsyncMock())
+    sess = session_mod.AuctionSession(game, AuctionConfig(mode="dividend", dividend_bid=10_000))
+    sess.read = AsyncMock(
+        side_effect=[
+            (Screen("bidding", "", seconds=46), []),
+            (Screen("waiting", "", seconds=29), []),
+            (Screen("waiting", "", seconds=5), []),
+            (Screen("unknown", ""), []),
+            (Screen("blocked", "网络异常"), []),
+        ]
+    )
+    with pytest.raises(TaskError, match="未读到本局结算"):
+        await sess.settle(Screen("lobby", "", assets=8_243_160))
+    assert [call.args[0] for call in sleep.await_args_list] == [3, 3, 0.75, 0.75]
+    game.tap.assert_not_awaited()
+
+
 def test_real_low_cpu_notice_strip_detects_forced_logout():
     runtime = Path(".runtime")
     if not (runtime / "ocr-config.yaml").is_file():
@@ -306,8 +413,6 @@ def test_real_low_cpu_notice_strip_detects_forced_logout():
 
 
 async def test_high_bid_warning_rereads_moving_confirm_button_before_booking(tmp_path, monkeypatch):
-    from cloud_nte.game.modules.auction.vision import Screen
-
     monkeypatch.setattr(session_mod.asyncio, "sleep", AsyncMock())
     ctx = SimpleNamespace(
         expected_uid="u", artifact_dir=tmp_path / "artifacts", run_id="r", emit=Mock()

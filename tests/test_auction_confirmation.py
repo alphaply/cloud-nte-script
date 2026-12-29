@@ -16,7 +16,7 @@ from cloud_nte.game.modules.auction.config import AuctionConfig
 from cloud_nte.game.modules.daily import pearls
 from cloud_nte.runtime.browser import TaskError
 from cloud_nte.runtime.vision import Vision
-from tests.test_auction_live import board, final_card, hall, hit, modal, sea_game, wallet
+from tests.test_auction_live import FREE, board, final_card, hall, hit, modal, sea_game, wallet
 from tests.test_auction_modes import TICKET, coral, coral_steps, paid
 from tests.test_auction_receipts import kit
 from tests.test_auction_warehouse import enabled, pair, warehouse_pair
@@ -73,6 +73,27 @@ async def test_same_prompt_retries_confirm_only_and_keeps_one_reservation(
     assert [call.args for call in game.tap.await_args_list] == [(0.86, 0.92)] + [(0.6, 0.66)] * min(
         misses + 1, 3
     )
+
+
+@pytest.mark.parametrize("follow", [[FREE, board()], [FEE], [[hit("匹配中", 0.5, 0.2)], FREE]])
+async def test_free_bid_retries_only_the_original_zero_fee_confirm(tmp_path, monkeypatch, follow):
+    game = sea_game(tmp_path, monkeypatch, hall(), FREE, *follow)
+    active = session.AuctionSession(game, AuctionConfig(mode="dividend", dividend_bid=10_000))
+    active.book.begin()
+    active.log.begin_match(1)
+    lobby, samples = await active.lobby()
+    if follow[0] == FREE:
+        view, _ = await active.join(lobby, samples, 1)
+        assert view.phase == "bidding" and active.spent == 0
+    else:
+        with pytest.raises(TaskError):
+            await active.join(lobby, samples, 1)
+    assert [c.args for c in game.tap.await_args_list] == [(0.86, 0.92)] + [(0.6, 0.66)] * (
+        2 if follow[0] == FREE else 1
+    )
+    with sqlite3.connect(active.book.path) as db:
+        assert db.execute("SELECT ordinal,pending FROM sea_games").fetchall() == [(1, 0)]
+        assert db.execute("SELECT count(*) FROM auction_pending").fetchone() == (0,)
 
 
 async def test_missed_confirm_settles_one_ticket_and_clears_pending(tmp_path, monkeypatch):
