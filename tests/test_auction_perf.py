@@ -361,13 +361,14 @@ async def test_exit_footer_is_a_passive_hint_never_a_lobby_read(tmp_path, monkey
     monkeypatch.setattr(session_mod, "check_notice", AsyncMock(return_value=case != "notice"))
     label = "105s" if case == "timer" else "0%"
     score = 0.84 if case == "weak" else 0.99
-    monkeypatch.setattr(session_mod, "read_crop", lambda *args: (label, score))
     ctx = SimpleNamespace(expected_uid="u", artifact_dir=tmp_path, run_id="r", emit=Mock())
     frame = _live_frame(vf=7 if case == "rollback" else 10)
     frame.after_interruption = case == "reset"
     game = SimpleNamespace(
         ctx=ctx, vision=Vision(tmp_path), frame=AsyncMock(return_value=frame), tap=AsyncMock()
     )
+    reader = Mock(return_value=(label, score))
+    monkeypatch.setattr(game.vision, "text_line", reader)
     active = session_mod.AuctionSession(game, AuctionConfig(mode="red"))
     active.controls.last_input = 8
     hall = Screen("lobby", "", assets=1_200_000, venue=active.venue)
@@ -382,6 +383,11 @@ async def test_exit_footer_is_a_passive_hint_never_a_lobby_read(tmp_path, monkey
     else:
         assert await result == (hall, [])
         active.read.assert_awaited_once()
+    if case in {"reset", "rollback"}:
+        reader.assert_not_called()
+    else:
+        reader.assert_called_once()
+        assert reader.call_args.args[0].shape[:2] == (33, 68)
     if case == "loading":
         active._wait_return_loading.assert_awaited_once_with(early=True)
     else:

@@ -367,8 +367,10 @@ class AuctionSession:
         require(
             frame.video_frames >= self.controls.last_input, "返厅加载期间视频帧计数倒退，停止操作"
         )
+        # The native 1080p strip can decode a spurious leading space at
+        # 0.83 confidence. Use the calibrated 540p scale for this tiny label.
         text, score = await asyncio.to_thread(
-            read_crop, frame, self.game.vision, (868, 486, 936, 519)
+            read_crop, frame, self.game.vision, (868, 486, 936, 519), canonical=True
         )
         return bool(
             score >= 0.90
