@@ -3,10 +3,27 @@
 import asyncio
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 
-from cloud_nte.game.common.visual import VisualGame, normalized_text
+from cloud_nte.game.common.visual import GameFrame, TextHit, VisualGame, normalized_text
+from cloud_nte.game.modules.stamina.catalog import (
+    ENTRANCES,
+    TARGET_NAMES,
+    material_sources,
+    target_labels,
+)
 from cloud_nte.planning.routine import FarmTarget
 from cloud_nte.runtime.browser import TaskError
+
+_SOURCE_TRIM = '·:：-「」『』“”"()（）【】[] '
+_GUIDE_NAMES = {
+    category: {label: name for name in names for label in target_labels(name)}
+    for category, names in TARGET_NAMES.items()
+}
+_NON_STAMINA = (
+    "自选", "白选", "选箱", "宝箱", "商店", "交易所", "合成", "转换",
+    "大世界", "小怪掉落", "怪物掉落", "敌人掉落", "野外掉落",
+)
 
 
 @dataclass
@@ -19,31 +36,35 @@ class CultivationRead:
 
 
 def parse_fraction(text: str) -> tuple[int, int] | None:
-    match = re.fullmatch(r"(\d{1,6})[/／](\d{1,6})", normalized_text(text))
+    match = re.fullmatch(r"(\d{1,9})[/／](\d{1,9})", normalized_text(text))
     return (int(match[1]), int(match[2])) if match else None
 
 
-def source_target(source: str, row_title: str) -> FarmTarget | None:
+def _non_stamina_source(source: str) -> bool:
     text = normalized_text(source)
-    if "自选" in text or "商店" in text or "合成" in text:
-        return None
-    from cloud_nte.game.modules.stamina.catalog import DESTINATIONS, ENTRANCES
+    return any(keyword in text for keyword in _NON_STAMINA)
 
-    for category, entries in DESTINATIONS.items():
-        for name, _ in entries.values():
-            if text in {name, f"{ENTRANCES.get(category, '')}·{name}"}:
-                return FarmTarget(category=category, target_name=name)
-    # Newly added variants can still identify their shared portal exactly.
-    for category in ("ability", "arc", "console"):
-        prefix = ENTRANCES[category] + "·"
-        if text.startswith(prefix):
-            name = text[len(prefix):].strip('「」『』“”" ')
-            return FarmTarget(category=category, target_name=name) if name else None
-    if "空幕" in row_title and "·" in text:
-        # The tooltip names the arena and the guide variant (e.g. 兔子洞·钟表把戏).
-        # Navigation still verifies the exact variant in the 空幕 guide tab.
-        name = text.rsplit("·", 1)[1].strip('「」『』“”" ')
-        return FarmTarget(category="console", target_name=name) if name else None
+
+def _guide_target(category: str, label: str) -> FarmTarget | None:
+    name = label.strip(_SOURCE_TRIM)
+    if not name or any(mark in name for mark in "【】[]"):
+        return None
+    return FarmTarget(category=category, target_name=_GUIDE_NAMES[category].get(name, name))
+
+
+def source_target(source: str, row_title: str) -> FarmTarget | None:
+    if _non_stamina_source(source):
+        return None
+    text = normalized_text(source).strip(_SOURCE_TRIM)
+    for category, labels in _GUIDE_NAMES.items():
+        if text in labels:
+            return _guide_target(category, text)
+        entrance = ENTRANCES.get(category)
+        if entrance and text.startswith(entrance + "·"):
+            name = text[len(entrance) + 1 :].strip(_SOURCE_TRIM)
+            # The XP and coin portal alone cannot identify a new variant's category.
+            if name in labels or category in ("ability", "arc", "console"):
+                return _guide_target(category, name)
     for prefix, category in (
         ("异象巡礼", "weekly"),
         ("异象追猎", "hunter"),
@@ -51,9 +72,6 @@ def source_target(source: str, row_title: str) -> FarmTarget | None:
     ):
         if prefix not in text:
             continue
-        name = text.split(prefix, 1)[1].strip('·:：-「」『』“”"()（） ')
-        if not name:
-            return None
         if prefix == "异象界域":
             if "空幕" in row_title:
                 category = "console"
@@ -63,8 +81,28 @@ def source_target(source: str, row_title: str) -> FarmTarget | None:
                 category = "coins"
             elif "经验" in row_title:
                 category = "character_exp"
-        return FarmTarget(category=category, target_name=name, runs=1)
+        return _guide_target(category, text.split(prefix, 1)[1])
+    # A nearby 空幕 heading must not override an explicit boss route.
+    if "空幕" in row_title and "·" in text:
+        return _guide_target("console", text.rsplit("·", 1)[1])
     return None
+
+
+def _material_target(
+    name: str, sources: list[str], row_title: str
+) -> tuple[FarmTarget | None, str | None]:
+    target = next((route for text in sources if (route := source_target(text, row_title))), None)
+    matches = material_sources(name.strip(_SOURCE_TRIM))
+    if len(matches) == 1:
+        entry = matches[0]
+        expected = FarmTarget(category=entry["category"], target_name=entry["name"])
+        if target != expected:
+            return expected, "副本目录中可核对的唯一掉落来源"
+    if target:
+        return target, "游戏内材料获取途径"
+    if sources and all(_non_stamina_source(source) for source in sources):
+        return None, "非体力获取途径"
+    return None, None
 
 
 def weekly_only(read: CultivationRead | None) -> bool:
@@ -172,6 +210,70 @@ async def read_recommended_console(game: VisualGame) -> dict:
     return recommendation
 
 
+def _green_quantity(frame: GameFrame, hit: TextHit) -> bool:
+    """A green count is already satisfied, even when OCR drops a leading digit."""
+    x, y = hit.x * frame.width, hit.y * frame.height
+    dx, dy = hit.width * frame.width / 2, hit.height * frame.height / 2
+    label = frame.pixels[round(y - dy) : round(y + dy), round(x - dx) : round(x + dx)]
+    if not label.size:
+        return False
+    # Use signed channels to avoid wrapping near-white pixels. The 1080p samples
+    # had at least 17% green ink inside a detected green box, 0% in white ones.
+    blue, green, red = label.astype("int16").transpose(2, 0, 1)
+    bright_green = (green > 110) & (green > blue + 40) & (green > red + 40)
+    return bool(bright_green.mean() >= 0.08)
+
+
+def _matches_yi(frame: GameFrame) -> bool:
+    """The text detector can omit the single glyph 翳. Reuse its party label at card size."""
+    import cv2
+
+    template = cv2.imread(str(Path(__file__).resolve().parents[2] / "assets" / "party_name_yi.png"))
+    if template is None:
+        return False
+    scale = frame.height / 720  # The 24px party template is 36px tall on the 1080p card.
+    template = cv2.resize(template, None, fx=scale, fy=scale)
+    slot = frame.pixels[
+        round(0.811 * frame.height) : round(0.851 * frame.height),
+        round(0.150 * frame.width) : round(0.176 * frame.width),
+    ]
+    return cv2.minMaxLoc(cv2.matchTemplate(slot, template, cv2.TM_CCOEFF_NORMED))[1] >= 0.90
+
+
+async def _read_character(game: VisualGame) -> str | None:
+    card = await game.texts((0.13, 0.77, 0.18, 0.09))
+    anchor = next(
+        (hit for hit in card if hit.score >= 0.85 and normalized_text(hit.text) == "培养目标"),
+        None,
+    )
+    if anchor:
+        left = anchor.x - anchor.width / 2
+        names = {
+            normalized_text(hit.text)
+            for hit in card
+            if hit.score >= 0.85
+            and 0.015 < hit.y - anchor.y < 0.055
+            and abs(hit.x - hit.width / 2 - left) < 0.02
+            and re.fullmatch(r"[\w·「」]{1,16}", normalized_text(hit.text))
+        }
+        if not names and _matches_yi(await game.frame()):
+            return "翳"
+    else:
+        # Older layouts use a single labelled line in the header.
+        header = await game.texts((0.02, 0.12, 0.33, 0.58))
+        names = {
+            match[1]
+            for hit in [*card, *header]
+            if hit.score >= 0.85
+            and (
+                match := re.fullmatch(
+                    r"(?:当前角色|培养角色|培养目标):([\w·「」]{1,16})", normalized_text(hit.text)
+                )
+            )
+        }
+    return names.pop() if len(names) == 1 else None
+
+
 async def read_cultivation(game: VisualGame) -> CultivationRead:
     await game.guide("cultivation")
     if await game.find(
@@ -186,13 +288,7 @@ async def read_cultivation(game: VisualGame) -> CultivationRead:
         raise TaskError(
             "cultivation_unreadable", "无法确认游戏内培养计划状态，已停止清体力"
         ) from error
-    result = CultivationRead("configured")
-    # Accept a labelled character name only. Multiple party names are ambiguous.
-    header = await game.texts((0.02, 0.12, 0.33, 0.58))
-    names = {match[1] for hit in header if hit.score >= 0.85 and
-             (match := re.fullmatch(r"(?:当前角色|培养角色|培养目标)[:：]([\w·]{1,16})", normalized_text(hit.text)))}
-    if len(names) == 1:
-        result.character = names.pop()
+    result = CultivationRead("configured", character=await _read_character(game))
     seen_materials: set[str] = set()
     known_icons = []
     previous_page = None
@@ -216,7 +312,7 @@ async def read_cultivation(game: VisualGame) -> CultivationRead:
         previous_page = signature
         saw_counts |= bool(fractions)
         for hit, (owned, needed) in fractions:
-            if owned >= needed:
+            if owned >= needed or _green_quantity(page_frame, hit):
                 continue
             icon = page_frame.pixels[
                 int((hit.y - 0.069) * page_frame.height) : int((hit.y - 0.029) * page_frame.height),
@@ -260,18 +356,7 @@ async def read_cultivation(game: VisualGame) -> CultivationRead:
                     for item in tooltip
                     if item.y > source_heading.y + 0.02 and item.score >= 0.75
                 ]
-                target = next(
-                    (target for text in sources if (target := source_target(text, row_title))), None
-                )
-                source_reason = "游戏内材料获取途径"
-                if target is None:
-                    from cloud_nte.game.modules.stamina.catalog import material_sources
-
-                    matches = material_sources(name)
-                    if len(matches) == 1:
-                        entry = matches[0]
-                        target = FarmTarget(category=entry["category"], target_name=entry["name"])
-                        source_reason = "副本目录中可核对的唯一掉落来源"
+                target, source_reason = _material_target(name, sources, row_title)
                 result.materials.append(
                     {
                         "name": name,
@@ -279,7 +364,7 @@ async def read_cultivation(game: VisualGame) -> CultivationRead:
                         "needed": needed,
                         "source": target.model_dump() if target else None,
                         "acquisition_text": sources,
-                        "source_reason": source_reason if target else None,
+                        "source_reason": source_reason,
                     }
                 )
                 if target:
@@ -288,7 +373,7 @@ async def read_cultivation(game: VisualGame) -> CultivationRead:
                         for item in result.targets
                     ):
                         result.targets.append(target)
-                else:
+                elif source_reason is None:
                     result.blocked.append(name)
                     await game.capture_evidence(f"cultivation_source_{len(result.blocked)}")
                 seen_materials.add(name)
