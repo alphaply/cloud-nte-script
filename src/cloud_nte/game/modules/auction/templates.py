@@ -62,6 +62,25 @@ def keepsake_templates():
     return result
 
 
+def _resampled_heart(grid, icon, x, y):
+    """Recheck the same peak when subpixel grid scaling softens the small diamond."""
+    import cv2
+
+    height, width = icon.shape
+    tile = grid[y : y + height, x : x + width]
+    blue, _, red = cv2.split(tile)
+    if (cv2.subtract(blue, red) > 40).sum() < icon.size // 6:
+        return False
+    gray = cv2.cvtColor(tile, cv2.COLOR_BGR2GRAY)
+    sample = cv2.GaussianBlur(gray, (3, 3), 0)
+    reference = cv2.GaussianBlur(icon, (3, 3), 0)
+    # A blurred scroll can have the same outline. Require the facet edges
+    # to retain at least half of the template's fine contrast.
+    if cv2.absdiff(gray, sample).mean() < cv2.absdiff(icon, reference).mean() * 0.5:
+        return False
+    return cv2.matchTemplate(sample, reference, cv2.TM_CCOEFF_NORMED)[0, 0] >= 0.96
+
+
 def _icons(grid, templates, catalog, *, offset_y=0):
     if grid is None or not templates:
         return ()
@@ -85,8 +104,15 @@ def _icons(grid, templates, catalog, *, offset_y=0):
             for col in range(columns + 1 - width):
                 x = round(col * 28.2) + 4
                 neighborhood = scores[y - 1 : y + 2, x - 1 : x + 2]
-                if neighborhood.size and neighborhood.max() >= 0.94:
+                if not neighborhood.size:
+                    continue
+                score = neighborhood.max()
+                if score >= 0.94:
                     matches.append((name, col, row))
+                elif name == "永恒之心" and score >= 0.90:
+                    dx, dy = cv2.minMaxLoc(neighborhood)[3]
+                    if _resampled_heart(grid, icon, x - 1 + dx, y - 1 + dy):
+                        matches.append((name, col, row))
     return tuple(matches)
 
 

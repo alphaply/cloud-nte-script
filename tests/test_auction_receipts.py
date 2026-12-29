@@ -2271,6 +2271,30 @@ def test_calibrated_heart_and_three_real_decoys_on_normalized_grid():
     assert target_icons(joined) == (("永恒之心", 3, 12),)
 
 
+def test_right_edge_heart_rechecks_softened_facets_without_relaxing_price_or_pair():
+    from cloud_nte.game.modules.auction.evidence import confirmed_targets
+    from cloud_nte.game.modules.auction.templates import target_icons, target_templates
+
+    # At (9, 1) the live diamond scored 0.925 on both bidding and sale cards.
+    # Shift an independent fixture by half a pixel to exercise the same soft peak.
+    tile = cv2.imread(str(Path(__file__).parent / "fixtures/auction/heart-and-decoys.png"))[:, :28]
+    shift = np.float32([[1, 0, -0.5], [0, 1, 0.5]])
+    grid = np.zeros((281, 282, 3), dtype=np.uint8)
+    grid[28:56, 254:] = cv2.warpAffine(tile, shift, (28, 28), flags=cv2.INTER_CUBIC)
+    gray = cv2.cvtColor(grid, cv2.COLOR_BGR2GRAY)
+    score = cv2.matchTemplate(gray, target_templates()["永恒之心"], cv2.TM_CCOEFF_NORMED)
+    assert 0.90 <= score.max() < 0.94
+    icons = target_icons(grid)
+    assert icons == (("永恒之心", 9, 1),)
+    a, b = samples(board(), icons=icons)
+    assert confirmed_targets((a, b), 1_449_617) == ("永恒之心",)
+    assert not confirmed_targets((a, b), 1_299_999)
+    # Same luminance and correlation, no blue facets.
+    other = target_icons(cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR))
+    assert not other
+    assert not confirmed_targets((a, replace(b, icons=other)), 1_449_617)
+
+
 @pytest.mark.parametrize(
     "name,side,minimum", [("永恒之心", 28, 1300000), ("碧波天垂", 56, 11000000)]
 )
