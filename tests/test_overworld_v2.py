@@ -4074,6 +4074,74 @@ async def test_route_interruption_keeps_only_this_runs_confirmed_patrol_as_parti
         assert failed.value is error
 
 
+async def test_soft_patrol_timeout_preserves_progress_and_clears_once_before_hard_limit(monkeypatch):
+    game = _make_fake_game()
+    config = SimpleNamespace(timezone="Asia/Shanghai", refresh_hour=5,
+                             overworld_v2=SimpleNamespace(max_minutes=.006))
+    monkeypatch.setattr(workflow, "pickup_with_retries", AsyncMock(return_value={"boarding": {}}))
+
+    async def patrol(*_, on_checkpoint, **kwargs):
+        on_checkpoint("南门->西门")
+        await asyncio.sleep(5)
+
+    async def clear(*_, **kwargs):
+        assert game.browser.input.release.await_count
+        assert game.capture_evidence.await_count
+        return {"wanted_cleared": True, "hud_restored": True, "stars": 0}
+
+    monkeypatch.setattr(workflow, "stage_drive_to_gate_and_patrol", patrol)
+    monkeypatch.setattr(workflow, "_wanted_driver", AsyncMock(return_value=True))
+    tutorial = AsyncMock(side_effect=clear)
+    monkeypatch.setattr(workflow, "stage_clear_wanted_via_tutorial", tutorial)
+    result = await workflow.run(game, config)
+    assert result.status == "partial" and not result.verified
+    assert result.details["world_verified"] and result.details["stop_reason"] == "time_limit"
+    assert result.details["run_visited_legs"] == ["南门->西门"]
+    assert not result.details["rounds"][-1]["finished"]
+    tutorial.assert_awaited_once_with(game, from_driver=True)
+
+
+@pytest.mark.parametrize("reason", ["stale", "tutorial_failed", "cancelled", "occupied", "disconnected"])
+async def test_timed_patrol_never_blindly_resumes_or_replays(monkeypatch, reason):
+    from cloud_nte.game.runner import execute_steps
+    from cloud_nte.planning.routine import RoutineConfig
+
+    game = _make_fake_game()
+    game.ctx.emit = Mock()
+    game.ctx.cancel_requested = lambda: reason == "cancelled"
+    game.frame.return_value.stale = reason == "stale"
+    if reason == "disconnected":
+        game.browser.input.disconnected = True
+    if reason == "occupied":
+        game.texts.return_value = [TextHit("账号已在其他设备登录，此客户端被强制下线", .99, .5, .5, .2, .03)]
+    monkeypatch.setattr(workflow, "pickup_with_retries", AsyncMock(return_value={"boarding": {}}))
+    monkeypatch.setattr(workflow, "stage_drive_to_gate_and_patrol", AsyncMock(side_effect=TimeoutError))
+    monkeypatch.setattr(workflow, "stopped_police_meter", lambda _: True)
+    monkeypatch.setattr(workflow, "detect_wanted_state", lambda _: SimpleNamespace(active=True))
+    tutorial = AsyncMock(side_effect=TaskError("tutorial_exit_missing", "未确认返场"))
+    monkeypatch.setattr(workflow, "stage_clear_wanted_via_tutorial", tutorial)
+    mail = AsyncMock()
+    monkeypatch.setattr("cloud_nte.game.modules.daily.daily.mail", mail)
+    config = RoutineConfig(continue_on_step_failure=True)
+    if reason == "cancelled":
+        with pytest.raises(asyncio.CancelledError):
+            await workflow.run(game, config)
+    elif reason in ("disconnected", "occupied"):
+        with pytest.raises(TaskError) as caught:
+            await workflow.run(game, config)
+        assert caught.value.code == ("browser_disconnected" if reason == "disconnected" else "account_in_use")
+    else:
+        result = await execute_steps(game, config, ["overworld_v2", "mail"])
+        assert result["status"] == "partial"
+        assert result["steps"][1]["code"] == "overworld_drive_unconfirmed"
+    assert tutorial.await_count == int(reason == "tutorial_failed")
+    assert game.browser.input.release.await_count
+    game.ensure_map.assert_not_awaited()
+    game.press.assert_not_awaited()
+    game.tap.assert_not_awaited()
+    mail.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_full_run_and_survey_entrypoints(monkeypatch):
     legs = [f"{leg.from_name}->{leg.to_name}" for leg in routes.build_demo_route()]

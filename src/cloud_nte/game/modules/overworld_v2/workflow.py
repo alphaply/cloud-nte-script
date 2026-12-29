@@ -2576,6 +2576,8 @@ async def stage_clear_wanted_via_tutorial(game, *, from_driver=False, from_wante
             raise TaskError("tutorial_exit_missing", dialog.timeout_reason()) from error
         raise
     frame = await game.frame(fresh=True)
+    if getattr(frame, "stale", False):
+        raise TaskError("overworld_drive_unconfirmed", "退出角色教学后未取得新画面，无法确认零星")
     pixels = reference(frame)
     banner_hits = await game.texts(WANTED_BANNER_ROI, fresh=False)
     wanted = detect_wanted_state(pixels, banner_hits)
@@ -2677,6 +2679,35 @@ async def drive_gate_with_recovery(game, *, doorstep_launch=None, stop_at_doorst
         raise
 
 
+async def _finish_timed_patrol(game, details, deadline):
+    """Recover only a freshly confirmed wanted driver, within the reserved time."""
+    await game.browser.input.release()
+    cancelled = getattr(game.ctx, "cancel_requested", None)
+    if cancelled and cancelled():
+        raise asyncio.CancelledError
+    if stopped := game_session_failure(game.browser):
+        raise stopped
+    error = TaskError("time_limit", "警车巡线达到时限", details=details)
+    try:
+        async with asyncio.timeout_at(deadline):
+            await preserve_drive_failure(game, error)
+            if not await _wanted_after_drive_failure(game, error):
+                return
+            await stop_if_account_in_use(game, await game.texts(NOTICE_REGION, fresh=False))
+            if cancelled and cancelled():
+                raise asyncio.CancelledError
+            details["recovery"] = await stage_clear_wanted_via_tutorial(game, from_driver=True)
+    except TimeoutError:
+        details["recovery_error"] = "消星返场超时"
+    except TaskError as exc:
+        if exc.status == "waiting_login" or exc.code in {
+            "account_in_use", "no_video", "video_stalled", "provider_network_error",
+            "network_offline", "browser_disconnected", "browser_page_crashed",
+        }:
+            raise
+        details["recovery_error"] = exc.message
+
+
 async def run(game, config) -> StepResult:
     """Execute the full police-car overworld_v2 workflow and return StepResult."""
     settings = get_settings(config)
@@ -2726,8 +2757,14 @@ async def run(game, config) -> StepResult:
         current.setdefault("pickup_failures", []).append(failure)
         await journal.commit()
 
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + max_minutes * 60
+    if getattr(game, "session_deadline", None):
+        deadline = min(deadline, game.session_deadline - 5)
+    # Keep up to two minutes for the F1 tutorial, including its 90 s return wait.
+    reserve = min(120, max(0, deadline - loop.time()) / 3)
     try:
-        async with asyncio.timeout(max_minutes * 60):
+        async with asyncio.timeout_at(deadline - reserve) as patrol:
             acquired = await pickup_with_retries(game, acquire, settings.max_pickup_retries, save_pickup_failure)
             if acquired is None:
                 return skip(
@@ -2746,9 +2783,12 @@ async def run(game, config) -> StepResult:
                         doorstep_launch=acquired["boarding"].get("camp_departure"), demonstrated=True,
                         on_checkpoint=journal.run_visited_legs.append,
                     )
+                patrol.reschedule(deadline)
                 current["stage"] = "tutorial"
                 current["telemetry"]["driving"] = driving_info
             finally:
+                if patrol.expired():
+                    await game.browser.input.release()
                 await journal.commit()
 
             tutorial_info = await stage_clear_wanted_via_tutorial(game, from_driver=True)
@@ -2767,12 +2807,13 @@ async def run(game, config) -> StepResult:
                 **report(journal, settings, "route"),
             )
     except TimeoutError:
-        result = StepResult(
-            "partial",
-            "达到锄地 v2 时限，已保存当前巡线进度",
-            False,
-            report(journal, settings, "time_limit"),
-        )
+        details = report(journal, settings, "time_limit")
+        if current.get("stage") in {"driving", "boarding"}:
+            await _finish_timed_patrol(game, details, deadline)
+        returned = (details.get("recovery") or {}).get("wanted_cleared") is True
+        details["world_verified"] = returned
+        outcome = "已消星返回" if returned else "未确认返场，已停止后续模块"
+        result = StepResult("partial", f"达到锄地 v2 时限，已保存当前巡线进度，{outcome}", False, details)
     except asyncio.CancelledError:
         raise
     except Exception as problem:

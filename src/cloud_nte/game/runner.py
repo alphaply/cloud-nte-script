@@ -380,6 +380,10 @@ async def execute_steps(game, config, steps, *, modules=None, step_offset=0):
                 "level": "error" if result["status"] == "failed" else "info",
             }
         )
+        if (step == "overworld_v2" and result["details"].get("stop_reason") == "time_limit"
+                and not result["details"].get("world_verified")):
+            skip_remaining(index, "警车巡线到达时限后未确认返场，本项未开始", "overworld_drive_unconfirmed")
+            break
         if step == "trackless_realm" and (
             config.trackless_realm.stop_after == "preview" or not result["details"].get("world_verified")
         ):
