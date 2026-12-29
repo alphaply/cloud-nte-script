@@ -1,6 +1,7 @@
 """Admission, round execution, settlement and accounting for the three CN halls."""
 
 import asyncio
+import re
 import time
 from dataclasses import asdict
 from itertools import count, islice
@@ -352,7 +353,30 @@ class AuctionSession:
             self.report(f"第 {screen.round_no} 轮 · 仍在竞拍盘面，键盘未打开，剩余约 {left:.0f} 秒")
         return screen, pair
 
-    async def _wait_return_loading(self):
+    async def _probe_loading_footer(self):
+        """An early loading mark can save a full pair on a near-static stream."""
+        await asyncio.sleep(0.45)
+        frame = await self.game.frame(fresh=True)
+        if (
+            frame.stale
+            or frame.after_interruption
+            or frame.pixels is None
+            or not frame.video_frames
+        ):
+            return False
+        require(
+            frame.video_frames >= self.controls.last_input, "返厅加载期间视频帧计数倒退，停止操作"
+        )
+        text, score = await asyncio.to_thread(
+            read_crop, frame, self.game.vision, (868, 486, 936, 519)
+        )
+        return bool(
+            score >= 0.90
+            and re.fullmatch(r"(?:100|\d{1,2})%", normalized_text(text))
+            and await check_notice(self.game, frame, None)
+        )
+
+    async def _wait_return_loading(self, *, early=False):
         """Watch the static loading illustration. Only a new full pair can close a lot."""
         first = self.game.current
         started = time.monotonic()
@@ -382,6 +406,7 @@ class AuctionSession:
                 break
         self.log.write(
             "return_loading",
+            early=early,
             probes=probe,
             repeated_frames=repeats,
             elapsed_ms=round((time.monotonic() - started) * 1000),
@@ -402,6 +427,15 @@ class AuctionSession:
     ):
         transient = after_exit
         watch_loading = after_exit and assets is not None
+        if (
+            watch_loading
+            and exit_card is not None
+            and observed is None
+            and isinstance(getattr(self.game, "vision", None), Vision)
+            and await self._probe_loading_footer()
+        ):
+            watch_loading = False
+            await self._wait_return_loading(early=True)
         previous_card = None
         credit = 0
         # Keep the passive transition budget even if a close click is lost.
@@ -1587,12 +1621,17 @@ class AuctionSession:
     async def settle(self, opening):
         async with asyncio.timeout(420):
             uncertain_cards = 0
+            skipped_pair = None
             while True:
                 if self.end_panel:
                     end, pair = self.end_panel
                     self.end_panel = None
                 else:
                     end, pair = await self.read(settling=True)
+                if skipped_pair is not None and (
+                    end.phase != "settlement" or end.sale_price or not can_skip_animation(pair)
+                ):
+                    skipped_pair = None
                 if end.phase == "lobby":
                     # submitted is session-wide. Only this lot's sent bids count.
                     sent = self.bidding and any(t.get("bid") for t in self.log.rounds.values())
@@ -1673,13 +1712,26 @@ class AuctionSession:
                                 f"结算卡已核对败局分红 {reward:,} 与大厅余额 {hall.assets:,}，跳过竞拍历史核对"
                             )
                             return hall, fresh, settled, visible_red(pair), {"red_total": None}
-                    if not self.animation_skipped and can_skip_animation(pair):
+                    # A missed skip costs 26–32 s. Allow one new skip only
+                    # while the exact same animation is still counting up.
+                    retry = (
+                        skipped_pair is not None
+                        and pair[0].captured_at - skipped_pair[-1].captured_at >= 3
+                        and fresh_pair(skipped_pair, pair, after_input=self.controls.last_input)
+                        and can_skip_animation(pair, previous=skipped_pair)
+                    )
+                    if retry or (not self.animation_skipped and can_skip_animation(pair)):
                         await self.controls.button(
                             pair, (0.69, 0.89, 0.13, 0.075), "跳过动画", deliberate=True
                         )
+                        skipped_pair = None if retry else pair
                         self.animation_skipped = True
-                        self.log.write("skip_sent")
-                        self.report("已点击跳过动画，等待最终结算")
+                        self.log.write("skip_retry" if retry else "skip_sent")
+                        self.report(
+                            "同一结算动画仍在计数，补点一次跳过"
+                            if retry
+                            else "已点击跳过动画，等待最终结算"
+                        )
                     else:
                         await asyncio.sleep(0.5)
                     continue

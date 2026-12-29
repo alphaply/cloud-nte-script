@@ -355,6 +355,40 @@ async def test_return_loading_only_waits_and_requires_a_new_balanced_hall(
     game.tap.assert_not_awaited()
 
 
+@pytest.mark.parametrize("case", ["loading", "timer", "weak", "notice", "reset", "rollback"])
+async def test_exit_footer_is_a_passive_hint_never_a_lobby_read(tmp_path, monkeypatch, case):
+    monkeypatch.setattr(session_mod.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(session_mod, "check_notice", AsyncMock(return_value=case != "notice"))
+    label = "105s" if case == "timer" else "0%"
+    score = 0.84 if case == "weak" else 0.99
+    monkeypatch.setattr(session_mod, "read_crop", lambda *args: (label, score))
+    ctx = SimpleNamespace(expected_uid="u", artifact_dir=tmp_path, run_id="r", emit=Mock())
+    frame = _live_frame(vf=7 if case == "rollback" else 10)
+    frame.after_interruption = case == "reset"
+    game = SimpleNamespace(
+        ctx=ctx, vision=Vision(tmp_path), frame=AsyncMock(return_value=frame), tap=AsyncMock()
+    )
+    active = session_mod.AuctionSession(game, AuctionConfig(mode="red"))
+    active.controls.last_input = 8
+    hall = Screen("lobby", "", assets=1_200_000, venue=active.venue)
+    active.read = AsyncMock(return_value=(hall, []))
+    active._wait_return_loading = AsyncMock()
+    result = active.lobby(
+        venue=active.venue, assets=hall.assets, after_exit=True, exit_card=Screen("settlement", "")
+    )
+    if case == "rollback":
+        with pytest.raises(TaskError, match="计数倒退"):
+            await result
+    else:
+        assert await result == (hall, [])
+        active.read.assert_awaited_once()
+    if case == "loading":
+        active._wait_return_loading.assert_awaited_once_with(early=True)
+    else:
+        active._wait_return_loading.assert_not_awaited()
+    game.tap.assert_not_awaited()
+
+
 async def test_spectator_polls_slow_only_on_a_verified_live_board(tmp_path, monkeypatch):
     sleep = AsyncMock()
     monkeypatch.setattr(session_mod.asyncio, "sleep", sleep)

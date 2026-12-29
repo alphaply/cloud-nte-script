@@ -669,6 +669,47 @@ async def test_skip_only_once_and_record_final_numbers(tmp_path, monkeypatch):
     assert any(r.get("round_no") == 1 and r.get("estimate") == 31000 for r in rows)
 
 
+@pytest.mark.parametrize(
+    "case", ["playing", "early", "flat", "falling", "price", "glyph", "old", "exit", "gap"]
+)
+async def test_one_skip_retry_only_while_same_card_counts_up(tmp_path, monkeypatch, case):
+    from cloud_nte.game.modules.auction.config import AuctionConfig
+    from cloud_nte.game.modules.auction.session import AuctionSession
+
+    game = sea_game(tmp_path, monkeypatch)
+    session = AuctionSession(game, AuctionConfig(mode="dividend", dividend_bid=10_000))
+    session.controls.button = AsyncMock()
+    now = time.monotonic()
+
+    def animation(index, value, *, price=166_666):
+        hits = [*final_card(price=price, value=value)[:-2], hit("跳过动画", 0.755, 0.928)]
+        if case == "exit" and index >= 3:
+            hits.append(hit("退出(56s)", 0.91, 0.93))
+        numbers = {"price": price, "value": value + int(case == "glyph" and index >= 3)}
+        when = now - (7 if index < 3 and case != "early" else 2) + index / 10
+        vf = 2 if case == "old" and index >= 3 else index
+        return vision.Sample(vf, when, str(index), hits, numbers=numbers)
+
+    first = [animation(1, 800), animation(2, 900)]
+    last = {"flat": 15_097, "falling": 10_000}.get(case, 18_749)
+    price = 166_665 if case == "price" else 166_666
+    later = [animation(3, 15_097, price=price), animation(4, last, price=price)]
+    finished = final_card(price=166_666, value=135_321, reward=3_134, assets=1_203_134)
+    final = [vision.Sample(i, now, str(i), finished) for i in (7, 8)]
+    pending = vision.Screen("settlement", "")
+    steps = [(pending, first)]
+    if case == "gap":
+        steps.append((vision.Screen("unknown", ""), []))
+    steps.extend([(pending, later), (pending, later), (vision.classify(finished), final)])
+    session.read = AsyncMock(side_effect=steps)
+    session.lobby = AsyncMock(return_value=(vision.Screen("lobby", "", assets=1_203_134), []))
+    _, _, end, _, _ = await session.settle(vision.Screen("bidding", "", assets=1_200_000))
+    assert end.actual_value == 135_321 and end.reward == 3_134
+    buttons = [c.args[2] for c in session.controls.button.await_args_list]
+    assert buttons.count("跳过动画") == (2 if case == "playing" else 1)
+    assert len(buttons) == buttons.count("跳过动画") + 1
+
+
 async def test_skip_never_clicks_a_timed_exit_overlay_or_unstable_price(tmp_path, monkeypatch):
     animation = [*final_card()[:-2], hit("跳过动画", 0.755, 0.928)]
     a = vision.Sample(1, 1, "a", animation)

@@ -810,8 +810,8 @@ def animation_panel(hits):
     )
 
 
-def can_skip_animation(pair):
-    """A disabled skip label persists on the final card. Never tap it there."""
+def can_skip_animation(pair, *, previous=None):
+    """A second skip needs the original price and two independently verified rising values."""
     prices = []
     for sample in pair:
         price = _number(sample.hits, (0.048, 0.48, 0.15, 0.055))
@@ -819,7 +819,20 @@ def can_skip_animation(pair):
         if not price or independent not in (None, price) or not animation_panel(sample.hits):
             return False
         prices.append(price)
-    return len(prices) == 2 and prices[0] == prices[1]
+    if len(prices) != 2 or prices[0] != prices[1]:
+        return False
+    if previous is None:
+        return True
+    # The final card can retain a disabled skip label. Never rely on that
+    # label or a changing frame counter to prove the animation is playing.
+    if prices[0] != _number(previous[-1].hits, (0.048, 0.48, 0.15, 0.055)):
+        return False
+    values = [_number(s.hits, (0.24, 0.48, 0.15, 0.055)) for s in pair]
+    return (
+        all(values)
+        and values[0] < values[1]
+        and all((s.numbers or {}).get("value") == v for s, v in zip(pair, values, strict=True))
+    )
 
 
 def classify_pair(first: Sample, second: Sample) -> Screen:
