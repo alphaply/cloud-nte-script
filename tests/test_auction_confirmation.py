@@ -128,6 +128,44 @@ async def test_free_bid_reopens_preview_only_after_two_identical_hall_pairs(
     ] * int(admitted)
 
 
+@pytest.mark.parametrize(
+    "case", ["cleared", "late", "persistent", "both", "sale", "reset", "modal", "before", "idle"]
+)
+async def test_waiting_after_bid_only_rechecks_one_network_hint(tmp_path, monkeypatch, case):
+    from cloud_nte.game.modules.auction.vision import Sample, Screen
+
+    monkeypatch.setattr(session.asyncio, "sleep", AsyncMock())
+    ctx = SimpleNamespace(expected_uid="u", artifact_dir=tmp_path, run_id="r", emit=Mock())
+    game = SimpleNamespace(ctx=ctx, tap=AsyncMock())
+    active = session.AuctionSession(game, AuctionConfig(mode="dividend", dividend_bid=10_000))
+    active.last_phase = "waiting" if case != "before" else "editing"
+    active.pending = 10_000 if case != "idle" else 0
+    alert = [hit("确认出售" if case == "sale" else "网络异常", 0.5, 0.4)]
+    now = time.monotonic()
+    first = [
+        Sample(1, now - 2, "a", [] if case == "late" else alert),
+        Sample(2, now - 1, "b", alert if case in {"both", "late"} else []),
+    ]
+    fresh = [
+        Sample(2 if case == "reset" else 3, now - 0.5, "c", alert if case == "persistent" else []),
+        Sample(4, now - 0.1, "d", []),
+    ]
+    stop = Screen("blocked", "")
+    result = Screen("bid_warning" if case == "modal" else "revealed", "")
+    read = AsyncMock(side_effect=[(stop, first, None), (result, fresh, None)])
+    monkeypatch.setattr(session, "read_pair", read)
+    if case in {"cleared", "late"}:
+        assert await active.read(scene="reveal") == (result, fresh)
+    else:
+        with pytest.raises(TaskError):
+            await active.read(scene="reveal")
+    assert read.await_count == (1 if case in {"both", "sale", "before", "idle"} else 2)
+    if read.await_count == 2:
+        assert read.await_args.kwargs["scene"] is None
+    assert active.pending == (0 if case == "idle" else 10_000)
+    game.tap.assert_not_awaited()
+
+
 async def test_missed_confirm_settles_one_ticket_and_clears_pending(tmp_path, monkeypatch):
     monkeypatch.setattr(task, "red_corners", lambda grid: ())
     game = sea_game(

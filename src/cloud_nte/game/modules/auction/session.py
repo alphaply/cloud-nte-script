@@ -98,6 +98,15 @@ MAX_HIGH_BID_CLICKS = 3
 MAX_ADMISSION_CLICKS = 3
 
 
+def _blocked_labels(pair):
+    labels = []
+    for sample in pair:
+        matches = [m[0] for h in sample.hits for m in BLOCKED.finditer(normalized_text(h.text))]
+        if matches and classify(sample.hits).phase != "withdrawal":
+            labels.extend(matches)
+    return labels
+
+
 def _warning_ready(pair):
     """Both labels must have settled on the active right-hand button row."""
     if not all(sample.warning_button for sample in pair):
@@ -184,16 +193,40 @@ class AuctionSession:
             retries = iter(range(5 if settling else 4))
         discarded = 0
         pause = 0.4
+        notice_pair = None
         while True:
-            screen, pair, _ = await read_pair(self.game, keypad=keypad, scene=scene, grids=grids)
+            screen, pair, _ = await read_pair(
+                self.game, keypad=keypad, scene=None if notice_pair else scene, grids=grids
+            )
             if warehouse_wait is not None:
                 warehouse_wait.check_lobby(pair)
-            for sample in pair:
-                if any(BLOCKED.search(h.text) for h in sample.hits):
-                    require(
-                        classify(sample.hits).phase == "withdrawal",
-                        "检测到网络提示或消费、确认弹窗，停止操作",
-                    )
+            if labels := _blocked_labels(pair):
+                # Record only matched veto words, never player names or message contents.
+                self.log.write("blocked_read", stage=scene or screen.phase, labels=labels)
+                require(
+                    not notice_pair
+                    and scene in {"reveal", "dark"}
+                    and self.last_phase == "waiting"
+                    and self.pending
+                    and len(labels) == 1
+                    and not labels[0].startswith("确认"),
+                    "检测到网络提示或消费、确认弹窗，停止操作",
+                )
+                # After submission only, discard a one-frame network hint. A
+                # clean new full pair may resume observation, never a modal.
+                self.controls.accept(pair)
+                notice_pair = pair
+                if grids is not None:
+                    grids.clear()
+                await asyncio.sleep(0.4)
+                continue
+            if notice_pair:
+                require(
+                    screen.phase in {"waiting", "revealed", "ranked", "settlement", "lobby"}
+                    and all(type(s.video_frames) is int for s in pair)
+                    and fresh_pair(notice_pair, pair),
+                    "网络提示后未重新核实揭价或结算，停止操作",
+                )
             if fee_preview:
                 first, last = (s.video_frames for s in pair)
                 previous = self.controls.last_sample
