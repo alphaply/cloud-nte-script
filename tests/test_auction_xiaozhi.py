@@ -69,7 +69,7 @@ def test_xiaozhi_red_is_explicit_and_second_instrument_is_optional():
     assert AuctionConfig(mode="red").instruments == "stock"
     assert AuctionConfig(mode="red", assistant="小吱", instruments="stock").instruments == "stock"
     assert AuctionConfig(mode="red", assistant="小吱", instruments="off").instruments == "off"
-    assert ruleset_for(settings) == "pearl-26"
+    assert ruleset_for(settings) == "pearl-27"
     assert ruleset_for(AuctionConfig(mode="profit", assistant="小吱")) == "pearl-20"
     assert ruleset_for(AuctionConfig(mode="red", assistant="auto")) == "pearl-21"
     assert ruleset_for(AuctionConfig(mode="red", assistant="小吱", venue="珊瑚场")) == "coral-6"
@@ -262,6 +262,80 @@ def test_third_round_keeps_other_bands_wallet_and_tail():
     assert (limited.ceiling, limited.amount) == (1_300_000, 1_299_999)
     dark = bid(3, 761_747, rows=21, reds=2, field="天黑了")
     assert (dark.ceiling, dark.amount) == (1_484_894, 1_480_000)
+
+
+@pytest.mark.parametrize("rows", [15, 16])
+def test_repeated_short_scan_caps_only_the_unseen_allowance(rows):
+    prior = dict(
+        verified=True,
+        round_no=2,
+        estimate=442_381,
+        visible_red=2,
+        visible_gold=1,
+        scanned_rows=rows,
+    )
+    opts = dict(reds=2, gold=3, rows=rows)
+    base = bid(3, 521_364, **opts)
+    offer = bid(3, 521_364, history=[prior], **opts)
+    assert (base.amount, offer.amount, offer.value) == (902_509, 806_509, 871_364)
+    assert f"仅核实 {rows} 行" in offer.reason
+    assert bid(3, 521_364, history=[dict(prior, rivals={"2": 99_000_000}, rank=4)], **opts) == offer
+    assert bid(3, 521_364, history=[prior], field="天黑了", **opts).amount == 806_500
+    limited = bid(3, 521_364, history=[prior], spend_limit=720_000, **opts)
+    assert (limited.amount, limited.ceiling) == (699_999, 700_000)
+    assert bid(3, 521_364, history=[prior], targets=["烟云盏"], **opts) == base
+    for change in (
+        dict(verified=False),
+        dict(round_no=1),
+        dict(estimate=None),
+        dict(estimate=521_365),
+        dict(scanned_rows=None),
+        dict(scanned_rows=31 - rows),
+        dict(visible_red=None),
+        dict(visible_gold=None),
+        dict(estimate=510_000, targets=["烟云盏"]),
+    ):
+        assert bid(3, 521_364, history=[{**prior, **change}], **opts) == base
+    for change in (dict(reds=None), dict(gold=None), dict(rows=None)):
+        assert bid(3, 521_364, history=[prior], **{**opts, **change}) == base
+    deep = dict(prior, round_no=1, scanned_rows=25)
+    assert bid(3, 521_364, history=[deep, prior], **opts) == base
+    assert bid(3, 521_364, history=[dict(deep, verified=False), prior], **opts) == offer
+    for rd, shown in ((1, 521_364), (2, 521_364), (3, 1_000_000)):
+        assert bid(rd, shown, history=[dict(prior, round_no=rd - 1)], **opts) == bid(
+            rd, shown, **opts
+        )
+
+
+@pytest.mark.parametrize("rd", [4, 5])
+def test_late_short_scan_requires_identical_counts_and_price_to_trim_below_350k(rd):
+    def repeated(shown, **change):
+        prior = dict(
+            verified=True,
+            round_no=rd - 1,
+            estimate=shown,
+            visible_red=1,
+            visible_gold=6,
+            scanned_rows=15,
+        )
+        return bid(rd, shown, history=[{**prior, **change}], reds=1, gold=6, rows=15)
+
+    late = repeated(462_502)
+    assert (late.value, late.ceiling, late.amount) == (712_502, 654_001, 654_001)
+    for change in (dict(estimate=462_501), dict(visible_red=0), dict(visible_gold=5)):
+        assert repeated(462_502, **change).value == 812_502
+    values = [349_999, 350_000, 350_001, 400_000, 449_999, 450_000, 450_001]
+    assert [repeated(shown).value for shown in values] == [699_999] + [700_000] * 5 + [700_001]
+    # The cap and the sparse discount cannot subtract the same 100k twice.
+    prior = dict(
+        verified=True,
+        round_no=rd - 1,
+        estimate=462_502,
+        visible_red=1,
+        visible_gold=2,
+        scanned_rows=15,
+    )
+    assert bid(rd, 462_502, history=[prior], reds=1, gold=2, rows=15).value == late.value
 
 
 @pytest.mark.parametrize("rd", [3, 4, 5])

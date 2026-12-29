@@ -175,6 +175,7 @@ const props = defineProps<{
 const data = ref<Data>()
 function strategyLabel(ruleset?: string) {
   if (ruleset === 'dividend-10k') return '每轮固定出价 10,000'
+  if (ruleset === 'pearl-27') return '真珠场小吱稳健争红 27'
   if (ruleset === 'pearl-26') return '真珠场小吱稳健争红 26'
   if (ruleset === 'pearl-25') return '真珠场小吱稳健争红 25'
   if (ruleset === 'pearl-24') return '真珠场小吱稳健争红 24'

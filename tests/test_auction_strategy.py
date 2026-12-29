@@ -154,7 +154,7 @@ def test_paired_synthetic_reproduction_and_counterexample():
         assert report[case]["paths"] == 85 and report[case]["synthetic"]
         assert set(report[case]["pearl-20"]) == {"profit"}
         assert set(report[case]["pearl-21"]) == {"red"}
-        assert set(report[case]["pearl-26"]) == {"red"}
+        assert set(report[case]["pearl-27"]) == {"red"}
         assert [r["mean"] for r in report[case]["policies"].values()] == expected
         assert [report[case]["shadow_vs_90"][key] for key in ("better", "equal", "worse")] == [
             3,

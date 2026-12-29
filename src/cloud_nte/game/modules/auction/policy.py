@@ -59,7 +59,7 @@ def ruleset_for(settings):
         return "fixed-2"
     if settings.hall == "真珠场":
         if settings.xiaozhi_red:
-            return "pearl-26"
+            return "pearl-27"
         return "pearl-21" if settings.mode == "red" else "pearl-20"
     return "coral-6"
 
@@ -216,21 +216,33 @@ def _red_scan_margin(board, previous, rows, reds, gold, margin):
     return margin, None
 
 
-def _xiaozhi_offer(settings, board, last, reds, gold, rows, keepsakes, costs, available):
+def _last_round(previous, rd):
+    return previous[-1] if previous and previous[-1].get("round_no") == rd - 1 else {}
+
+
+def _xiaozhi_offer(settings, board, previous, reds, gold, rows, keepsakes, costs, available):
     """Defend the reveal, then price from this lot's own evidence only."""
     rd, shown = board.round_no, board.estimate
+    last = _last_round(previous, rd)
     # Missing colours are not an empty board. Require two consecutive
     # observations before trimming any part of the unseen allowance.
-    sparse = (
+    colors = (reds, gold, last.get("visible_red"), last.get("visible_gold"))
+    comparable = (
         rd >= 3
         and not keepsakes
         and 0 < shown < 1_000_000
         and last.get("estimate") is not None
         and 0 <= last["estimate"] <= shown
-        and all(
-            type(n) is int and 0 <= n <= 2
-            for n in (reds, gold, last.get("visible_red"), last.get("visible_gold"))
-        )
+        and all(type(n) is int and n >= 0 for n in colors)
+    )
+    sparse = comparable and max(colors) <= 2
+    # A seam can fail on a deep board. A pair of short scans never
+    # overrides a deeper verified scan from this lot.
+    short_pair = (
+        comparable
+        and rows in (15, 16)
+        and rows == last.get("scanned_rows")
+        and all((t.get("scanned_rows") or 0) <= 16 for t in previous)
     )
     rows = rows or 0
     reds = reds or 0
@@ -310,7 +322,6 @@ def _xiaozhi_offer(settings, board, last, reds, gold, rows, keepsakes, costs, av
             allowance = min(allowance, 400_000)
         elif flat_pair:
             allowance = min(allowance, HALL_MARGIN["真珠场"])
-        gross = (shown + allowance) * discount // 100
         reason = "小吱揭示后重估" if rd == 3 else "估价决胜"
         if sparse:
             reason = "连续两轮红金各至多两件，收紧未揭估值"
@@ -318,6 +329,16 @@ def _xiaozhi_offer(settings, board, last, reds, gold, rows, keepsakes, costs, av
             reason = "小吱后轮收紧未揭估值"
         elif flat_pair:
             reason = "两红深仓连续两轮未变化，收回深仓加价"
+        if short_pair:
+            limit = 350_000
+            if rd >= 4 and shown == last["estimate"] and colors[:2] == colors[2:]:
+                # Ease from 350k to 250k without making a higher reveal
+                # worth less. The sparse discount never stacks with this cap.
+                limit = min(limit, max(250_000, 700_000 - shown))
+            if allowance > limit:
+                allowance = limit
+                reason = f"连续两轮仅核实 {rows} 行，收紧未揭估值"
+        gross = (shown + allowance) * discount // 100
         if shown >= 2_000_000:
             reason = "已揭大仓，按货值争取"
     ceiling = max(0, min(available, gross - costs))
@@ -380,15 +401,15 @@ def fixed_offer(
         or (settings.helper == "哈尼娅" and (rd >= 2 or reds or estimate >= 500_000))
     )
     dark = board.field == "天黑了"
-    last = previous[-1] if previous and previous[-1].get("round_no") == rd - 1 else {}
     costs = HALLS[settings.hall].entry_fee + instruments
     available = min(MAX_AMOUNT, spendable(settings, board.assets, spent))
     if price_keepsakes and known.isdisjoint(TARGETS):
         return _xiaozhi_offer(
-            settings, board, last, reds, gold, scanned_rows, known, costs, available
+            settings, board, previous, reds, gold, scanned_rows, known, costs, available
         )
     # Price even a named target from our own board. Rival bids and rank
     # cannot adjust the valuation, premium or timing of a normal offer.
+    last = _last_round(previous, rd)
     margin = HALL_MARGIN[settings.hall]
     flat = False
     scan_reason = None
