@@ -5,8 +5,9 @@ import time
 from dataclasses import replace
 
 from cloud_nte.game.common.visual import VisualGame
+from cloud_nte.game.modules.auction.config import DIVIDEND_BID
 from cloud_nte.game.modules.auction.ledger import require
-from cloud_nte.game.modules.auction.vision import MIN_SCORE, unique_hit
+from cloud_nte.game.modules.auction.vision import MIN_SCORE, classify, unique_hit
 from cloud_nte.runtime.browser import TaskError
 
 MAX_FRAME_AGE = 10
@@ -209,7 +210,32 @@ def paid_bid_budget(board, pair, price, now):
     return max(11, PAID_BID_MARGIN + 1.8 + 2 * max(1.5, delay) + typing + 1)
 
 
-async def fill_price(controls, read, board, pair, value, *, compact=False, reprice=None):
+def _keypad_reveal(board, samples):
+    """A helper may raise the estimate between two individually valid empty frames."""
+    if len(samples) != 2:
+        return None
+    first, second = (classify(s.hits, seat_no=s.seat_no) for s in samples)
+    if (
+        first.phase == second.phase == "cleared"
+        and (first.round_no, first.assets, first.seat_no, first.estimate)
+        == (board.round_no, board.assets, board.seat_no, board.estimate)
+        and second.estimate is not None
+        and second.estimate > first.estimate
+        and 0 < second.seconds <= first.seconds <= board.seconds
+        and replace(first, seconds=second.seconds, estimate=second.estimate) == second
+        and all(
+            (sample.numbers or {}).get("estimate") == panel.estimate
+            and sample.numbers.get("wallet", board.assets) == board.assets
+            for sample, panel in zip(samples, (first, second), strict=True)
+        )
+    ):
+        return second.estimate
+    return None
+
+
+async def fill_price(
+    controls, read, board, pair, value, *, compact=False, reprice=None, fixed_dividend=False
+):
     """Read back the integer on a fresh pair. This function cannot submit it."""
     require(
         board.phase == "bidding"
@@ -237,18 +263,36 @@ async def fill_price(controls, read, board, pair, value, *, compact=False, repri
         nonlocal previous, deadline, board, value, repriced
         before = controls.last_sample
         screen, samples = await read()
+        changing = None
+        if (
+            compact
+            and phase == "cleared"
+            and reprice is not None
+            and screen.phase == "unknown"
+            and screen.reason == "数字模板与文字识别读数不一致"
+        ):
+            changing = _keypad_reveal(board, samples)
         if (
             compact
             and phase == "cleared"
             and (not opening or previous is board)
             and screen.phase == "unknown"
-            and screen.reason
-            not in {"数字模板与文字识别读数不一致", "视频帧未更新，无法交叉确认", "倒计时回跳"}
+            and (
+                changing is not None
+                or screen.reason
+                not in {"数字模板与文字识别读数不一致", "视频帧未更新，无法交叉确认", "倒计时回跳"}
+            )
             and time.monotonic() + 6 < deadline
         ):
             # A keyboard transition can straddle the first pair. Re-sample
             # without re-opening, typing, or confirming anything.
             screen, samples = await read()
+            if changing is not None:
+                require(
+                    screen.estimate == changing
+                    or (fixed_dividend and (screen.estimate or 0) > changing),
+                    "空键盘新估价复读不符，未输入报价",
+                )
             opening = False  # A transition is not an unchanged board.
         unchanged_board = (
             opening
@@ -264,7 +308,15 @@ async def fill_price(controls, read, board, pair, value, *, compact=False, repri
             == (board.round_no, board.assets, board.seat_no),
             f"竞价键盘、席位或回合未核对。{screen.reason}",
         )
-        if screen.estimate is not None and screen.estimate != board.estimate:
+        # Another reveal can arrive between clearing and typing. Only a
+        # pre-authorized fixed bid is independent of the new valuation.
+        fixed_echo = (
+            fixed_dividend
+            and screen.phase == phase == "editing"
+            and screen.entered == value == DIVIDEND_BID
+            and (screen.estimate or 0) > board.estimate
+        )
+        if not fixed_echo and screen.estimate is not None and screen.estimate != board.estimate:
             # A helper may reveal more while opening the empty keypad. The
             # verified pair already includes the new estimate. No reopening,
             # retyping or submission is needed to update an uncommitted quote.

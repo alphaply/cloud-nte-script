@@ -3,9 +3,77 @@
 import re
 
 from cloud_nte.game.common.visual import normalized_text
+from cloud_nte.game.modules.auction.config import RED_THRESHOLD
 from cloud_nte.game.modules.auction.evidence import nonred_background, quality_corners
-from cloud_nte.game.modules.auction.templates import TARGETS, read_crop, target_icons
+from cloud_nte.game.modules.auction.templates import (
+    TARGETS,
+    priced_targets,
+    read_crop,
+    target_icons,
+)
 from cloud_nte.game.modules.auction.vision import amount
+
+# Reference chart order, left to right. The two bid targets have conservative
+# reveal floors in templates.py. These are instead the exact warehouse values.
+TIER_SEVEN = {
+    "永恒之心": 1_314_520,
+    "烟云盏": 500_000,
+    "翠刃": 8_989_898,
+    "碧波天垂": 11_235_813,
+    "超级存储盘": 5_121_024,
+    "夜光杯": 16_800_000,
+    "金锦鲤雕像": 22_668_888,
+    "古旧手提箱": 577_777,
+    "Pendragon模型": 20_171_210,
+}
+PROTECTED_NAMES = (*TIER_SEVEN, "守望者", "乐园巧克力", "家用电影机")
+
+
+def protected_name(name):
+    text = item_name(name).casefold()
+    return text == "碧波" or any(key.casefold() in text for key in PROTECTED_NAMES)
+
+
+def ordinary_item(name, price, size):
+    """Only the verified 5×5 pig in tier 4 is dearer than the cheapest tier 7."""
+    if protected_name(name):
+        return False
+    if item_name(name) == "储钱小哼":
+        return price == 500_001 and size == (5, 5)
+    return price < RED_THRESHOLD
+
+
+def retained_tier_seven(sale):
+    """Name only retained reds. A lone red has an exact, unique unit price.
+
+    A mixed lot needs independent paired icon evidence. Never decompose a
+    sum into possible items or treat a forced conversion as proof of retention.
+    """
+    if (
+        sale.get("sale_policy") != "keep_red"
+        or sale.get("return_credit")
+        or sale.get("won") is False
+    ):
+        return ()
+    value = sale.get("red_value") or 0
+    # The settlement card shows only the first ten rows. A target below
+    # them may have been verified on a stitched bid panel in this same lot.
+    seen = set(sale.get("settlement_targets") or ())
+    for turn in sale.get("rounds") or ():
+        if turn.get("verified"):
+            seen.update(
+                priced_targets(turn.get("targets") or (), turn.get("estimate"), keepsakes=True)
+            )
+    icons = tuple(name for name in TIER_SEVEN if name in seen)
+    for count in (sale.get("red_total"), sale.get("red_acquired")):
+        if count is not None and count < len(icons):
+            return ()
+    if sale.get("red_total") == sale.get("red_acquired") == 1:
+        names = tuple(name for name, price in TIER_SEVEN.items() if value == price)
+        return names if not icons or icons == names else ()
+    if sum(TIER_SEVEN[name] for name in icons) <= value:
+        return icons
+    return ()
 
 
 def candidate_tiles(grids, disputed=None, nonred=False):
@@ -92,7 +160,15 @@ def _check_quoted_name(crop, name):
     return score >= 0.88 and item_name(text) == name
 
 
-def item_detail(frame, vision, nonred=False, weak_title=False, diagnostic=None, compact=False):
+def item_detail(
+    frame,
+    vision,
+    nonred=False,
+    weak_title=False,
+    diagnostic=None,
+    compact=False,
+    confirmed_title=None,
+):
     """Confirm the requested quality on the card independently of the grid."""
     import cv2
 
@@ -134,9 +210,21 @@ def item_detail(frame, vision, nonred=False, weak_title=False, diagnostic=None, 
     name = item_name(raw)
     if diagnostic is not None:
         diagnostic.update(card_name=name, card_score=confidence)
+    # The compact 「几何」摆件 card can turn its closing quote into a comma.
+    # Require the independent full title and both exact price reads below.
+    comma_quote = (
+        compact
+        and not nonred
+        and not weak_title
+        and confirmed_title == "几何摆件"
+        and name == "几何,摆件"
+        and confidence >= 0.75
+    )
+    if comma_quote:
+        name = confirmed_title
     if not re.fullmatch(r"[\w·-]{2,24}", name):
         return reject("详情名称格式", name)
-    if weak_title or confidence < 0.85:
+    if not comma_quote and (weak_title or confidence < 0.85):
         if (not weak_title and name == raw) or not _check_quoted_name(crop, name):
             return reject("详情名称复读", name)
     wide, narrow = (490, 257, 581, 276), (490, 258, 568, 274)
@@ -160,6 +248,8 @@ def item_detail(frame, vision, nonred=False, weak_title=False, diagnostic=None, 
         # on either scale vetoes the sale, regardless of confidence.
         if not value or value != amount(b, exact_digits=True) or (zoom and value != price):
             return reject("单价冲突或格式错误", name)
+        if comma_quote and value != 61_803:
+            return reject("几何摆件单价不符", name)
         if min(sa, sb) >= 0.88 and max(sa, sb) >= 0.90:
             return name, value
         price = value

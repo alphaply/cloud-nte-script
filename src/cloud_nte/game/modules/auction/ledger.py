@@ -560,7 +560,7 @@ class SessionBook:
         """Pre-admission storage actions never share an ordinal with a paid match."""
         require(
             index > 0
-            and mode in ("red", "profit")
+            and mode in ("red", "profit", "dividend")
             and name
             and 0 < price < threshold
             and price <= stock,

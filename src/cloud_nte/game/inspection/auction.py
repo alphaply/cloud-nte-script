@@ -20,8 +20,7 @@ async def warehouse(game, command, settings):
 
     require(
         settings.clean_full_warehouse
-        and settings.red_policy in ("keep_all", "sell_loss")
-        and settings.mode in ("profit", "red")
+        and settings.allows_warehouse
         and game.ctx.run_id.startswith("auction_live_")
         and command.get("record_batch"),
         "仓位检查需要独立诊断记录和明确的仓库清理设置",

@@ -24,6 +24,7 @@ EXIT = (0.85, 0.89, 0.12, 0.075)
 EXIT_LABEL = r"退出\((\d+)[s秒]\)"
 NONRED = (True, True, True, True, True, False)
 ALL = (True,) * 6
+STITCH_MIN_TEXTURE = 14
 
 
 def filters(frame):
@@ -145,7 +146,7 @@ def stitch(grid, window, diagnostic=None):
         return reject("网格尺寸不符")
     # A uniform black area or a repeated row cannot anchor a seam.
     band = window[5:93, 5:-5]
-    if band.std() < 14:
+    if band.std() < STITCH_MIN_TEXTURE:
         return reject("重叠区纹理不足")
     scores = cv2.matchTemplate(tail[5:, 5:-5], band, cv2.TM_CCOEFF_NORMED).flatten()
     offset = int(scores.argmax())
@@ -385,17 +386,14 @@ async def sell_lot(session, end, pair):
     reds = (visible if complete else None) if red_value else 0
     choice = session.settings.red_policy
     threshold = session.settings.protect_red_min
-    if threshold is None:
-        threshold = RED_THRESHOLD
+    threshold = RED_THRESHOLD if threshold is None else min(threshold, RED_THRESHOLD)
     # A verified sum below the cheapest keepsake (烟云盏) also excludes
     # 古旧手提箱, both targets and every item worth 700,000 or more.
     direct_limit = session.settings.direct_sale_limit
     if direct_limit is not None:
         threshold = min(threshold, direct_limit)
-    elif choice == "sell_loss":
-        threshold = min(threshold, RED_THRESHOLD)
-        if session.settings.clean_full_warehouse:
-            threshold = min(threshold, session.settings.red_sell_below)
+    elif choice == "sell_loss" and session.settings.clean_full_warehouse:
+        threshold = min(threshold, session.settings.red_sell_below)
     ordinary = 0 < red_value < threshold and not protected
     # The five non-red dots give one exact sum for ALL reds including hidden
     # tiles. A mixed lot at or above the limit must stay in stock intact.
@@ -407,9 +405,12 @@ async def sell_lot(session, end, pair):
         and keepsake_templates().keys() == KEEPSAKE_TARGETS.keys()
     )
     sell_loss = (
-        direct_limit is None and choice == "sell_loss" and end.sale_price > end.actual_value and ordinary
+        direct_limit is None
+        and choice == "sell_loss"
+        and end.sale_price > end.actual_value
+        and ordinary
     )
-    conditional = (choice == "protect" and ordinary) or automatic_candidate
+    conditional = (choice in ("protect", "sell_all") and ordinary) or automatic_candidate
     if conditional and reds is None and visible is not None and exit_seconds(pair) >= 40:
         reds, pair, hidden = await count_red(session, end, pair)
         require(selection(pair, end) == (flags, sold), "滚动期间筛选或出售金额变化，停止出售")
@@ -418,19 +419,15 @@ async def sell_lot(session, end, pair):
     acquired = reds
     policy = "keep_red" if red_value else "no_red"
     if red_value and (
-        choice == "sell_all"
-        or sell_loss
+        sell_loss
         or automatic
-        or (choice == "protect" and conditional and reds and not protected)
+        or (choice in ("protect", "sell_all") and conditional and reds and not protected)
     ):
         await session.controls.tap(SELECTORS[-1] / 960, 404 / 540, deliberate=True, settle=0.5)
         card, pair = await session.read()
         require(card == end, "勾选红品后结算卡发生变化")
         require(
-            choice == "sell_all" or (
-                not _protected(session, pair)
-                and (not automatic or len(session.settlement_grids) == 2)
-            ),
+            not _protected(session, pair) and (not automatic or len(session.settlement_grids) == 2),
             "勾选红品后发现目标藏品，停止出售",
         )
         flags, total = selection(pair, end, include_red=True)

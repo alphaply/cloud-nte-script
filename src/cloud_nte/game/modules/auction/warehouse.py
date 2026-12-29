@@ -12,10 +12,13 @@ from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.auction.config import HALLS
 from cloud_nte.game.modules.auction.controls import fresh_pair, paired_button
 from cloud_nte.game.modules.auction.items import (
+    PROTECTED_NAMES,
     candidate_tiles,
     item_detail,
     item_name,
     low_price,
+    ordinary_item,
+    protected_name,
     tile_size,
     viewport,
 )
@@ -47,11 +50,11 @@ MAX_CLOSE_RETRIES = 2
 DETAIL_SELL = (0.465, 0.63, 0.075, 0.07)
 COLUMNS, ROWS, PITCH = 10, 60, 28.2
 # Warehouse-only vetoes. These do not affect bidding or settlement.
+PROTECTED = PROTECTED_NAMES
 KEEPSAKES = {
     "古旧手提箱": ("suitcase.png", 3, 2, 577777),
     "烟云盏": ("bowl.png", 1, 1, 500000),
 }
-PROTECTED = (*TARGETS, *KEEPSAKES)
 # Eight notches leave about 161 px in common. Position still comes from the grid.
 SCROLL_DELTA = 8 * 120
 MAX_PAGES = 16
@@ -222,7 +225,9 @@ def _detail(frame, hits, vision, diagnostic=None, nonred=False):
     weak = title.score < 0.88
     if weak and label == normalized_text(title.text):
         return reject("名称置信度")
-    detail = item_detail(frame, vision, nonred, weak, diagnostic, compact)
+    detail = item_detail(
+        frame, vision, nonred, weak, diagnostic, compact, label if title.score >= 0.94 else None
+    )
     if not detail or not detail[1]:
         return None
     name, price = detail
@@ -889,7 +894,7 @@ def _faint_detail(readings):
     if len(names) != 1:
         return None
     name = names.pop()
-    if not name or any(t in name for t in PROTECTED):
+    if not name or protected_name(name):
         return None
     if any(
         r.get("rejected") not in (None, "详情名称复读", "单价置信度", "单价缺读")
@@ -926,7 +931,7 @@ async def _inspect_card(
         and page
         and a is None
         and b
-        and not any(name in b[0] for name in PROTECTED)
+        and not protected_name(b[0])
         and await asyncio.to_thread(
             _opening_home, frames[0], pair[0].hits, session.game.vision, page, expected
         )
@@ -978,12 +983,7 @@ def eligible(detail, size, threshold):
     if not name or type(price) is not int:
         return False
     name = item_name(name)
-    return (
-        bool(name)
-        and not any(t in name for t in PROTECTED)
-        and not any((size, price) == ((w, h), value) for _, w, h, value in KEEPSAKES.values())
-        and low_price(price, threshold, size)
-    )
+    return bool(name) and ordinary_item(name, price, size) and low_price(price, threshold, size)
 
 
 @lru_cache(maxsize=1)
@@ -1175,6 +1175,13 @@ async def _inspect_group(session, layout, page, pending, cache, expected, thresh
                     warehouse_origin=origin,
                 )
                 return page, Selection(origin, size, detail, before, offset)
+            if detail:
+                session.report(
+                    f"仓库保留 {detail[0]}，单价 {detail[1]:,}，占格 {size[0]}×{size[1]}",
+                    warehouse_retained=detail,
+                    warehouse_size=size,
+                    warehouse_origin=origin,
+                )
             cache[origin] = size, images, detail
             await session.controls.tap(0.5, 0.807, deliberate=True, settle=1.25)
             page = await _page(session, scan=True, after_detail=True)
@@ -1462,10 +1469,9 @@ async def ensure_space(
                 and index % settings.warehouse_clean_every == 0
             )
         )
-        and settings.red_policy in ("keep_all", "sell_loss")
-        and settings.mode in ("profit", "red")
+        and settings.allows_warehouse
         and hall.phase == "lobby",
-        "未启用付费场仓位清理",
+        "未启用仓位清理",
     )
     notice = not inspect_only and getattr(session, "storage_notice", False)
     demand = settings.warehouse_on_demand and not inspect_only
@@ -1485,7 +1491,12 @@ async def ensure_space(
     # In cash relief only, exhaust the preferred quality before the other.
     # Capacity checks alone never expand the set of items to inspect.
     second_pass = nonred or bool(cash_goal and settings.hall == "真珠场")
-    opening_cleanup = nonred and index == 1 and not full_cleanup and not demand
+    opening_cleanup = (
+        (nonred or settings.warehouse_clean_at_start)
+        and index == 1
+        and not full_cleanup
+        and not demand
+    )
     try:
         page = await _page(
             session,

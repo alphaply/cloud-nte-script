@@ -872,9 +872,9 @@ async def test_direct_lobby_after_bid_only_verifies_loss(tmp_path, monkeypatch, 
 
 
 @pytest.mark.parametrize(
-    "rd, known, extra_read", [(2, False, False), (2, True, True), (5, False, True)]
+    "rd, known, extra_read", [(2, False, False), (2, True, False), (5, False, True)]
 )
-async def test_verified_offer_only_waits_for_other_seats_for_targets_or_ties(
+async def test_verified_offer_only_waits_for_other_seats_for_ties(
     tmp_path, monkeypatch, rd, known, extra_read
 ):
     from cloud_nte.game.modules.auction.vision import Screen
@@ -1260,7 +1260,7 @@ async def test_scan_after_low_value_instrument_uses_new_grid_for_bidding(
     monkeypatch.setattr(live, "fill_price", keys)
     bids = await session.play(1, board, pair, board.assets)
     used.assert_awaited_once_with(session, 1, board, pair, instrument)
-    scan.assert_awaited_once_with(session, effect, pair)
+    scan.assert_awaited_once_with(session, effect, pair, keepsakes=session.settings.xiaozhi_red)
     assert keys.await_args.args[2:4] == (current, found)
     assert session.log.rounds[rd]["after_tool_red"] == 1
     assert bids[0]["visible_red"] == 2

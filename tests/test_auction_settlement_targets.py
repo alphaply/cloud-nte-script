@@ -183,3 +183,67 @@ async def test_unavailable_observation_still_closes_once_and_reports_the_wallet(
     assert receipt["target_funding_gaps"]["碧波天垂"] == 4_200_000
     assert receipt["cash_change"] == -active.ticket
     assert "结算首屏确认" not in active.game.ctx.emit.call_args.args[0]["message"]
+
+
+def test_tier_seven_retention_requires_single_red_or_independent_icons():
+    from cloud_nte.game.modules.auction.items import TIER_SEVEN, retained_tier_seven
+
+    single = dict(sale_policy="keep_red", red_total=1, red_acquired=1)
+    for name, price in TIER_SEVEN.items():
+        sale = dict(single, red_value=price)
+        assert retained_tier_seven(sale) == (name,)
+        for change in (
+            {"red_total": None},
+            {"red_total": 2, "red_acquired": 2},
+            {"red_value": price + 1},
+            {"return_credit": price},
+            {"sale_policy": "converted_all"},
+            {"sale_policy": "sell_all"},
+        ):
+            assert retained_tier_seven({**sale, **change}) == ()
+    assert not retained_tier_seven(dict(single, red_value=500_001))
+    assert not retained_tier_seven(dict(single, red_value=577_777, settlement_targets=["烟云盏"]))
+    mixed = dict(sale_policy="keep_red", settlement_targets=["永恒之心", "烟云盏"])
+    assert retained_tier_seven(dict(mixed, red_value=2_000_000)) == ("永恒之心", "烟云盏")
+    assert not retained_tier_seven(dict(mixed, red_value=1_700_000))
+
+
+def test_won_suitcase_below_first_card_is_retained_and_visible_in_older_analysis(tmp_path):
+    from cloud_nte.game.modules.auction.analytics import analysis
+    from cloud_nte.game.modules.auction.items import retained_tier_seven
+
+    active = supervised_session(tmp_path)
+    active.settings = AuctionConfig(mode="red", assistant="小吱", red_policy="keep_all")
+    assets, price, sold = 7_109_949, 2_503_046, 777_664
+    opening = assets + active.ticket
+    bid = dict(round_no=3, bid=price, verified=True, estimate=1_484_741, targets=["古旧手提箱"])
+    active.log.begin_match(1)
+    active.log.rounds[3] = dict(bid)
+    active.book.begin()
+    active.book.admit(1, opening, active.ticket)
+    active.book.reserve(1, 3, price)
+    active.pending = price
+    start = Screen("bidding", "", assets=assets, field="标准对局", lot="保险箱")
+    end = Screen(
+        "settlement", "", assets=assets - price, reward=0, actual_value=2_096_472, sale_price=price
+    )
+    lobby = Screen("lobby", "", venue="真珠场", assets=end.assets + sold)
+    sale = dict(
+        sold=sold,
+        sale_policy="keep_red",
+        red_minimum=3,
+        red_acquired=None,
+        red_value=1_318_808,
+        settlement_targets=[],
+    )
+    active.close_match(1, opening, start, [bid], (lobby, [], end, 3, sale), time.monotonic())
+    (receipt,) = active.book.recent()
+    assert receipt["settlement_targets"] == []
+    assert receipt.pop("retained_tier_seven") == ["古旧手提箱"]
+    assert analysis([receipt])["recent"][0]["retained_tier_seven"] == ["古旧手提箱"]
+    assert "retained_tier_seven" not in receipt
+    for change in (dict(verified=False), dict(estimate=577_776), dict(targets=[])):
+        assert not retained_tier_seven(dict(receipt, rounds=[{**bid, **change}]))
+    for change in (dict(won=False), dict(return_credit=1), dict(red_acquired=0)):
+        assert not retained_tier_seven({**receipt, **change})
+    assert retained_tier_seven(dict(receipt, rounds=[bid, bid])) == ("古旧手提箱",)

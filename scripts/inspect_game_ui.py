@@ -1178,6 +1178,11 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="异环本机诊断台 · 默认安全观看，按需接管")
     parser.add_argument("--data-dir", type=Path, default=Path(".data"))
     parser.add_argument("--account-id", help="选择已登录且启用的账号")
+    parser.add_argument(
+        "--retry-account-in-use",
+        action="store_true",
+        help="仅指定账号在明确被顶号后等 10 分钟再登录，返回诊断台等待核账，不重放命令",
+    )
     parser.add_argument("--seconds", type=int, help="会话上限（秒），默认不限时，仍受可用云时长限制")
     parser.add_argument("--open", action=argparse.BooleanOptionalAction, default=True,
                         help="自动打开诊断窗口；无桌面或 Compose 请加 --no-open")
@@ -1195,6 +1200,8 @@ def parse_args(argv=None):
     parser.add_argument("--agent", nargs="?", const="env", choices=("env", "settings"),
                         help="预选模型配置来源，亦可在诊断台内启用")
     args = parser.parse_args(argv)
+    if args.retry_account_in_use and not args.account_id:
+        parser.error("--retry-account-in-use 需要明确指定 --account-id")
     if args.seconds is not None and args.seconds < 1:
         parser.error("--seconds 需为正整数，不限时请省略该选项")
     args.view_only |= args.viewer_url_only
@@ -1205,10 +1212,34 @@ def parse_args(argv=None):
     return args
 
 
+async def inspect_with_relogin(args):
+    """Only a supervised, explicitly selected account may opt in. Never replay a step."""
+    from copy import copy
+
+    deadline = time.monotonic() + args.seconds if args.seconds else None
+    attempt = copy(args)
+    while True:
+        try:
+            return await inspect(attempt)
+        except TaskError as exc:
+            if not args.retry_account_in_use or exc.code != "account_in_use":
+                raise
+            # inspect() has already released input, closed the browser and left
+            # the account lock. A new session must pass the normal checks again.
+            if deadline is not None and deadline - time.monotonic() <= 600:
+                raise
+            print("account_in_use · 已退出，等待 600 秒后重新登录，旧步骤不会重放", flush=True)
+            await asyncio.sleep(600)
+            if deadline is not None:
+                attempt.seconds = int(deadline - time.monotonic())
+                if attempt.seconds <= 0:
+                    raise
+
+
 def main(argv=None):
     args = parse_args(argv)
     try:
-        asyncio.run(inspect(args))
+        asyncio.run(inspect_with_relogin(args))
     except Timeout as exc:
         raise SystemExit(f"数据目录正在使用（{exc.lock_file}）。请先核对任务，停止管理服务或已有诊断台；不要删除锁文件。") from None
 

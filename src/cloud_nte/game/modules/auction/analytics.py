@@ -8,6 +8,7 @@ from contextlib import closing
 from pathlib import Path
 from statistics import median
 
+from cloud_nte.game.modules.auction.items import retained_tier_seven
 from cloud_nte.game.modules.auction.ledger import storage_warning
 from cloud_nte.game.modules.auction.rules import winning_threshold
 
@@ -142,7 +143,7 @@ def closing_review(row):
 
 def summarize(rows, *, unassigned=0):
     matches = len(rows)
-    bids = [r for r in rows if r["mode"] != "dividend"]
+    bids = [r for r in rows if r["mode"] != "dividend" or r.get("dividend_bid")]
     wins = [r for r in bids if r["won"]]
     participated = [
         row
@@ -213,11 +214,11 @@ def summarize(rows, *, unassigned=0):
         ),
         "inventory": sum(r["inventory_value"] for r in rows),
         # Old sea hall receipts can have unsold inventory of mixed quality.
-        # Only paid wins with confirmed reds and non-red proceeds qualify.
+        # Include fixed dividends only when a win has verified non-red proceeds.
         "red_value": sum(
             r["inventory_value"]
             for r in wins
-            if r["mode"] in ("profit", "red")
+            if (r["mode"] in ("profit", "red") or r.get("dividend_bid"))
             and (r["red_acquired"] or r.get("sale_policy") in ("keep_red", "partial_red"))
             and r["sold"]
         ),
@@ -271,7 +272,11 @@ def analysis(rows, *, unassigned=0):
     groups = defaultdict(list)
     rounds = defaultdict(list)
     for row in rows:
-        ruleset = row.get("ruleset") if row["mode"] in ("red", "profit") else None
+        # Include below-fold targets in older reports, without rewriting the ledger.
+        if row.get("won") and (kept := retained_tier_seven(row)):
+            row["retained_tier_seven"] = list(kept)
+        active = row["mode"] in ("red", "profit") or row.get("dividend_bid")
+        ruleset = row.get("ruleset") if active else None
         groups[
             (
                 row["venue"],
@@ -289,7 +294,7 @@ def analysis(rows, *, unassigned=0):
                 bool(row.get("warehouse_clean_at_end")),
             )
         ].append(row)
-        if row["mode"] != "dividend":
+        if row["mode"] != "dividend" or row.get("dividend_bid"):
             for t in row["rounds"]:
                 rounds[t["round_no"]].append((t, row))
     detail = []
@@ -351,6 +356,8 @@ def analysis(rows, *, unassigned=0):
                     "venue",
                     "mode",
                     "ruleset",
+                    "dividend_bid",
+                    "collect_showcase",
                     "assistant",
                     "lot",
                     "field",
@@ -363,6 +370,7 @@ def analysis(rows, *, unassigned=0):
                     "return_credit",
                     "cash_change",
                     "red_acquired",
+                    "retained_tier_seven",
                     "red_minimum",
                     "visible_red",
                     "red_total",
@@ -371,6 +379,7 @@ def analysis(rows, *, unassigned=0):
                     "warehouse_min_free",
                     "warehouse_on_demand",
                     "direct_sale_limit",
+                    "warehouse_clean_at_start",
                     "warehouse_clean_at_end",
                     "red_sell_below",
                     "red_sold_values",

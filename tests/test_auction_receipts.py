@@ -1278,7 +1278,10 @@ def _refill_session(tmp_path, monkeypatch, *steps):
 
 
 @pytest.mark.parametrize("changed", [False, True])
-async def test_venue_selector_reopens_only_from_unchanged_lobby(tmp_path, monkeypatch, changed):
+@pytest.mark.parametrize("transition", [False, True])
+async def test_venue_selector_reopens_only_from_unchanged_lobby(
+    tmp_path, monkeypatch, changed, transition
+):
     from cloud_nte.game.modules.auction.session import AuctionSession
 
     original = classify(hall())
@@ -1287,7 +1290,10 @@ async def test_venue_selector_reopens_only_from_unchanged_lobby(tmp_path, monkey
     session = AuctionSession(sea_game(tmp_path, monkeypatch), AuctionConfig(mode="red"))
     session.controls.button = AsyncMock()
     session.lobby = AsyncMock(return_value=(replace(original, venue="真珠场"), []))
-    session.read = AsyncMock(side_effect=[(original, []), (other, []), (cards, [])])
+    reads = [(original, []), (other, []), (cards, [])]
+    if transition:
+        reads = [(Screen("unknown", ""), []), *reads[:2], (original, []), (cards, [])]
+    session.read = AsyncMock(side_effect=reads)
     action = session.select(original, [], "真珠场")
     if changed:
         with pytest.raises(TaskError, match="会场卡片"):
@@ -2710,13 +2716,13 @@ def test_joined_keypad_fours_need_two_complete_readings(monkeypatch):
     assert len(digits) == 6
     for other in ([], digits[:-1], digits[::-1]):
         monkeypatch.setattr(
-            templates, "glyphs", Mock(side_effect=[[], [], [], [], [], digits, other])
+            templates, "glyphs", Mock(side_effect=[[], [], [], [], [], digits, other, []])
         )
         assert templates.read_digits(plane, "amount") is None
 
 
-@pytest.mark.parametrize("number", [480000, 961440, 677034])
-def test_italic_keypad_digit_pairs_on_two_core_captures(number):
+@pytest.mark.parametrize("number", [480000, 961440, 677034, 449972, 1447550])
+def test_italic_keypad_digit_pairs_on_compressed_captures(number):
     import cv2
     import numpy as np
 
@@ -2727,6 +2733,37 @@ def test_italic_keypad_digit_pairs_on_two_core_captures(number):
     crop = Path(__file__).parent / f"fixtures/auction/keypad-{number}.png"
     plane[y:bottom, x:right] = cv2.imread(str(crop), cv2.IMREAD_GRAYSCALE)
     assert templates.read_digits(plane, "amount") == number
+
+
+@pytest.mark.parametrize(
+    "native,expected",
+    [((None, None), 1447550), ((None, 1447550), None), ((1447550, 1447551), None)],
+)
+def test_joined_keypad_amount_only_retries_two_missing_native_reads(monkeypatch, native, expected):
+    import numpy as np
+
+    from cloud_nte.game.modules.auction import templates
+
+    plane = np.zeros((540, 960), dtype=np.uint8)
+    x, y, right, bottom = templates.BOXES_NUM["amount"]
+    crop = Path(__file__).parent / "fixtures/auction/keypad-1447550.png"
+    plane[y:bottom, x:right] = cv2.imread(str(crop), cv2.IMREAD_GRAYSCALE)
+    f = SimpleNamespace(width=1920, height=1080)
+    monkeypatch.setattr(templates, "_native_amount", lambda frame, name: native)
+    assert templates.read_digits(plane, "amount", frame=f) == expected
+    monkeypatch.setattr(templates, "_amount_pair", lambda *args: (1447550, 1447551))
+    assert templates.read_digits(plane, "amount", frame=f) is None
+
+
+def test_native_keypad_fallback_rejects_one_good_segmentation(monkeypatch):
+    from cloud_nte.game.modules.auction import templates
+
+    reference = descriptors()["italic"]
+    digits = [reference[int(d), 0].reshape(14, 10) for d in "1447550"]
+    monkeypatch.setattr(templates, "_native_amount", lambda frame, name: (None, None))
+    monkeypatch.setattr(templates, "glyphs", Mock(side_effect=[[], digits] + [[]] * 6))
+    native = SimpleNamespace(width=1920, height=1080)
+    assert templates.read_digits(None, "amount", frame=native) is None
 
 
 def test_alternative_segmentation_is_limited_to_joined_keyboard_glyphs(monkeypatch):
@@ -3289,6 +3326,71 @@ async def test_echo_uses_only_one_local_pair(monkeypatch, fault):
     assert (view.entered == 8000) == (fault in {"", "dim", "partial"})
     assert game.frame.await_count == 2 and all(s.cropped for s in pair)
     game.texts.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "fault", ["", "one", "twice", "stale", "wallet", "estimate", "partial", "changed", "round"]
+)
+async def test_missing_local_echo_only_rereads_one_fresh_glyph_pair(fault):
+    from cloud_nte.game.modules.auction.controls import fill_price
+    from cloud_nte.game.modules.auction.session import AuctionSession
+
+    # Pearl match 5, R1. The fast path discarded the two echoes when
+    # independent glyphs for 449,972 were missing. Both HUD values survived.
+    now = time.monotonic()
+    digits = {"wallet": 1_200_000, "estimate": 31_000}
+
+    def panel(i, hits, amount=None):
+        values = dict(digits)
+        if amount:
+            values["amount"] = amount
+        return Sample(i, now - 1 + i / 10, str(i), hits, 2, numbers=values, cropped=True)
+
+    start = [panel(i, board(seconds=24)) for i in (1, 2)]
+    cleared = [panel(i, keypad(seconds=22)) for i in (3, 4)]
+    empty = [panel(i, []) for i in (5, 6)]
+    if fault in ("one", "partial"):
+        value = 449_971 if fault == "partial" else 449_972
+        empty[0] = panel(5, keypad(f"{value:,}", seconds=19), value)
+    if fault in ("wallet", "estimate"):
+        empty[1].numbers[fault] += 1
+    value = 449_971 if fault == "changed" else 449_972
+    hits = keypad(f"{value:,}", seconds=18, number=2 if fault == "round" else 1)
+    fresh = [panel(i, hits, value) for i in (7, 8)]
+    if fault == "twice":
+        fresh = [panel(i, []) for i in (7, 8)]
+    if fault == "stale":
+        fresh[0] = replace(fresh[0], video_frames=6)
+    states = iter((cleared, empty, fresh))
+    controls = SimpleNamespace(button=AsyncMock(), tap=AsyncMock(), last_sample=start[-1])
+    session = SimpleNamespace(last_phase="bidding", log=Mock())
+
+    async def read(*, keypad, scene):
+        pair = next(states)
+        assert keypad and scene == (None if pair is cleared else "echo")
+        controls.last_sample = pair[-1]
+        screen = classify_pair(*pair)
+        session.last_phase = screen.phase
+        return screen, pair
+
+    session.read = AsyncMock(side_effect=read)
+    edit = fill_price(
+        controls,
+        lambda: AuctionSession.read_keypad(session),
+        classify_pair(*start),
+        start,
+        449_972,
+        compact=True,
+    )
+    if fault in ("", "one"):
+        assert (await edit)[0].entered == 449_972
+    else:
+        with pytest.raises(TaskError):
+            await edit
+    assert session.read.await_count == 3
+    assert controls.tap.await_count == 6
+    controls.button.assert_awaited_once()
+    session.log.write.assert_called_once_with("keypad_echo_recheck", frames=[5, 6])
 
 
 def test_bundled_wave_template_retains_protected_identity():

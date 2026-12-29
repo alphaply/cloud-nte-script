@@ -9,15 +9,17 @@ from dataclasses import dataclass, field, replace
 from cloud_nte.game.common.account_guard import NOTICE_REGION
 from cloud_nte.game.common.visual import normalized_text
 from cloud_nte.game.modules.auction.evidence import board_grid, quality_corners, red_corners
-from cloud_nte.game.modules.auction.sale import grid_motion, paired_stitch
+from cloud_nte.game.modules.auction.sale import STITCH_MIN_TEXTURE, grid_motion, paired_stitch
 from cloud_nte.game.modules.auction.templates import (
     BOARD_HEADER,
     BOXES,
+    KEEPSAKE_TARGETS,
     KEYPAD_LINES,
     LOT_LINES,
     TARGETS,
     fixed_lines,
     priced_targets,
+    protected_icons,
     read_digits,
     target_icons,
 )
@@ -298,12 +300,33 @@ async def refresh_panel(session, view, *, first=None, top=None):
     return replace(view, seconds=seconds), pair
 
 
-async def inspect_bid(session, board, pair):
+def _empty_bid_tail(grids):
+    """A verified extension already covers a full six-row swipe of dark cells."""
+    for grid in grids:
+        # 28.2 px per cell. Exclude the viewport edge, allow grid lines,
+        # and veto even a small bright highlight in either frame.
+        tail = grid[-169:-3].max(axis=2)
+        if tail.max() >= 120 or (tail > 55).mean() >= 0.01:
+            return False
+    return True
+
+
+async def inspect_bid(session, board, pair, *, keepsakes=False):
     """Only spend the time remaining after reserving a complete verified bid."""
     import cv2
 
     original = session.bid_grids
-    if len(original) != 2 or board.field == "紧迫危机":
+    if len(original) != 2:
+        return board, pair
+    see_keepsakes = keepsakes and (board.estimate or 0) >= min(
+        v[2] for v in KEEPSAKE_TARGETS.values()
+    )
+    match_icons = protected_icons if see_keepsakes else target_icons
+    if see_keepsakes:
+        # A 1×1 bowl can obscure its own red border. Keep the icon pair
+        # independent of the colour count, even when there is no time to scroll.
+        pair = [replace(s, icons=match_icons(g)) for s, g in zip(pair, original)]
+    if board.field == "紧迫危机":
         return board, pair
     first = session.game.current
     top = thumb(first)
@@ -320,6 +343,7 @@ async def inspect_bid(session, board, pair):
     positioned = 0
     reread = False
     overlap_icons = set()
+    can_identify_target = see_keepsakes or bool(priced_targets(TARGETS, board.estimate))
     retryable_seam = False
     for attempt in range(3):
         now = time.monotonic()
@@ -363,6 +387,8 @@ async def inspect_bid(session, board, pair):
         if not grids or not marker or marker[0] <= position[0]:
             reason = "画面或滚动位置未确认"
             break
+        # A thumb can veto further scrolling, never establish a seam.
+        expected = (marker[0] - position[0]) * 281 / (marker[1] - marker[0] + 1)
         if not joined:
             reason = details.get("reason", "下方网格未拼接")
             # A stationary trailing window can anchor controls without
@@ -370,6 +396,19 @@ async def inspect_bid(session, board, pair):
             if positioned and reason == "单帧重叠未核实" and not grid_motion(*grids):
                 reference, position, positioned = grids, marker, steps
                 session.log.write("bid_scroll_partial", round_no=board.round_no, reason=reason)
+                break
+            # A full swipe on both sides of an empty overlap cannot restore
+            # that overlap. Rewind once and recheck the top before pricing.
+            if (
+                steps == 1
+                and not can_identify_target
+                and expected > 281 / 2
+                and len(details.get("frames", ())) == 2
+                and all(f.get("reason") == "重叠区纹理不足" for f in details["frames"])
+                and all(g[-105:-6, 5:-5].std() < STITCH_MIN_TEXTURE for g in original)
+                and not grid_motion(*grids)
+            ):
+                session.log.write("bid_scroll_empty_overlap", round_no=board.round_no)
                 break
             # A clean seam can be lost for one compressed-video pair. Try the
             # next bounded window while keeping the verified extension as the
@@ -386,20 +425,23 @@ async def inspect_bid(session, board, pair):
                 )
                 continue
             break
-        # Do not infer a seam from the scroll position; use it only as a veto.
-        expected = (marker[0] - position[0]) * 281 / (marker[1] - marker[0] + 1)
         if abs(len(joined[0]) - len(extent[0]) - expected) > 12:
             reason = "拼接距离和滑块不符"
             break
         # Stitch keeps the earlier copy of an overlap. A sharper icon in
         # the later copy must independently agree on both frames and cell.
-        if priced_targets(TARGETS, board.estimate):
+        if can_identify_target:
             offset = len(joined[0]) - len(grids[0])
-            a, b = (set(target_icons(g, offset_y=offset)) for g in grids)
+            a, b = (set(match_icons(g, offset_y=offset)) for g in grids)
             overlap_icons.update(a & b)
         extent = joined
         reference, position, positioned = grids, marker, steps
         if marker[1] >= 270:
+            break
+        # Do not scroll another empty window and then rewind it next round.
+        # This does not add rows or certify the lot as complete for a sale.
+        if attempt < 2 and not can_identify_target and _empty_bid_tail(grids):
+            session.log.write("bid_scroll_empty_tail", round_no=board.round_no, steps=steps)
             break
     if not steps:
         return board, pair
@@ -447,7 +489,7 @@ async def inspect_bid(session, board, pair):
             fresh = [replace(s, red_origins=None, gold_origins=None, icons=()) for s in fresh]
         return view, fresh
     grids = session.bid_grids if extent is original else extent
-    stitched_icons = [set(target_icons(g)) for g in grids]
+    stitched_icons = [set(match_icons(g)) for g in grids]
     recovered = overlap_icons - set.intersection(*stitched_icons)
     if recovered:
         session.log.write("bid_overlap_target", round_no=view.round_no, cells=sorted(recovered))

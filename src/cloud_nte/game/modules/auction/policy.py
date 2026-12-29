@@ -3,7 +3,6 @@
 from dataclasses import dataclass
 
 from cloud_nte.game.modules.auction.config import HALLS, LIVE_MODES, MAX_AMOUNT, AuctionConfig
-from cloud_nte.game.modules.auction.rules import winning_threshold
 from cloud_nte.game.modules.auction.strategy import Funds, sea_price
 from cloud_nte.game.modules.auction.templates import TARGETS, priced_targets
 from cloud_nte.game.modules.auction.xiaozhi import deep_lot
@@ -54,13 +53,15 @@ HALL_MARGIN = {"珊瑚场": 280_000, "真珠场": 700_000}
 
 
 def ruleset_for(settings):
+    if settings.dividend_bid:
+        return "dividend-10k"
     if settings.mode not in LIVE_MODES:
         return "fixed-2"
     if settings.hall == "真珠场":
         if settings.xiaozhi_red:
-            return "pearl-19"
-        return "pearl-18" if settings.mode == "red" else "pearl-17"
-    return "coral-5"
+            return "pearl-26"
+        return "pearl-21" if settings.mode == "red" else "pearl-20"
+    return "coral-6"
 
 
 def stop_reason(
@@ -75,7 +76,7 @@ def stop_reason(
     recover_cash: bool = False,
 ) -> str | None:
     if settings.red_policy == "sell_all" and settings.red_target:
-        return "含红全卖无法保留红品，请取消红品目标或改选留红方式"
+        return "出售普通藏品时请取消红品目标或改选留红方式"
     if settings.red_target and reds >= settings.red_target:
         return f"本次已获得 {reds} 件红品"
     if settings.balance_floor is not None and assets <= settings.balance_floor:
@@ -91,7 +92,7 @@ def stop_reason(
     hall = HALLS[settings.hall]
     if not recover_cash and assets < hall.minimum_assets:
         return "资产低于所选会场门槛"
-    minimum = hall.entry_fee + (1 if settings.mode in LIVE_MODES else 0)
+    minimum = settings.dividend_bid or hall.entry_fee + (1 if settings.mode in LIVE_MODES else 0)
     if not recover_cash and assets - (settings.balance_floor or 0) < minimum:
         return "进场后无法保留设置的余额"
     if settings.spend_limit and settings.spend_limit - spent < max(minimum, 1000):
@@ -106,6 +107,8 @@ def spendable(settings: AuctionConfig, assets: int, spent: int) -> int:
     # A user-set spend limit remains a gross-charge cap. Resales and rewards
     # never replenish it.
     wallet = assets
+    if settings.dividend_bid:
+        wallet = min(settings.dividend_bid, assets - (settings.balance_floor or 0))
     if settings.spend_limit is not None:
         wallet = min(wallet, settings.spend_limit - spent)
     return max(0, wallet)
@@ -213,9 +216,22 @@ def _red_scan_margin(board, previous, rows, reds, gold, margin):
     return margin, None
 
 
-def _xiaozhi_offer(settings, board, last, reds, gold, rows, reference, costs, available):
+def _xiaozhi_offer(settings, board, last, reds, gold, rows, keepsakes, costs, available):
     """Defend the reveal, then price from this lot's own evidence only."""
     rd, shown = board.round_no, board.estimate
+    # Missing colours are not an empty board. Require two consecutive
+    # observations before trimming any part of the unseen allowance.
+    sparse = (
+        rd >= 3
+        and not keepsakes
+        and 0 < shown < 1_000_000
+        and last.get("estimate") is not None
+        and 0 <= last["estimate"] <= shown
+        and all(
+            type(n) is int and 0 <= n <= 2
+            for n in (reds, gold, last.get("visible_red"), last.get("visible_gold"))
+        )
+    )
     rows = rows or 0
     reds = reds or 0
     gold = gold or 0
@@ -236,7 +252,19 @@ def _xiaozhi_offer(settings, board, last, reds, gold, rows, reference, costs, av
     # Named targets take the separate premium path in fixed_offer.
     if rd == 3 and not strong and allowance in (900_000, 1_100_000):
         allowance -= 100_000
-    value = shown + allowance
+    # After the reveal, never value a sub-1.5M lot higher than the same
+    # board at 1.5M (where the unseen allowance falls to 800k).
+    if rd >= 3 and 1_000_000 <= shown < 1_500_000:
+        allowance = min(allowance, 2_300_000 - shown)
+    if sparse:
+        allowance -= 100_000
+    discount = 96
+    if settings.bid_aggressiveness == "aggressive":
+        discount = 100
+    elif shown >= 1_000_000 or strong:
+        discount = 98
+    elif shown >= 700_000:
+        discount = 97
     if rd <= 2 and max(shown, last.get("estimate") or 0) < 1_000_000:
         base = settings.defense_bid
         if base is None:
@@ -252,6 +280,11 @@ def _xiaozhi_offer(settings, board, last, reds, gold, rows, reference, costs, av
             )
         gross = base * (100 + RISKS["red"].raises[rd - 1]) // 100
         reason = "小吱守到第三轮揭示"
+        if keepsakes:
+            # The bowl or suitcase is already inside the revealed value.
+            # Use the same independent estimate as a decisive round, once.
+            gross = max(gross, (shown + allowance) * discount // 100)
+            reason = "已确认" + "、".join(sorted(keepsakes)) + "，提前按本方估价争取"
     else:
         # A field multiplier is not a cash amount. Reprice from the actual
         # reveal each round, without a flat bonus or a ratchet on our last bid.
@@ -261,25 +294,35 @@ def _xiaozhi_offer(settings, board, last, reds, gold, rows, reference, costs, av
             and last.get("estimate") is not None
             and 0 <= shown - last["estimate"] < 100_000
         )
+        # Two reds just qualify as a deep lot. If another full round
+        # yields exactly the same evidence, retire only the depth premium.
+        flat_pair = (
+            rd >= 4
+            and strong
+            and not keepsakes
+            and shown < 1_000_000
+            and shown == last.get("estimate")
+            and reds == last.get("visible_red") == 2
+            and gold == last.get("visible_gold")
+            and rows == last.get("scanned_rows")
+        )
         if stalled:
             allowance = min(allowance, 400_000)
-        gross = shown + allowance
+        elif flat_pair:
+            allowance = min(allowance, HALL_MARGIN["真珠场"])
+        gross = (shown + allowance) * discount // 100
         reason = "小吱揭示后重估" if rd == 3 else "估价决胜"
+        if sparse:
+            reason = "连续两轮红金各至多两件，收紧未揭估值"
         if stalled and allowance:
             reason = "小吱后轮收紧未揭估值"
+        elif flat_pair:
+            reason = "两红深仓连续两轮未变化，收回深仓加价"
         if shown >= 2_000_000:
             reason = "已揭大仓，按货值争取"
-        if settings.bid_aggressiveness == "aggressive":
-            gross = gross
-        elif shown >= 1_000_000 or strong:
-            gross = gross * 98 // 100
-        elif shown >= 700_000:
-            gross = gross * 97 // 100
-        else:
-            gross = gross * 96 // 100
     ceiling = max(0, min(available, gross - costs))
     bid = price_with_tail(ceiling, ceiling, rd, board.field == "天黑了")
-    return Offer(bid, ceiling, value, reason)
+    return Offer(bid, ceiling, shown + allowance, reason)
 
 
 def fixed_offer(
@@ -298,6 +341,12 @@ def fixed_offer(
 ):
     """Use only paired observations and verified earlier turns of this lot."""
     rd, estimate = board.round_no, board.estimate
+    if settings.dividend_bid:
+        if type(rd) is not int or not 1 <= rd <= 6:
+            raise ValueError("未核对分红轮次")
+        if spendable(settings, board.assets, spent) < settings.dividend_bid:
+            return Offer(0, 0, estimate, "余额或预算不足固定出价")
+        return Offer(settings.dividend_bid, settings.dividend_bid, estimate, "海贝场固定出价")
     if settings.mode not in LIVE_MODES:
         funds = Funds(
             starting,
@@ -316,9 +365,12 @@ def fixed_offer(
     risk = RISKS[settings.mode]
     pearl = settings.hall == "真珠场"
     previous = [t for t in history if t.get("verified") and t.get("round_no", 0) < rd]
-    known = set(priced_targets(targets, estimate))
+    price_keepsakes = settings.xiaozhi_red and rd <= 5
+    known = set(priced_targets(targets, estimate, keepsakes=price_keepsakes))
     for turn in previous:
-        known.update(priced_targets(turn.get("targets", ()), turn.get("estimate")))
+        known.update(
+            priced_targets(turn.get("targets", ()), turn.get("estimate"), keepsakes=price_keepsakes)
+        )
     large = estimate >= 1_000_000
     decisive = (
         rd >= 3
@@ -327,29 +379,16 @@ def fixed_offer(
         or any((t.get("estimate") or 0) >= 1_000_000 for t in previous)
         or (settings.helper == "哈尼娅" and (rd >= 2 or reds or estimate >= 500_000))
     )
-    # Game rule: the sixth round requires a proven tie. In ordinary rounds
-    # even a complete set of rival prices is irrelevant without a named item.
-    rival = previous_rival(history, board.field, rd) if known or rd == 6 else None
     dark = board.field == "天黑了"
     last = previous[-1] if previous and previous[-1].get("round_no") == rd - 1 else {}
     costs = HALLS[settings.hall].entry_fee + instruments
     available = min(MAX_AMOUNT, spendable(settings, board.assets, spent))
-    if settings.xiaozhi_red and rd <= 5 and not known:
+    if price_keepsakes and known.isdisjoint(TARGETS):
         return _xiaozhi_offer(
-            settings, board, last, reds, gold, scanned_rows, reference, costs, available
+            settings, board, last, reds, gold, scanned_rows, known, costs, available
         )
-    behind = (
-        settings.red_scout
-        and bool(known)
-        and 2 <= rd <= 5
-        and (last.get("bid") or 0) > 0
-        and (last.get("rank") in (2, 3, 4) if dark else (rival or 0) > last["bid"])
-    )
-    # Fade the allowance for the rest of a confirmed heart lot against its
-    # own estimate. The heart itself is still counted once.
-    chase_heart = behind and known == {"永恒之心"} and settings.heart_bonus is None
-    chase_wave = behind and known == {"碧波天垂"} and settings.wave_bonus is None
-    revealed = estimate - TARGETS["永恒之心"][2] if chase_heart else estimate
+    # Price even a named target from our own board. Rival bids and rank
+    # cannot adjust the valuation, premium or timing of a normal offer.
     margin = HALL_MARGIN[settings.hall]
     flat = False
     scan_reason = None
@@ -360,7 +399,7 @@ def fixed_offer(
                 board, previous, scanned_rows, reds, gold, margin
             )
     span = 1_500_000 if pearl else 600_000
-    remaining = min(span, max(0, 1_000_000 + span - revealed))
+    remaining = min(span, max(0, 1_000_000 + span - estimate))
     depth = min(10, (reds or 0) + (gold or 0)) * 50_000
     value = max(estimate, depth) + margin * remaining // span
     raise_pct = risk.raises[min(rd, 5) - 1]
@@ -375,10 +414,6 @@ def fixed_offer(
         ceiling = max(0, min(cap, available))
         return Offer(price_with_tail(ceiling, ceiling, rd, dark), ceiling, value, "试探防守")
 
-    if known and dark:
-        rank = last.get("rank")
-        if rank in (3, 4) or (settings.red_scout and rank == 2 and "碧波天垂" in known):
-            raise_pct += 5
     band = tier(value)
     ratio = risk.ratios[band]
     if "永恒之心" in known:
@@ -395,7 +430,7 @@ def fixed_offer(
     cap = max(0, gross + bonus - costs)
     # Don't discount confirmed valuables below 95% of the revealed value
     # on the 小吱 route unless the user supplied their own premium.
-    if chase_wave or (
+    if (
         settings.xiaozhi_red
         and known
         and ("碧波天垂" not in known or settings.wave_bonus is None)
@@ -404,6 +439,8 @@ def fixed_offer(
         cap = max(cap, estimate * 95 // 100 - costs)
     ceiling = min(available, cap)
     if rd == 6:
+        # A verified tie is only an eligibility check. Increment our own bid.
+        rival = previous_rival(history, board.field, rd)
         own = history[-1].get("bid") if history else None
         if not own or rival != own:
             return Offer(0, ceiling, value, "加赛资格未核实")
@@ -411,21 +448,8 @@ def fixed_offer(
         return Offer(amount, ceiling, value, "并列加赛" if amount else "加赛超过上限", rival)
 
     if known:
-        # Only identified targets may use the last complete reveal. Never buy
-        # above the independent budget to match an opponent.
-        target = winning_threshold(rd, rival * 108 // 100 if rd == 5 else rival) if rival else None
-        amount, reason = ceiling, "已确认目标，按上限争取"
-        if chase_heart:
-            reason = "永恒之心落后，按其余藏品估值追价"
-        elif chase_wave:
-            reason = "碧波天垂落后，按已揭价值争取"
-        elif not settings.red_scout and target and target <= ceiling:
-            amount = max(target, ceiling * (90 if rd < 4 else 96) // 100)
-            reason = "已确认目标，争取本轮落槌"
-        bid = price_with_tail(amount, ceiling, rd, dark)
-        if target and target <= ceiling:
-            bid = max(bid, target)
-        return Offer(bid, ceiling, value, reason, rival, target)
+        reason = "已确认" + "、".join(sorted(known)) + "，按本方估价争取"
+        return Offer(price_with_tail(ceiling, ceiling, rd, dark), ceiling, value, reason)
 
     # Pace ordinary offers against the intrinsic cap, before applying the
     # wallet. A small wallet is a hard maximum, not another discount.

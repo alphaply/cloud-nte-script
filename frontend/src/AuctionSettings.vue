@@ -8,9 +8,12 @@ import {
   biddingMode,
   changeAuctionMode,
   changeAuctionAssistant,
+  changeDividendBid,
   changeRedPolicy,
   defaultSellBelow,
   directSaleLimit,
+  dividendBid,
+  ordinaryRedLimit,
   redPolicies,
   strategyDefaults,
   xiaozhiRed,
@@ -19,6 +22,9 @@ import {
 
 const config = defineModel<AuctionSettings>({ required: true })
 const paid = computed(() => biddingMode(config.value?.mode))
+const fixedDividend = computed(() =>
+  config.value?.mode === 'dividend' && config.value.dividend_bid === dividendBid,
+)
 const pearlRed = computed(() => config.value?.mode === 'red' && config.value.venue !== '珊瑚场')
 const canScout = computed(() => pearlRed.value && config.value.instruments !== 'off')
 watch(canScout, enabled => {
@@ -66,7 +72,14 @@ const limits: {
 ]
 function toggleWarehouse(enabled: boolean) {
   config.value.clean_full_warehouse = enabled
+  delete config.value.warehouse_clean_at_start
   delete config.value.warehouse_clean_at_end
+  if (fixedDividend.value) {
+    config.value.warehouse_clean_at_start = enabled || undefined
+    config.value.warehouse_clean_at_end = enabled || undefined
+    config.value.red_sell_below = enabled ? ordinaryRedLimit : defaultSellBelow
+    return
+  }
   if (enabled) {
     config.value.warehouse_on_demand = true
     config.value.warehouse_min_free = 40
@@ -82,6 +95,7 @@ function toggleDemand(enabled: boolean) {
   config.value.warehouse_on_demand = enabled || undefined
   if (enabled) {
     delete config.value.warehouse_clean_every
+    delete config.value.warehouse_clean_at_start
     delete config.value.warehouse_clean_at_end
   }
 }
@@ -126,7 +140,7 @@ function toggleLimit(key: LimitKey, value: number | null) {
           </NRadioGroup>
         </label>
         <p v-if="xiaozhiRed(config)">
-          前两轮防守，第三轮揭示 8 件后重新估价。默认补全并优先使用超级鉴定仪器确认藏品，按当前盘面品质、红品数量和仓位深度估价，不依赖相似对局报价。
+          首轮优先用超级鉴定仪器看货。发现大货时直接按本方估价争取，普通仓等第三轮揭示后重估。默认按需补全仪器。
         </p>
         <p v-else>自动档使用哈尼娅，开局看 5 件品质和轮廓。多红深仓会提高出价，也可能买贵。</p>
       </template>
@@ -158,9 +172,24 @@ function toggleLimit(key: LimitKey, value: number | null) {
       <p v-if="config.run_by === 'time' || config.run_by === 'goal'">
         还受整个清单的最长用时和云游戏时长限制。任务剩余不足 6 分钟时不再匹配。
       </p>
-      <p v-if="config.mode === 'dividend'">
-        只进免费的海贝场，首轮放弃后等分红。对手盈利时可能没有奖励。
-      </p>
+      <template v-if="config.mode === 'dividend'">
+        <NCheckbox
+          :checked="fixedDividend"
+          @update:checked="on => config = changeDividendBid(config, on)"
+        >海贝场每轮固定出价 10,000</NCheckbox>
+        <p v-if="fixedDividend">
+          海贝场免门票，成交后实际扣款 10,000。未中标可能分红，也可能没有奖励。
+          中标后仅在红品合计低于 50 万且未见保护品时随非红品一起出售。
+        </p>
+        <p v-else>只进免费的海贝场，首轮放弃后等分红。对手盈利时可能没有奖励。</p>
+        <NCheckbox v-if="fixedDividend"
+          :checked="config.clean_full_warehouse === true"
+          @update:checked="toggleWarehouse"
+        >开局和收尾逐件出售仓库中 5、4、3 档普通红品（含旧库存）</NCheckbox>
+        <p v-if="fixedDividend && config.clean_full_warehouse" class="note">
+          保护 7 档大红、锁定品和展柜物品。储钱小哼按 500,001 单独核验。出售无法撤回。
+        </p>
+      </template>
       <p v-else>
         {{ config.venue || '真珠场' }} · 帮手 {{ biddingHelper(config) }} ·
         {{
@@ -174,6 +203,9 @@ function toggleLimit(key: LimitKey, value: number | null) {
           config.mode === 'red' ? '优先竞得红品，余额可能下降' : '以金贝铢净入账为目标，中标仍可能亏损'
         }}。
       </p>
+      <NCheckbox :checked="!!config.collect_showcase"
+        @update:checked="on => config.collect_showcase = on || undefined"
+      >首局前领取展览柜收益</NCheckbox>
       <template v-if="paid">
         <label>中标后如何处理红品
           <NSelect
@@ -194,7 +226,7 @@ function toggleLimit(key: LimitKey, value: number | null) {
           >低价普通红品自动整批出售</NCheckbox>
           <p v-if="config.auto_sell_low_red" class="note">
             无论盈亏，仅当本局红品合计严格低于 {{ directSaleLimit(config)?.toLocaleString('zh-CN') }} 金贝铢且完整核实无保护品时，结算整批出售。
-            直卖上限为 50 万。混有高价品、永恒之心、碧波天垂、烟云盏、古旧手提箱或识别不全时，保留本局全部红品。
+            直卖上限为 50 万。混有 7 档大红或识别不全时，保留本局全部红品。
           </p>
           <label v-if="config.auto_sell_low_red || config.clean_full_warehouse">
             {{ config.auto_sell_low_red ? (config.clean_full_warehouse ? '直卖合计与仓库单价门槛' : '直卖红品合计门槛') : '仓库单价门槛' }}
@@ -211,6 +243,10 @@ function toggleLimit(key: LimitKey, value: number | null) {
             @update:checked="toggleWarehouse"
           >允许出售仓库中可售的低价藏品（含旧库存）</NCheckbox>
           <template v-if="config.clean_full_warehouse">
+            <NCheckbox
+              :checked="config.red_sell_below === ordinaryRedLimit"
+              @update:checked="on => config.red_sell_below = on ? ordinaryRedLimit : defaultSellBelow"
+            >覆盖 5、4、3 档普通红品（含单价 500,001 的储钱小哼）</NCheckbox>
             <NCheckbox :checked="!!config.warehouse_on_demand" @update:checked="toggleDemand">
               按需清理 · 仓位告警或现金不足才进仓，达标即停
             </NCheckbox>
@@ -224,6 +260,10 @@ function toggleLimit(key: LimitKey, value: number | null) {
               @update:checked="on => config.warehouse_nonred_first = on || undefined"
             >{{ config.warehouse_on_demand ? '清理时先卖非红，再卖低价红品' : '开局立即清仓，每次先卖非红再卖低价红品（含旧库存）' }}</NCheckbox>
             <NCheckbox v-if="!config.warehouse_on_demand"
+              :checked="!!config.warehouse_clean_at_start"
+              @update:checked="on => config.warehouse_clean_at_start = on || undefined"
+            >开局先清理低价红品（含旧库存）</NCheckbox>
+            <NCheckbox v-if="!config.warehouse_on_demand"
               :checked="config.warehouse_clean_every != null"
               @update:checked="(on) => (config.warehouse_clean_every = on ? 20 : null)"
             >定期卖出全部可售低价红品（含旧库存）</NCheckbox>
@@ -232,6 +272,9 @@ function toggleLimit(key: LimitKey, value: number | null) {
               @update:checked="on => config.warehouse_clean_at_end = on || undefined"
             >正常结束时再清理一次低价藏品（含旧库存）</NCheckbox>
             <p v-if="config.warehouse_clean_at_end" class="note">
+              <template v-if="config.auto_sell_low_red">
+                余额低于入场门槛时，清仓到账后会复核预算和时限。条件允许才回原会场续跑。
+              </template>
               末局已定期清理、手动取消、出现额外回款或任务剩余不足 6 分钟时跳过收尾清理。
             </p>
             <label v-if="config.warehouse_clean_every != null">清理间隔
@@ -261,18 +304,20 @@ function toggleLimit(key: LimitKey, value: number | null) {
                 开局及每累计 3 次中标留仓检查一次。仓位不足、收到仓位提示或达到定期间隔时，卖完全部可售品，定期清理包含最后一局。
               </template>
               只卖单价严格低于门槛的普通藏品，包括旧库存。默认仅清理红品。勾选先卖非红后，白至金色也逐件核价。各组先看占格多的，同档原位复核并出售。
-              出售无法撤回。保护永恒之心、碧波天垂、古旧手提箱、烟云盏、锁定品和展柜物品。核对不清时暂停。
+              出售无法撤回。保护全部 7 档大红、其他高价值品、锁定品和展柜物品。单件核价不清时跳过。
             </p>
-            <p v-if="(config.red_sell_below ?? 0) > 1300000">为防漏识别，1×1 达 130 万、2×2 达 1,100 万的红品仍会保留。</p>
+            <p v-if="(config.red_sell_below ?? 0) > 500000">
+              单价达到 50 万仍保留，只有名称、单价和 5×5 占格均已核实的储钱小哼可按门槛逐件出售。
+            </p>
           </template>
         </template>
         <p v-else-if="config.red_policy === 'sell_all'" class="note">
-          将出售本局全部藏品，包括永恒之心和碧波天垂。红品入库目标已关闭。
+          红品合计低于 50 万且完整核实无保护品时一起出售。其余情况仅卖非红品。红品入库目标已关闭。
         </p>
         <p v-else>
-          本局红品合计达到 {{ (config.protect_red_min ?? defaults.protect_red_min).toLocaleString('zh-CN') }} 金贝铢，或发现永恒之心、碧波天垂时，保留全部红品。低于门槛且核实无目标时含红全卖，时间紧或件数不明时保留红品。
+          本局红品合计达到 {{ Math.min(config.protect_red_min ?? defaults.protect_red_min, 500000).toLocaleString('zh-CN') }} 金贝铢，或发现保护品时，保留全部红品。低于门槛且核实无目标时含红全卖，时间紧或件数不明时保留红品。
         </p>
-        <p v-if="config.red_policy !== 'sell_all'" class="note">
+        <p class="note">
           请预留仓位。退厅时游戏可能自动折现红品。发现额外回款会暂停留红匹配。
         </p>
         <p v-if="config.venue !== '珊瑚场'" class="note">
@@ -283,7 +328,7 @@ function toggleLimit(key: LimitKey, value: number | null) {
         <summary>高级设置与提前停止</summary>
         <p v-if="paid">
           前四轮需超过第二高价的 2、1.6、1.3、1.1 倍，第五轮价高者得。
-          普通仓按自己的盘面出价，只有确认永恒之心或碧波天垂后才参考对手。预算和余额下限始终生效。
+          只按本方盘面和可用预算出价，确认大货也不跟价。付费场余额下限在下一局匹配前检查。
         </p>
         <p v-if="paid">
           首轮防守参考额含门票与耗材。
@@ -297,7 +342,8 @@ function toggleLimit(key: LimitKey, value: number | null) {
         </div>
         <template v-if="paid">
           <p v-if="xiaozhiRed(config)">
-            相似盘只取本账号已结算的小吱真珠场对局，样本不足时按本局估价。普通仓不跟价，第四、五轮估价停涨时减少未揭部分的预算。
+            按本局估价、红金件数和已读行数判断未揭价值。首两轮核实烟云盏或古旧手提箱时提前按本方估值争取。
+            第四、五轮估价停涨时减少未揭部分的预算。
           </p>
           <p v-else-if="pearlRed">
             反复只读到前 16 行且估价偏低时减少加价。核实更多行并见到多件红品时提高竞争力。普通仓不跟随对手出价。
@@ -324,7 +370,7 @@ function toggleLimit(key: LimitKey, value: number | null) {
                 v-model:value="config[item.key]"
                 :placeholder="'默认 ' + defaults[item.key].toLocaleString('zh-CN')"
                 :min="item.key === 'defense_bid' ? 1 : 0"
-                :max="999999999"
+                :max="item.key === 'protect_red_min' ? 500000 : 999999999"
                 :precision="0"
                 :show-button="false"
                 clearable
@@ -338,7 +384,7 @@ function toggleLimit(key: LimitKey, value: number | null) {
         </NCheckbox>
         <p v-if="canScout && config.red_scout">
           首轮鉴定和报价已核实，首轮滚动或次轮首屏见红、次轮估价低于百万且时间充足时，再用超级品鉴仪器，额外消耗 10,000。
-          确认永恒之心或碧波天垂后按预算上限争取。仅确认碧波、落后且未自定义加价时，至少按已揭估价的 95% 计算预算，再扣成本并应用资金限制，可能买贵。
+          确认永恒之心或碧波天垂后按本方预算上限争取，可能买贵。
         </p>
         <p v-if="paid && config.instruments !== 'off'">
           适用于已装备的「超级品鉴仪器组」，首轮按需使用一次超级鉴定仪器。{{
@@ -350,7 +396,8 @@ function toggleLimit(key: LimitKey, value: number | null) {
         <p>任一条件达到后停止匹配。余额以大厅的金贝铢为准，已入场会先完成本局。</p>
         <div
           v-for="limit in limits.filter((item) =>
-            (!item.paid || paid) && (item.key !== 'red_target' || config.red_policy !== 'sell_all')
+            (!item.paid || paid || (fixedDividend && item.key === 'spend_limit')) &&
+            (item.key !== 'red_target' || config.red_policy !== 'sell_all')
           )"
           :key="limit.key"
           class="limit-row"
@@ -363,7 +410,7 @@ function toggleLimit(key: LimitKey, value: number | null) {
           <NInputNumber
             v-if="config[limit.key] != null"
             :value="config[limit.key]"
-            :min="limit.key === 'spend_limit' ? fee + 1 : limit.min"
+            :min="limit.key === 'spend_limit' ? (fixedDividend ? dividendBid : fee + 1) : limit.min"
             :max="limit.max || 999999999"
             :precision="0"
             :show-button="false"

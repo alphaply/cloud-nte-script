@@ -1,7 +1,46 @@
 import { describe, expect, it } from 'vitest'
-import { auctionModes, newAuctionSettings, auctionSummary, biddingHelper, changeAuctionAssistant, changeAuctionMode, changeRedPolicy, redPolicyLabel, strategyDefaults, xiaozhiRed } from './auction'
+import { auctionModes, newAuctionSettings, auctionSummary, biddingHelper, changeAuctionAssistant, changeAuctionMode, changeDividendBid, changeRedPolicy, ordinaryRedLimit, redPolicyLabel, strategyDefaults, xiaozhiRed } from './auction'
 
 describe('即刻落槌模式', () => {
+  it('海贝场需显式选择一万，撤销时收回库存权限并保留单独选择的展柜收益', () => {
+    const free = newAuctionSettings()
+    expect(free.dividend_bid).toBeUndefined()
+    expect(auctionSummary(free)).toContain('不出价')
+    const bid = changeDividendBid(free, true)
+    expect(bid).toMatchObject({ mode: 'dividend', dividend_bid: 10_000, spend_limit: null })
+    expect(auctionSummary(bid)).toContain('每轮固定出价 10,000，成交扣款')
+    const selected = {
+      ...bid, collect_showcase: true, clean_full_warehouse: true, red_sell_below: ordinaryRedLimit,
+      warehouse_clean_at_start: true, warehouse_clean_at_end: true, spend_limit: 20_000,
+    }
+    const summary = auctionSummary(selected)
+    for (const text of ['开局领取展柜收益', '含旧库存', '收尾清理', '累计上限 20,000'])
+      expect(summary).toContain(text)
+    const off = changeDividendBid(selected, false)
+    expect(off).toMatchObject({ mode: 'dividend', spend_limit: 0, collect_showcase: true })
+    for (const key of ['dividend_bid', 'clean_full_warehouse', 'warehouse_clean_at_start', 'warehouse_clean_at_end'])
+      expect(off).not.toHaveProperty(key)
+    const paid = changeAuctionMode('red', selected)
+    expect(paid.dividend_bid).toBeUndefined()
+    expect(paid.clean_full_warehouse).toBeFalsy()
+    expect(changeDividendBid(paid, true)).toBe(paid)
+  })
+
+  it('开局逐件清理只在已授权的非按需计划间保留，整批直卖仍限制为五十万以下', () => {
+    const plan = {
+      ...changeAuctionMode('red'), clean_full_warehouse: true, warehouse_clean_at_start: true,
+      auto_sell_low_red: true, red_sell_below: ordinaryRedLimit,
+    }
+    expect(ordinaryRedLimit).toBe(500_002)
+    expect(auctionSummary(plan)).toContain('红品合计低于 500,000')
+    expect(auctionSummary(plan)).toContain('单价低于 500,002')
+    expect(changeAuctionMode('profit', plan).warehouse_clean_at_start).toBe(true)
+    expect(changeAuctionMode('profit', { ...plan, warehouse_on_demand: true }).warehouse_clean_at_start).toBeUndefined()
+    expect(changeRedPolicy(plan, 'protect').warehouse_clean_at_start).toBeUndefined()
+    expect(auctionSummary({ mode: 'red', red_policy: 'protect', protect_red_min: 1_000_000 }))
+      .toContain('留红门槛 500,000')
+  })
+
   it('真珠场可指定小吱稳健争红，保留原自动帮手和仪器授权', () => {
     const original = changeAuctionMode('red')
     expect(biddingHelper(original)).toBe('哈尼娅')
@@ -141,7 +180,7 @@ describe('即刻落槌模式', () => {
       expect(free).not.toHaveProperty(field)
     expect(auctionSummary(free)).not.toContain('补充')
   })
-  it.each(['profit', 'red'])('%s 新建时默认留红，明确全卖才清除红品目标', (mode) => {
+  it.each(['profit', 'red'])('%s 新建时默认留红，选择出售普通藏品才清除红品目标', (mode) => {
     const selected = changeAuctionMode(mode)
     expect(selected.red_policy).toBe('keep_all')
     expect(selected.red_sell_below).toBe(400000)
@@ -160,7 +199,7 @@ describe('即刻落槌模式', () => {
     const sell = changeRedPolicy(keep, 'sell_all')
     expect(sell.red_target).toBeNull()
     expect(sell.run_by).toBe('matches')
-    expect(auctionSummary(sell)).toContain('全部出售（含红）')
+    expect(auctionSummary(sell)).toContain('出售普通藏品（保留大红）')
     expect(changeRedPolicy({ ...keep, balance_floor: 0 }, 'sell_all').run_by).toBe('goal')
     expect(changeAuctionMode(mode === 'red' ? 'profit' : 'red', sell).red_policy).toBe('protect')
   })

@@ -124,6 +124,7 @@ type Recent = {
   red_checked_values?: number[]
   red_check?: 'protected' | 'high' | 'unverified' | 'low' | null
   red_value?: number
+  retained_tier_seven?: string[]
   history_verified?: boolean
   aborted?: boolean
   cash_change: number
@@ -173,6 +174,15 @@ const props = defineProps<{
 }>()
 const data = ref<Data>()
 function strategyLabel(ruleset?: string) {
+  if (ruleset === 'dividend-10k') return '每轮固定出价 10,000'
+  if (ruleset === 'pearl-26') return '真珠场小吱稳健争红 26'
+  if (ruleset === 'pearl-25') return '真珠场小吱稳健争红 25'
+  if (ruleset === 'pearl-24') return '真珠场小吱稳健争红 24'
+  if (ruleset === 'pearl-23') return '真珠场小吱稳健争红 23'
+  if (ruleset === 'pearl-22') return '真珠场小吱稳健争红 22'
+  if (ruleset === 'pearl-21') return '真珠场红品优先 21'
+  if (ruleset === 'pearl-20') return '真珠场盘面估价 20'
+  if (ruleset === 'coral-6') return '珊瑚场盘面估价 6'
   if (ruleset === 'pearl-19') return '真珠场小吱稳健争红 19'
   if (ruleset === 'pearl-18') return '真珠场红品优先 18'
   if (ruleset === 'pearl-17') return '真珠场盘面估价 17'
@@ -290,7 +300,7 @@ function stamp(ended: number) {
     >。
     金额待核实，暂不计入统计。若任务已中断，请先核对竞拍历史、余额与库存。系统会暂停新匹配，避免重复扣款。
   </NAlert>
-  <NAlert v-if="data?.warehouse_sales?.count" type="info" title="满仓出售记录">
+  <NAlert v-if="data?.warehouse_sales?.count" type="info" title="仓库出售记录">
     已出售 {{ data.warehouse_sales.count }} 件，回款 {{ n(data.warehouse_sales.credit) }}。仓库回款单列，不计入对局收益。
     <div v-for="sale in data.warehouse_sales.recent" :key="sale.ended">
       {{ stamp(sale.ended) }} · {{ sale.name }} · +{{ n(sale.price) }}
@@ -403,7 +413,7 @@ function stamp(ended: number) {
           <tr v-for="(g, i) in data.groups" :key="i">
             <td>
               {{ g.venue }} · {{ modes[g.mode] || '旧版竞价' }}
-              <small v-if="g.mode === 'profit' || g.mode === 'red'">{{
+              <small v-if="g.ruleset || g.mode === 'profit' || g.mode === 'red'">{{
                 strategyLabel(g.ruleset)
               }}</small>
             </td>
@@ -438,7 +448,7 @@ function stamp(ended: number) {
       中标率和有效报价率按竞价模式已核账局数计算，包含放弃局。每小时净入账按余额变化和对局总时长计算，包含门票、补全、实付、出售和分红。中标局净入账只算中标的对局。
     </p>
     <p>
-      盈亏比是平均盈利除以平均亏损绝对值，分别按单局金贝铢变化和经济净收益计算。经济净收益包括留存藏品估值，仪器按消耗计价。留红估值只计已核实出售非红藏品的付费中标局。缺少数据时显示「—」。
+      盈亏比是平均盈利除以平均亏损绝对值，分别按单局金贝铢变化和经济净收益计算。经济净收益包括留存藏品估值，仪器按消耗计价。留红估值计入付费场和海贝场固定出价的中标局，需核实非红藏品出售和红品留仓。缺少数据时显示「—」。
     </p>
     <h4 v-if="data.rounds.length">回合表现</h4>
     <div class="turns">
@@ -474,7 +484,8 @@ function stamp(ended: number) {
         {{ r.lot }} · {{ r.assistant || '未指定帮手' }} · {{ n(r.duration, ' 秒') }} ·
         {{ r.skip_sent ? '已跳过动画' : '未跳过动画' }} · {{ r.instruments?.join('、') || '未用仪器' }} ·
         耗材 {{ n(r.instrument_cost)
-        }}<span v-if="['profit', 'red'].includes(r.mode)"> · {{ strategyLabel(r.ruleset) }} · {{ redPolicyLabel(r.red_policy, r.red_sell_below, r.warehouse_min_free, r.warehouse_on_demand, r.direct_sale_limit, r.warehouse_clean_at_end) }}</span>
+        }}<span v-if="r.ruleset === 'dividend-10k'"> · {{ strategyLabel(r.ruleset) }}</span>
+        <span v-else-if="['profit', 'red'].includes(r.mode)"> · {{ strategyLabel(r.ruleset) }} · {{ redPolicyLabel(r.red_policy, r.red_sell_below, r.warehouse_min_free, r.warehouse_on_demand, r.direct_sale_limit, r.warehouse_clean_at_end) }}</span>
       </p>
       <p>
         成交 {{ n(r.sale_price) }} · 仓值 {{ n(r.actual_value) }} · 结算可见红品 {{ n(r.visible_red) }} ·
@@ -497,6 +508,7 @@ function stamp(ended: number) {
         <span v-if="r.red_sold_values?.length"> · 旧版结算按单价批售 {{ r.red_sold_values.length }} 件红品（{{ r.red_sold_values.map(v => n(v)).join('、') }}）</span>
         <span v-if="r.return_credit"> · 退厅额外回款 {{ n(r.return_credit) }}（已计入出售）</span>
         <span v-if="r.sale_policy === 'no_red'"> · 本局无红品</span>
+        <span v-if="r.retained_tier_seven?.length"> · 已留仓 7 档 {{ r.retained_tier_seven.join('、') }}</span>
         <span v-if="r.history_verified"> · 已用竞拍历史核账</span>
       </p>
       <p v-if="r.closing">

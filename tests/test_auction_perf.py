@@ -225,8 +225,11 @@ async def test_controls_tap_skips_double_checkpoint_and_uses_fast_digit_timing(m
     game.checkpoint.assert_awaited_once()
 
 
+@pytest.mark.parametrize(
+    "plan", [AuctionConfig(mode="red"), AuctionConfig(mode="dividend", dividend_bid=10_000)]
+)
 async def test_opening_and_post_reveal_probes_exit_immediately_on_controls_or_alerts(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, plan
 ):
     monkeypatch.setattr(session_mod.asyncio, "sleep", AsyncMock())
     ctx = SimpleNamespace(
@@ -240,7 +243,7 @@ async def test_opening_and_post_reveal_probes_exit_immediately_on_controls_or_al
         frame=AsyncMock(side_effect=frames),
         texts=AsyncMock(),
     )
-    sess = session_mod.AuctionSession(game, AuctionConfig(mode="red"))
+    sess = session_mod.AuctionSession(game, plan)
 
     # Opening probe exits as soon as board controls become visible without full OCR.
     monkeypatch.setattr(session_mod, "board_controls_visible", lambda f: f.video_frames == 3)

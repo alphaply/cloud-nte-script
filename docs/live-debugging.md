@@ -25,6 +25,8 @@ uv run python scripts/inspect_game_ui.py --data-dir .data --no-open
 
 默认启用常驻交互、跳过基础按键探测、入场后在可确认的安全场景停留并打开诊断台。旧 `--interactive --skip-basics --pause-on-ready --control` 仍可用。`--no-open` 等同 `--control-url-only`，`--view-only` 不创建控制入口，`--viewer-url-only` 等同 `--view-only --no-open`（使用 `CLOUD_NTE_VIEWER_PORT`）。仅用户明确要求操作原始游戏窗口时用 `--headed`。
 
+命令行诊断可显式指定 `--account-id <账号 ID> --retry-account-in-use`。仅在明确收到异地登录提示时关闭原会话，释放键鼠和诊断锁，等待 600 秒后按原账号重新登录。限时会话继续沿用最初截止时间。重新读取本次 `viewer.json`，核对画面、历史和余额后再选起始步骤，不重放上一轮输入。普通断流或登录凭据失效不会触发此重登。
+
 ## 观看与手动接管
 
 从 WebUI 启动会自动进入本次控制页面。命令行联调时立即读取本次 `<数据目录>/game-inspection/viewer.json`，只向当前操作者提供 `console_url`。核对新画面、账号和启动日志，勿以旧链接或容器健康标识判断连接。

@@ -34,6 +34,7 @@ ASSISTANTS = (
 )
 DEFAULT_RED_SELL_BELOW = 400_000
 RED_THRESHOLD = 500_000  # Cheapest protected keepsake (烟云盏). Never bulk-sell at this value.
+DIVIDEND_BID = 10_000
 MAX_AMOUNT = 999_999_999  # Local parsing guard, not a claimed in-game limit.
 
 
@@ -89,6 +90,11 @@ class AuctionConfig(StrictModel):
     )
     # A limit alone never authorizes live inputs.
     mode: Literal["observe", "dividend", "profit", "red", "bargain", "progressive"] = "observe"
+    # Existing zero-spend plans must never start buying lots on upgrade.
+    dividend_bid: int | None = Field(
+        default=None, strict=True, ge=DIVIDEND_BID, le=DIVIDEND_BID, exclude_if=_unset
+    )
+    collect_showcase: bool | None = Field(default=None, strict=True, exclude_if=_unset)
     run_by: Literal["matches", "time", "goal"] = "matches"
     max_matches: int = Field(default=1, strict=True, ge=1, le=999)
     minutes: int = Field(default=30, strict=True, ge=1, le=420)
@@ -98,6 +104,7 @@ class AuctionConfig(StrictModel):
     red_policy: Literal["protect", "keep_all", "sell_loss", "sell_all"] = "protect"
     red_sell_below: int = Field(default=DEFAULT_RED_SELL_BELOW, strict=True, ge=1, le=MAX_AMOUNT)
     clean_full_warehouse: bool = Field(default=False, strict=True)
+    warehouse_clean_at_start: bool | None = Field(default=None, strict=True, exclude_if=_unset)
     warehouse_on_demand: bool | None = Field(default=None, strict=True, exclude_if=_unset)
     warehouse_nonred_first: bool | None = Field(default=None, strict=True, exclude_if=_unset)
     warehouse_clean_every: int | None = Field(
@@ -132,6 +139,12 @@ class AuctionConfig(StrictModel):
         return self.mode == "red" and self.hall == "真珠场" and self.helper == "小吱"
 
     @property
+    def allows_warehouse(self) -> bool:
+        return (self.mode == "dividend" and self.dividend_bid == DIVIDEND_BID) or (
+            self.mode in LIVE_MODES and self.red_policy in ("keep_all", "sell_loss")
+        )
+
+    @property
     def direct_sale_limit(self) -> int | None:
         if not self.auto_sell_low_red or self.red_policy not in ("keep_all", "sell_loss"):
             return None
@@ -147,8 +160,17 @@ class AuctionConfig(StrictModel):
 
     @model_validator(mode="after")
     def validate_budget(self):
-        if self.mode == "dividend" and self.spend_limit:
+        if self.dividend_bid is not None:
+            if self.mode != "dividend":
+                raise ValueError("只有无本分红可设置固定出价")
+            if "spend_limit" not in self.model_fields_set:
+                self.spend_limit = None
+            if self.spend_limit is not None and self.spend_limit < DIVIDEND_BID:
+                raise ValueError("固定出价需允许至少 10,000 金贝铢成交支出")
+        elif self.mode == "dividend" and self.spend_limit:
             raise ValueError("免费分红不允许设置正数预算")
+        if self.collect_showcase and self.mode not in (*LIVE_MODES, "dividend"):
+            raise ValueError("只有分红或付费场可在开局前领取展柜收益")
         if self.mode in LEGACY_MODES and (self.spend_limit or 0) < 1000:
             raise ValueError("本次竞价的累计支出上限至少为 1000 金贝铢")
         if self.warehouse_on_demand and (
@@ -157,21 +179,19 @@ class AuctionConfig(StrictModel):
             raise ValueError("按需清理需启用仓库清理，并关闭定期清理")
         if self.warehouse_clean_every is not None and not self.clean_full_warehouse:
             raise ValueError("定期清理需启用仓库清理")
-        if self.warehouse_clean_at_end and (
+        if (self.warehouse_clean_at_start or self.warehouse_clean_at_end) and (
             not self.clean_full_warehouse or self.warehouse_on_demand
         ):
-            raise ValueError("收尾清理需启用仓库清理，并关闭按需清理")
+            raise ValueError("开局或收尾清理需启用仓库清理，并关闭按需清理")
         if self.warehouse_nonred_first and not self.clean_full_warehouse:
             raise ValueError("先清理非红品需启用仓库清理")
         if self.warehouse_min_free > 1 and not self.clean_full_warehouse:
             raise ValueError("只有启用仓库清理才能预留仓位")
-        if self.clean_full_warehouse and (
-            self.mode not in LIVE_MODES or self.red_policy not in ("keep_all", "sell_loss")
-        ):
-            raise ValueError("仓位清理仅适用于付费场保留全部红品或买贵时出售普通红品")
+        if self.clean_full_warehouse and not self.allows_warehouse:
+            raise ValueError("仓位清理仅适用于固定出价分红或付费场留红模式")
         if self.mode in LIVE_MODES:
             if self.red_policy == "sell_all" and self.red_target:
-                raise ValueError("全部出售（含红）不能同时设置红品入库目标")
+                raise ValueError("出售普通藏品时不能同时设置红品入库目标")
             if self.mode == "red" and "instruments" not in self.model_fields_set:
                 # The explicit 小吱 red strategy is item-first. Keep the
                 # equipped kit usable across a long batch by refilling the

@@ -33,6 +33,7 @@ from cloud_nte.game.modules.auction.evidence import (
     visible_red,
 )
 from cloud_nte.game.modules.auction.history import history_result, read_history
+from cloud_nte.game.modules.auction.items import retained_tier_seven
 from cloud_nte.game.modules.auction.ledger import STORAGE_WARNING, SessionBook, require
 from cloud_nte.game.modules.auction.loadout import (
     TOOLS,
@@ -143,6 +144,11 @@ class AuctionSession:
         self.last_phase = None
         self.entered_at = None
 
+    @property
+    def bidding(self):
+        """Use the verified keypad and sale path for opt-in free-hall bids too."""
+        return self.paid or bool(self.settings.dividend_bid)
+
     def report(self, message, **details):
         self.game.ctx.emit(
             {
@@ -169,7 +175,7 @@ class AuctionSession:
         warehouse_wait=None,
     ):
         started = time.monotonic()
-        grids = [] if self.grid_dir is not None or self.paid else None
+        grids = [] if self.grid_dir is not None or self.bidding else None
         # Passive transitions share their outer poll budget. Settlement is
         # bounded by the enclosing timeout and six consecutive reads.
         # Allow four passive rechecks by default. Amount echoes never retry.
@@ -269,7 +275,9 @@ class AuctionSession:
         if screen.phase == "bidding":
             self.bid_timing.observe_board(time.monotonic() - started)
         self.bid_grids = tuple(grids) if self.paid and screen.phase == "bidding" else ()
-        self.settlement_grids = tuple(grids) if self.paid and screen.phase == "settlement" else ()
+        self.settlement_grids = (
+            tuple(grids) if self.bidding and screen.phase == "settlement" else ()
+        )
         if self.grid_dir is not None:
             self.log.save_grids(self.grid_dir, screen, pair, grids)
         self.log.panel(screen, pair)
@@ -305,9 +313,40 @@ class AuctionSession:
         return screen, pair
 
     async def read_keypad(self):
-        screen, pair = await self.read(
-            keypad=True, scene="echo" if self.last_phase == "cleared" else None
-        )
+        echo = self.last_phase == "cleared"
+        screen, pair = await self.read(keypad=True, scene="echo" if echo else None)
+        # read_pair discards a local echo without independent amount glyphs.
+        # Read one new local pair, keeping any actual prior reading as a veto.
+        if (
+            echo
+            and screen.phase == "unknown"
+            and all(
+                s.cropped
+                and s.numbers
+                and s.numbers.get("wallet")
+                and s.numbers.get("estimate") is not None
+                for s in pair
+            )
+            and any(not s.hits and not s.numbers.get("amount") for s in pair)
+        ):
+            previous = pair
+            self.log.write("keypad_echo_recheck", frames=[s.video_frames for s in previous])
+            screen, pair = await self.read(keypad=True, scene="echo")
+            require(
+                screen.phase == "editing"
+                and fresh_pair(previous, pair)
+                and all(
+                    s.cropped and (s.numbers or {}).get("amount") == screen.entered for s in pair
+                )
+                and all(
+                    s.numbers["wallet"] == screen.assets
+                    and s.numbers.get("estimate") == screen.estimate
+                    and s.numbers.get("amount", screen.entered) == screen.entered
+                    and (not s.hits or classify_pair(s, pair[-1]) == screen)
+                    for s in previous
+                ),
+                "键盘金额字形缺读后未核实同一报价，未重复输入",
+            )
         if screen.phase == "bidding":
             left = max(0, screen.seconds + pair[-1].captured_at - time.monotonic())
             self.report(f"第 {screen.round_no} 轮 · 仍在竞拍盘面，键盘未打开，剩余约 {left:.0f} 秒")
@@ -469,7 +508,7 @@ class AuctionSession:
 
     async def collect_income(self, hall):
         """Keep exhibition income separate from both auction results and stock sales."""
-        self.report(f"{self.venue}开局前余额 {hall.assets:,}，正在核对展览柜收益")
+        self.report(f"开局前余额 {hall.assets:,}，正在核对展览柜收益")
         try:
             result = await claim_lobby_income(self.game, expected_assets=hall.assets)
         except TaskError as error:
@@ -512,15 +551,19 @@ class AuctionSession:
         if hall.venue == venue:
             return hall, pair
         selector = (0.87, 0.60, 0.09, 0.07)
-        await self.controls.button(pair, selector, "选择会场")
+        await self.controls.button(pair, selector, "选择会场", deliberate=True)
         previous = None
-        for attempt in range(3):
+        reopened = False
+        # After a warehouse return one pair may still show the transition.
+        # Reopen once only after two consecutive unchanged full lobbies.
+        for attempt in range(5):
             cards, pair = await self.read()
             if cards.phase != "unknown" and cards != hall:
                 break
-            if attempt == 1 and hall.phase == "lobby" and previous == cards == hall:
+            if not reopened and attempt < 4 and hall.phase == "lobby" and previous == cards == hall:
                 await self.controls.button(pair, selector, "选择会场", deliberate=True)
-            elif attempt < 2:
+                reopened = True
+            elif attempt < 4:
                 await asyncio.sleep(0.4)
             previous = cards
         require(cards.phase == "venues", "未确认三张会场卡片")
@@ -620,7 +663,7 @@ class AuctionSession:
 
     async def _probe_post_reveal(self, round_no):
         """After our own reveal is verified, wait lightly for the next board or skip button."""
-        if not (self.paid and isinstance(getattr(self.game, "vision", None), Vision)):
+        if not (self.bidding and isinstance(getattr(self.game, "vision", None), Vision)):
             return None
         limit = 3.5 if round_no >= 5 else 5.0
         started = time.monotonic()
@@ -843,7 +886,7 @@ class AuctionSession:
             began = pair[0].captured_at
             ready_at = time.monotonic()
             timing = {"read": round(1000 * max(0, ready_at - began))}
-            if self.paid:
+            if self.bidding:
                 self.log.rounds[board.round_no]["timing_ms"] = timing
             reds = visible_red(pair)
             tool = self.timed_tool(board, pair, reds)
@@ -881,7 +924,9 @@ class AuctionSession:
                 if tool:
                     turn["after_tool_red"] = reds
                 scan_start = time.monotonic()
-                inspected = await inspect_bid(self, board, pair)
+                inspected = await inspect_bid(
+                    self, board, pair, keepsakes=self.settings.xiaozhi_red
+                )
                 timing["scan"] = round(1000 * (time.monotonic() - scan_start))
                 if inspected is None:
                     turn["reason"] = "滚动后未核实原轮次和盘面位置"
@@ -894,12 +939,16 @@ class AuctionSession:
                 instrument_cost += TOOLS[self.pending_tool[0]]
             if instrument_cost:
                 turn["instrument_cost"] = instrument_cost
-            if self.paid:
+            if self.bidding:
                 turn["available"] = spendable(self.settings, board.assets, self.spent)
             gold = visible_gold(pair)
             if turn.get("scanned_rows") or self.settings.red_scout or self.market is not None:
                 turn.update(visible_red=reds, visible_gold=gold)
-            targets = confirmed_targets(pair, board.estimate) if self.paid else ()
+            targets = (
+                confirmed_targets(pair, board.estimate, keepsakes=self.settings.xiaozhi_red)
+                if self.paid
+                else ()
+            )
             if targets:
                 turn["targets"] = targets
 
@@ -945,19 +994,21 @@ class AuctionSession:
 
             offer = quote(board)
             price = offer.amount
-            if board.seconds < (12 if self.paid else 16):
+            if board.seconds < (12 if self.bidding else 16):
                 turn["reason"] = "倒计时不足，未操作"
                 self.log.write("wait", round_no=board.round_no, reason="倒计时不足")
                 self.report("倒计时不足，不操作键盘或确认框，只等待结算")
                 break
-            if not price or (not self.paid and (board.field == "紧迫危机" or board.seconds < 26)):
+            if not price or (
+                not self.bidding and (board.field == "紧迫危机" or board.seconds < 26)
+            ):
                 self.log.write("withdraw_intent", round_no=board.round_no, estimate=board.estimate)
                 self.book.reserve(index, board.round_no, 0)
                 self.pending = 0
                 await self.withdraw(board, pair)
                 break
             detail = ""
-            if self.paid:
+            if self.bidding:
                 r = reds if reds is not None else "?"
                 g = gold if gold is not None else "?"
                 board_end = pair[-1].captured_at + board.seconds
@@ -974,7 +1025,7 @@ class AuctionSession:
                 round_no=board.round_no,
                 suggested_bid=price,
             )
-            if self.paid:
+            if self.bidding:
                 require(
                     price <= spendable(self.settings, board.assets, self.spent),
                     "出价超过实际可用额度",
@@ -1012,18 +1063,24 @@ class AuctionSession:
             bid_started = time.monotonic()
             rechecks = self.controls.frame_rechecks
             try:
-                _, pair, deadline = await fill_price(
+                echo, pair, deadline = await fill_price(
                     self.controls,
                     self.read_keypad,
                     board,
                     pair,
                     price,
-                    compact=self.paid,
-                    reprice=reprice if self.paid else None,
+                    compact=self.bidding,
+                    reprice=reprice if self.bidding else None,
+                    fixed_dividend=bool(self.settings.dividend_bid),
                 )
+                if self.settings.dividend_bid and (echo.estimate or 0) > board.estimate:
+                    turn["echo_estimate"] = echo.estimate
+                    self.log.write(
+                        "fixed_echo_reveal", round_no=board.round_no, estimate=echo.estimate
+                    )
             except TaskError as error:
                 if (
-                    not self.paid
+                    not self.bidding
                     or error.code != "auction_unconfirmed"
                     or self.last_phase == "blocked"
                 ):
@@ -1058,15 +1115,15 @@ class AuctionSession:
                 (0.62, 0.86, 0.14, 0.065),
                 "确认出价",
                 deadline=deadline,
-                settle=0.55 if self.paid else 0.8,
-                deliberate=self.paid,
+                settle=0.55 if self.bidding else 0.8,
+                deliberate=self.bidding,
             )
             sent_at = time.monotonic()
             turn["frame_rechecks"] = self.controls.frame_rechecks - rechecks
             elapsed = sent_at - bid_started
             self.bid_timing.submit = max(self.bid_timing.submit, elapsed)
             detail = ""
-            if self.paid:
+            if self.bidding:
                 # Include the earliest timer observed while editing the bid.
                 left = max(0, min(board_end, deadline + PAID_BID_MARGIN) - sent_at)
                 timing.update(
@@ -1079,7 +1136,7 @@ class AuctionSession:
                 "bid_sent",
                 round_no=board.round_no,
                 bid=price,
-                timing_ms=dict(timing) if self.paid else None,
+                timing_ms=dict(timing) if self.bidding else None,
             )
             self.log.rounds[board.round_no].update(bid=price, verified=False)
             bids.append(
@@ -1160,7 +1217,7 @@ class AuctionSession:
             need_rivals = (
                 self.paid
                 and board.field != "天黑了"
-                and (board.round_no == 5 or any(t.get("targets") for t in self.log.rounds.values()))
+                and board.round_no == 5
                 and len(bid.get("rivals", {})) < 3
             )
             if bid["verified"] and not need_rivals:
@@ -1171,7 +1228,7 @@ class AuctionSession:
                 scene=scene,
                 retries=islice(polls, 5) if bid["verified"] else None,
             )
-            if self.paid and current.phase == "lobby":
+            if self.bidding and current.phase == "lobby":
                 # A missed reveal is not proof of a loss. Let settle verify history.
                 self.end_panel = current, pair
                 return None
@@ -1225,7 +1282,7 @@ class AuctionSession:
                         turn["warning_recheck"] = True
                         self.report(f"高价提示待复读，{current.reason}，仅重新采样")
                     continue
-                elif not self.paid or board.round_no != bid["round_no"]:
+                elif not self.bidding or board.round_no != bid["round_no"]:
                     warning_closed = True
                     reason = "轮次或会场不符，不确认"
                 elif not _warning_ready(pair):
@@ -1294,7 +1351,7 @@ class AuctionSession:
                 continue
             stalled_warning = 0
             if (
-                self.paid
+                self.bidding
                 and current.phase == "editing"
                 and (current.round_no, current.seat_no, current.entered)
                 == (board.round_no, board.seat_no, bid["bid"])
@@ -1337,7 +1394,7 @@ class AuctionSession:
                     self.report("揭价时余额已变化，等待结算卡和大厅对账")
                     return None
             if (
-                self.paid
+                self.bidding
                 and not bid["verified"]
                 and current.phase == "waiting"
                 and (current.round_no, current.seat_no, current.assets)
@@ -1372,7 +1429,7 @@ class AuctionSession:
                 and current.round_no == board.round_no
                 and board.field != "天黑了"
                 # Do not wait on three other seats for ordinary pricing.
-                and (board.round_no == 5 or any(t.get("targets") for t in self.log.rounds.values()))
+                and board.round_no == 5
                 and len(bid.get("rivals", {})) < 3
             ):
                 prices = await watch_reveal(self.game, board.seat_no, bid["bid"])
@@ -1474,12 +1531,12 @@ class AuctionSession:
                     end, pair = await self.read(settling=True)
                 if end.phase == "lobby":
                     # submitted is session-wide. Only this lot's sent bids count.
-                    sent = self.paid and any(t.get("bid") for t in self.log.rounds.values())
+                    sent = self.bidding and any(t.get("bid") for t in self.log.rounds.values())
                     if (
                         uncertain_cards
                         or sent
                         or (
-                            self.paid
+                            self.bidding
                             and any(t.get("withdraw_sent") for t in self.log.rounds.values())
                         )
                     ):
@@ -1568,7 +1625,7 @@ class AuctionSession:
                         and debit <= spendable(self.settings, opening.assets, self.spent),
                         "成交扣款与本方报价或预算不一致",
                     )
-                    if self.paid:
+                    if self.bidding:
                         self.report(f"已核对成交价 {debit:,}，正在核对筛选和出售报价")
                         self.book.action(
                             self.log.index,
@@ -1650,7 +1707,7 @@ class AuctionSession:
         if price and bids:
             bids[-1]["verified"] = True
             self.log.rounds[bids[-1]["round_no"]]["verified"] = True
-        if self.paid and bids and not bids[-1].get("verified"):
+        if self.bidding and bids and not bids[-1].get("verified"):
             self.log.rounds[bids[-1]["round_no"]]["submission_unknown"] = True
         sold = sale.get("sold", 0)
         red = sale.get("red_acquired", 0)
@@ -1665,10 +1722,11 @@ class AuctionSession:
             "ruleset": ruleset_for(self.settings),
             "venue": self.venue,
             "mode": self.settings.mode,
+            "dividend_bid": self.settings.dividend_bid,
             "assistant": self.settings.helper if self.paid else None,
             "instrument_policy": self.settings.instruments,
             **self.settings.model_dump(include=STRATEGY_FIELDS, exclude_none=True),
-            "red_policy": self.settings.red_policy if self.paid else None,
+            "red_policy": self.settings.red_policy if self.bidding else None,
             "protected": sale.get("protected"),
             "instruments": self.consumed,
             "instrument_cost": cost,
@@ -1682,7 +1740,9 @@ class AuctionSession:
             "warehouse_on_demand": self.settings.warehouse_on_demand,
             "warehouse_nonred_first": self.settings.warehouse_nonred_first,
             "warehouse_clean_every": self.settings.warehouse_clean_every,
+            "warehouse_clean_at_start": self.settings.warehouse_clean_at_start,
             "warehouse_clean_at_end": self.settings.warehouse_clean_at_end,
+            "collect_showcase": self.settings.collect_showcase,
             "direct_sale_limit": self.settings.direct_sale_limit,
             "warehouse_min_free": self.settings.warehouse_min_free
             if self.settings.clean_full_warehouse
@@ -1729,6 +1789,9 @@ class AuctionSession:
             for name, gap in gaps.items():
                 if gap and (name == "碧波天垂" or name in (names or ())):
                     target_note += f" · {name}参考价 {TARGET_PRICES[name]:,}，资金缺口 {gap:,}"
+        if price and (kept := retained_tier_seven(receipt)):
+            receipt["retained_tier_seven"] = kept
+            target_note += f" · 已留仓 7 档{'、'.join(kept)}"
         self.book.close(index, receipt, recovery=recovery)
         if self.market is not None:
             self.market.observe(receipt)
@@ -1785,7 +1848,7 @@ class AuctionSession:
         hall, pair = await self.lobby()
         original, starting = hall.venue, hall.assets
         minimum = HALLS[self.venue].minimum_assets
-        self.book.begin(retaining=self.paid and self.settings.red_policy != "sell_all")
+        self.book.begin(retaining=self.bidding)
         if self.settings.xiaozhi_red:
             self.market = XiaozhiMarket(reversed(self.book.recent(limit=1000)))
         self.log.write(
@@ -1806,29 +1869,34 @@ class AuctionSession:
                 recover_cash=recover_cash,
             )
 
+        def cancelled():
+            requested = getattr(self.game.ctx, "cancel_requested", None)
+            return callable(requested) and requested()
+
         retained_wins = 0
         notice_checked = cash_exhausted = False
         for index in count(1):
-            cancel_requested = getattr(self.game.ctx, "cancel_requested", None)
-            if callable(cancel_requested) and cancel_requested():
+            if cancelled():
                 reason = "收到取消请求，已在当前竞拍结算后停止"
                 self.report(reason)
                 break
             # A loss cannot add sellable stock. Do not rescan an exhausted
             # warehouse after every low-cash round or repeated storage notice.
             recover = not cash_exhausted and bool(self.settings.warehouse_cash_goal(hall.assets))
-            collect = (
-                self.venue == "真珠场"
-                and not self.income_paused
-                and (hall.assets < minimum or recover)
+            # Explicit opening sales can restore entry even after a previous
+            # batch ended below the hall minimum. The gross budget still binds.
+            opening_cleanup = index == 1 and self.settings.warehouse_clean_at_start
+            collect = not self.income_paused and (
+                (index == 1 and self.settings.collect_showcase)
+                or (self.venue == "真珠场" and (hall.assets < minimum or recover))
             )
-            reason = stop_before(index, recover_cash=recover or collect)
+            reason = stop_before(index, recover_cash=recover or collect or opening_cleanup)
             if not reason and collect:
                 hall, pair = await self.collect_income(hall)
                 recover = not cash_exhausted and bool(
                     self.settings.warehouse_cash_goal(hall.assets)
                 )
-                reason = stop_before(index, recover_cash=recover)
+                reason = stop_before(index, recover_cash=recover or opening_cleanup)
             if self.settings.warehouse_on_demand:
                 due = recover or (self.storage_notice and not notice_checked)
             else:
@@ -1850,6 +1918,41 @@ class AuctionSession:
                     "仓库回款与大厅余额不符",
                 )
                 reason = stop_before(index)
+            if (
+                reason
+                and self.settings.warehouse_clean_at_end
+                and self.receipts
+                and "periodic_warehouse_credit" not in self.receipts[-1]
+                and not cancelled()
+            ):
+                deadline = getattr(self.game, "session_deadline", None)
+                if deadline and deadline - asyncio.get_running_loop().time() < 360:
+                    self.report("任务剩余不足 6 分钟，跳过收尾清理")
+                else:
+                    recover_entry = (
+                        reason == "资产低于所选会场门槛" and self.settings.auto_sell_low_red
+                    )
+                    self.report(
+                        f"余额 {hall.assets:,} 低于{self.venue}门槛，清理低价红品后复核"
+                        if recover_entry
+                        else "末局已核账，开始收尾清理低价红品"
+                    )
+                    previous, credited = hall.assets, self.warehouse_credit
+                    hall, pair = await ensure_space(self, index - 1, hall, pair, finishing=True)
+                    require(
+                        self.warehouse_credit - credited == hall.assets - previous,
+                        "收尾清理回款与大厅余额不符",
+                    )
+                    # A verified sale can restore admission after a demotion.
+                    # Recheck every stop condition before selecting the original hall.
+                    if recover_entry:
+                        self.storage_notice = False
+                        retained_wins = 0
+                        reason = stop_before(index)
+                        if cancelled():
+                            reason = "收到取消请求，已在清仓后停止"
+                        if not reason:
+                            self.report(f"清仓后已核实余额 {hall.assets:,}，继续{self.venue}匹配")
             if reason:
                 if reason == "资产低于所选会场门槛":
                     reason = (
@@ -1857,23 +1960,6 @@ class AuctionSession:
                         f"还差 {minimum - hall.assets:,}，停止匹配"
                     )
                 self.report(reason)
-                if (
-                    self.settings.warehouse_clean_at_end
-                    and self.receipts
-                    and "periodic_warehouse_credit" not in self.receipts[-1]
-                    and not (callable(cancel_requested) and cancel_requested())
-                ):
-                    deadline = getattr(self.game, "session_deadline", None)
-                    if deadline and deadline - asyncio.get_running_loop().time() < 360:
-                        self.report("任务剩余不足 6 分钟，跳过收尾清理")
-                    else:
-                        self.report("末局已核账，开始收尾清理低价红品")
-                        previous, credited = hall.assets, self.warehouse_credit
-                        hall, pair = await ensure_space(self, index - 1, hall, pair, finishing=True)
-                        require(
-                            self.warehouse_credit - credited == hall.assets - previous,
-                            "收尾清理回款与大厅余额不符",
-                        )
                 break
             now = time.monotonic()
             self.log.begin_match(index)
@@ -1929,7 +2015,7 @@ class AuctionSession:
         can_restore = not self.paid or (
             starting >= minimum and hall.assets >= HALLS[original].minimum_assets
         )
-        if not self.receipts[-1]["return_credit"] and can_restore:
+        if not self.receipts[-1]["return_credit"] and can_restore and not cancelled():
             hall, pair = await self.select(hall, pair, original)
 
         def total(key):
@@ -1939,7 +2025,7 @@ class AuctionSession:
             matches=len(self.receipts),
             mode=self.settings.mode,
             won_matches=total("won"),
-            red_policy=self.settings.red_policy if self.paid else None,
+            red_policy=self.settings.red_policy if self.bidding else None,
             red_acquired=self.reds,
             stop_reason=reason,
             net_income=total("net_income"),

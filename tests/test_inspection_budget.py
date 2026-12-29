@@ -1,12 +1,56 @@
 from datetime import datetime
+from unittest.mock import AsyncMock, Mock
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from cloud_nte.runtime.browser import TaskError
+from scripts import inspect_game_ui
 from scripts.inspect_game_ui import inspection_budget, parse_args
 
 NOW = datetime(2026, 12, 23, 12, tzinfo=ZoneInfo("Asia/Shanghai"))
+
+
+async def test_only_explicit_conflict_relogs_in_after_ten_minutes(monkeypatch):
+    with pytest.raises(SystemExit):
+        parse_args(["--retry-account-in-use"])
+    args = parse_args(["--account-id", "one", "--retry-account-in-use", "--seconds", "2000"])
+    pause = AsyncMock()
+    clock = Mock(monotonic=Mock(side_effect=[0, 50, 650]))
+    conflict = TaskError("account_in_use", "异地登录", "waiting_login")
+    run = AsyncMock(side_effect=[conflict, None])
+    monkeypatch.setattr(inspect_game_ui, "inspect", run)
+    monkeypatch.setattr(inspect_game_ui, "time", clock)
+    monkeypatch.setattr(inspect_game_ui.asyncio, "sleep", pause)
+    await inspect_game_ui.inspect_with_relogin(args)
+    pause.assert_awaited_once_with(600)
+    assert run.await_count == 2 and run.await_args.args[0].seconds == 1350
+    assert run.await_args.args[0].account_id == "one"
+    assert args.seconds == 2000
+
+
+@pytest.mark.parametrize(
+    "enabled,code,seconds",
+    [
+        (False, "account_in_use", 900),
+        (True, "account_in_use", 600),
+        (True, "no_video", 900),
+        (True, "account_mismatch", 900),
+    ],
+)
+async def test_other_failures_and_short_deadlines_never_relogin(
+    monkeypatch, enabled, code, seconds
+):
+    args = parse_args(["--account-id", "one", "--seconds", str(seconds)])
+    args.retry_account_in_use = enabled
+    pause = AsyncMock()
+    run = AsyncMock(side_effect=TaskError(code, "stop", "waiting_login"))
+    monkeypatch.setattr(inspect_game_ui, "inspect", run)
+    monkeypatch.setattr(inspect_game_ui.asyncio, "sleep", pause)
+    with pytest.raises(TaskError):
+        await inspect_game_ui.inspect_with_relogin(args)
+    run.assert_awaited_once()
+    pause.assert_not_awaited()
 
 
 def test_inspection_timer_is_optional_without_buying_extra_time():

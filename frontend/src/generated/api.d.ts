@@ -1880,6 +1880,10 @@ export interface components {
              * @enum {string}
              */
             mode: "observe" | "dividend" | "profit" | "red" | "bargain" | "progressive";
+            /** Dividend Bid */
+            dividend_bid?: number | null;
+            /** Collect Showcase */
+            collect_showcase?: boolean | null;
             /**
              * Run By
              * @default matches
@@ -1926,6 +1930,8 @@ export interface components {
              * @default false
              */
             clean_full_warehouse: boolean;
+            /** Warehouse Clean At Start */
+            warehouse_clean_at_start?: boolean | null;
             /** Warehouse On Demand */
             warehouse_on_demand?: boolean | null;
             /** Warehouse Nonred First */

@@ -99,7 +99,7 @@ def test_modes_and_stopping():
             keep = paid(mode=mode, run_by="goal", red_policy=policy, red_target=1)
             assert not reason(keep)
             assert reason(keep, reds=1)
-        assert "全卖" in reason(keep.model_copy(update={"red_policy": "sell_all"}))
+        assert "出售普通藏品" in reason(keep.model_copy(update={"red_policy": "sell_all"}))
     assert reason(paid(), remaining=90)
     assert reason(paid(), assets=999_999)
     assert reason(paid(balance_floor=1_995_000))
@@ -143,8 +143,8 @@ def previous(rd, rival, **extra):
 
 @pytest.mark.parametrize("mode,base,coral", [("profit", 450000, 180000), ("red", 462000, 220000)])
 def test_opening_defense_ignores_previous_prices(mode, base, coral):
-    assert ruleset_for(AuctionConfig(mode=mode)) == ("pearl-18" if mode == "red" else "pearl-17")
-    assert ruleset_for(paid(mode=mode)) == "coral-5"
+    assert ruleset_for(AuctionConfig(mode=mode)) == ("pearl-21" if mode == "red" else "pearl-20")
+    assert ruleset_for(paid(mode=mode)) == "coral-6"
     options = dict(mode=mode, assistant="小吱")
     # With just 12,000 revealed, 小吱 adds it to the 450,000 base only in red mode.
     assert pearl(**options).amount == 430_000
@@ -190,21 +190,18 @@ def test_curve_boundaries(estimate, value, low, high):
         assert 0 < result.amount <= result.ceiling and result.amount % 1000
 
 
-@pytest.mark.parametrize("rd,ratio", [(2, 16), (3, 13), (4, 11), (5, 10)])
-def test_strict_threshold_and_previous_prices_only(rd, ratio):
-    rival = {2: 600000, 3: 800000, 4: 1000000, 5: 1100000}[rd]
-    prior = previous(rd, rival)
-    opts = dict(estimate=1_300_000, targets=("永恒之心",))
-    result = pearl(rd, **opts, history=[prior], spend_limit=1_210_000)
-    assert result.target == (rival * ratio // 10 if rd != 5 else rival * 108 // 100) + 1
-    assert result.target <= result.amount <= result.ceiling
-    assert result.amount == max(result.target, result.ceiling * (90 if rd < 4 else 96) // 100) + (
-        111 if rd >= 3 else 0
-    )
-    assert pearl(rd, **opts, history=[prior], field="天黑了").rival is None
-    assert pearl(rd, **opts, history=[dict(prior, verified=False)]).rival is None
-    assert pearl(rd, **opts, history=[dict(prior, round_no=rd - 2)]).rival is None
-    assert pearl(rd, **opts, history=[dict(prior, rivals={"3": 260921})]).rival is None
+@pytest.mark.parametrize("rd", [2, 3, 4, 5])
+@pytest.mark.parametrize("mode", ["profit", "red"])
+@pytest.mark.parametrize("field", ["标准对局", "天黑了"])
+@pytest.mark.parametrize("name,estimate", [("永恒之心", 1_300_000), ("碧波天垂", 11_235_813)])
+def test_named_target_ignores_rival_prices_and_ranks(rd, mode, field, name, estimate):
+    opts = dict(mode=mode, field=field, estimate=estimate, targets=(name,), spend_limit=1_210_000)
+    result = pearl(rd, **opts)
+    assert result.target is result.rival is None
+    assert 0 < result.amount <= result.ceiling == 1_190_000
+    for rank in (1, 3, 4, None):
+        for price in (1, 600_000, 1_100_000, 99_999_999):
+            assert pearl(rd, **opts, history=[previous(rd, price, rank=rank)]) == result
 
 
 def test_compensation_and_visibility_do_not_replace_evidence():
@@ -374,12 +371,12 @@ def test_red_scout_requires_compatible_explicit_settings(override):
 
 @pytest.mark.parametrize("name,value", [("永恒之心", 1_314_520), ("碧波天垂", 11_235_813)])
 def test_red_scout_stays_within_original_budget_and_needs_a_verified_item(name, value):
-    assert ruleset_for(AuctionConfig(mode="red", red_scout=True)) == "pearl-18"
+    assert ruleset_for(AuctionConfig(mode="red", red_scout=True)) == "pearl-21"
     opts = dict(rd=2, mode="red", reds=2, estimate=value, history=[previous(2, value // 3)])
     assert pearl(**opts, red_scout=True) == pearl(**opts)
     ordinary = pearl(**opts, targets=[name])
     target = pearl(**opts, targets=[name], red_scout=True)
-    assert ordinary.amount < target.amount == target.ceiling == ordinary.ceiling
+    assert ordinary == target and target.amount == target.ceiling
     limited = pearl(**opts, targets=[name], red_scout=True, balance_floor=39_000_000)
     assert limited == target
     assert pearl(**opts, red_scout=True, targets=["未知"]) == pearl(**opts)
@@ -410,46 +407,23 @@ def test_repeated_red_evidence_only_boosts_collection_mode_within_budget(rd):
     assert pearl(**dict(opts, estimate=2_500_000), mode="red").value == 2_500_000
 
 
-def test_scout_chases_verified_heart_without_the_trial_reserve():
-    # Dark lot, R5. The heart was confirmed on an earlier scroll. R4 was
-    # fourth. Neither the final settlement nor this turn's rank is known.
-    prior = previous(5, 0, estimate=2_204_804, targets=["永恒之心"], rank=4, bid=2_350_000)
+def test_scout_retains_priced_heart_evidence_but_never_chases_rank_or_deficit():
+    prior = previous(5, 2_400_000, estimate=2_204_804, targets=["永恒之心"], rank=4, bid=2_350_000)
     opts = dict(
-        rd=5,
-        field="天黑了",
-        mode="red",
-        red_scout=True,
-        estimate=2_256_792,
-        history=[prior],
-        reds=None,
-        gold=5,
-        instruments=10_000,
+        rd=5, field="天黑了", mode="red", red_scout=True, estimate=2_256_792,
+        reds=None, gold=5, instruments=10_000,
     )
-    offer = pearl(**opts)
-    assert offer.value == 2_956_792 and offer.amount == 3_840_000
-    assert "永恒之心" in offer.reason
-    assert pearl(**opts, heart_bonus=250_000).amount == 3_120_000
-    assert pearl(**opts, heart_bonus=0).amount == 2_870_000
-    assert pearl(**opts, balance_floor=37_159_274).amount == offer.amount
-    assert pearl(**opts, spend_limit=2_020_000).amount == 2_000_000
-    assert spendable(AuctionConfig(mode="red", red_scout=True), 17_840_726, 20_000) == 17_840_726
-    for change in [dict(rank=1), dict(rank=None), dict(bid=0), dict(round_no=3)]:
-        assert pearl(**{**opts, "history": [dict(prior, **change)]}).value == 2_370_289
+    offer = pearl(**opts, history=[prior])
+    assert offer.value == 2_370_289 and "永恒之心" in offer.reason
+    assert offer == pearl(**opts, history=[prior], heart_bonus=250_000)
+    assert offer.amount > pearl(**opts, history=[prior], heart_bonus=0).amount
+    assert pearl(**opts, history=[prior], spend_limit=2_020_000).amount == 2_000_000
+    for change in [dict(rank=1), dict(rank=None), dict(bid=0), dict(rivals={"1": 2_400_000})]:
+        assert pearl(**opts, history=[dict(prior, **change)]) == offer
     for change in [dict(verified=False), dict(estimate=1_299_999), dict(targets=[])]:
         current = dict(opts, history=[dict(prior, **change)])
         assert pearl(**current) == pearl(**current, heart_bonus=0)
         assert "永恒之心" not in pearl(**current).reason
-
-
-def test_open_heart_chase_needs_three_rival_prices_and_a_verified_deficit():
-    prior = previous(3, 2_400_000, bid=2_100_000)
-    opts = dict(rd=3, estimate=2_100_000, mode="red", red_scout=True, targets=["永恒之心"])
-    assert pearl(**opts, history=[prior]).value == 2_800_000
-    for change in [dict(bid=2_400_000), dict(rivals={"1": 2_400_000}), dict(verified=False)]:
-        offer = pearl(**opts, history=[dict(prior, **change)])
-        assert offer.value == 2_286_666
-    assert pearl(**opts, history=[prior], heart_bonus=0).value == 2_286_666
-    assert pearl(**dict(opts, red_scout=False), history=[prior]).value == 2_286_666
 
 
 def test_first_scout_can_identify_during_a_colour_reveal():
@@ -488,7 +462,7 @@ def test_flat_lot_needs_two_known_red_counts_and_a_small_gain(rd, mode):
     assert pearl(**opts, spend_limit=120_123).amount == 100_123
 
 
-def test_only_priced_named_icons_admit_peer_evidence():
+def test_only_priced_named_icons_activate_premium_without_peer_evidence():
     prior = previous(3, 2_400_000, estimate=1_299_999, targets=["永恒之心"], bid=2_100_000)
     opts = dict(
         mode="red", red_scout=True, rd=3, estimate=1_299_999, history=[prior], reds=3, gold=4
@@ -496,8 +470,8 @@ def test_only_priced_named_icons_admit_peer_evidence():
     for targets in [(), ("永恒之心",), ("碧波天垂",), ("烟云盏",), ("未知",)]:
         assert pearl(**opts, targets=targets).rival is None
     assert pearl(**dict(opts, estimate=2_000_000)).rival is None
-    assert pearl(**dict(opts, estimate=1_300_000), targets=("永恒之心",)).rival == 2_400_000
-    assert pearl(**dict(opts, history=[dict(prior, estimate=1_300_000)])).rival == 2_400_000
+    assert "永恒之心" in pearl(**dict(opts, estimate=1_300_000), targets=("永恒之心",)).reason
+    assert "永恒之心" in pearl(**dict(opts, history=[dict(prior, estimate=1_300_000)])).reason
 
 
 def test_numeric_template_conflict_cannot_submit():
@@ -517,7 +491,7 @@ def test_scout_dark_wave_replay():
         history=[previous(3, 0, rank=2)],
     )
     assert pearl(**wave).amount == 9490000
-    assert pearl(**wave, red_scout=True).amount >= 9600000
+    assert pearl(**wave, red_scout=True).amount == 9490000
     assert pearl(**wave, red_scout=True, balance_floor=30824254).amount == pearl(**wave, red_scout=True).amount
     wave["history"][0]["rank"] = 1
     assert pearl(**wave, red_scout=True).amount == 9490000
@@ -818,7 +792,7 @@ async def test_interruption_freezes_ticket_before_another_run(tmp_path, monkeypa
     "red_policy,red_value,wrong,protected,sell_all",
     [
         ("protect", 500000, False, False, False),
-        ("protect", 600000, False, False, True),
+        ("protect", 600000, False, False, False),
         ("protect", 600000, False, True, False),
         ("protect", 123456, False, False, False),
         ("protect", 123455, False, False, False),
@@ -837,7 +811,9 @@ async def test_interruption_freezes_ticket_before_another_run(tmp_path, monkeypa
         ("sell_loss", 700000, False, False, False),
         ("keep_all", 50000, False, False, False),
         ("keep_all", 900_000, False, True, False),
-        ("sell_all", 900_000, False, True, True),
+        ("sell_all", 900_000, False, True, False),
+        ("sell_all", 500000, False, False, False),
+        ("sell_all", 499999, False, True, False),
         ("sell_all", 50000, False, False, True),
         ("sell_all", 50000, True, False, True),
     ],
@@ -1420,7 +1396,7 @@ def test_target_competition_and_opening_caps():
         opts = dict(mode="red", estimate=estimate, targets=[name])
         assert pearl(**opts).amount > minimum
         final = pearl(5, **opts, history=[previous(5, 1_000_000)])
-        assert final.target == 1_080_001
+        assert final.target is final.rival is None
         assert final.ceiling * 96 // 100 <= final.amount <= final.ceiling
 
 
@@ -1529,6 +1505,7 @@ def test_named_wave_bidding_preserves_explicit_bonus_and_actual_funds():
         red_scout=True,
         field="天黑了",
         estimate=11_730_267,
+        assistant="小吱",
         targets=["碧波天垂"],
         instruments=10_000,
         history=[prior],
@@ -1537,33 +1514,37 @@ def test_named_wave_bidding_preserves_explicit_bonus_and_actual_funds():
     assert confirmed.ceiling == 11_730_267 * 95 // 100 - 30_000
     assert confirmed.amount == 11_110_000
     for updates in (dict(verified=False), dict(rank=1), dict(rank=None), dict(bid=0)):
-        assert pearl(**dict(params, history=[dict(prior, **updates)])).ceiling < confirmed.ceiling
+        assert pearl(**dict(params, history=[dict(prior, **updates)])).ceiling == confirmed.ceiling
     standard = dict(params, field="标准对局")
     for rival in (9_170_001, 50_000_000):
         prev = previous(3, rival, bid=9_170_000)
         assert pearl(**dict(standard, history=[prev])).ceiling == confirmed.ceiling
     assert (
         pearl(**dict(standard, history=[dict(prior, rivals={"1": 99_000_000})])).ceiling
-        < confirmed.ceiling
+        == confirmed.ceiling
     )
     assert pearl(**params, wave_bonus=0).ceiling < confirmed.ceiling
     assert pearl(**params, balance_floor=30_824_254).amount == confirmed.amount
-    assert pearl(**dict(params, targets=[])).ceiling < confirmed.ceiling
-    assert pearl(**dict(params, estimate=10_999_999)).ceiling < confirmed.ceiling
+    assert "碧波天垂" not in pearl(**dict(params, targets=[])).reason
+    assert "碧波天垂" not in pearl(**dict(params, estimate=10_999_999)).reason
 
 
 @pytest.mark.parametrize(
-    "claim,warehouse,limit",
+    "claim,warehouse,limit,cleanup_mode",
     [
-        (198_990, 1_521_511, 2),  # Refill the buffer after crossing the entry threshold.
-        (181_406, 0, 2),  # Exactly enough to play, with no more eligible items.
-        (0, 181_405, 2),  # Still one short. Never buy a coral ticket.
-        (1_200_000, None, 2),  # The claim alone removes the cash trigger.
-        (0, None, 1),  # The last match needs a receipt, not another recovery attempt.
+        (198_990, 1_521_511, 2, "demand"),  # Refill after crossing the entry threshold.
+        (181_406, 0, 2, "demand"),  # Exactly enough to play, with no more eligible items.
+        (0, 181_405, 2, "demand"),  # Still one short. Never buy a coral ticket.
+        (1_200_000, None, 2, "demand"),  # The claim alone removes the cash trigger.
+        (0, None, 1, "demand"),  # The last match needs a receipt, not another recovery attempt.
+        (23_912, 366_112, 2, "finish"),
+        (23_912, 157_493, 2, "finish"),
+        (0, 366_112, 1, "finish"),  # A run limit must survive a profitable cleanup.
+        (23_912, 366_112, 2, "cancel"),
     ],
 )
 async def test_pearl_win_demoted_lobby_settles_before_recovery(
-    tmp_path, monkeypatch, claim, warehouse, limit
+    tmp_path, monkeypatch, claim, warehouse, limit, cleanup_mode
 ):
     from cloud_nte.game.common.results import complete, skip
     from cloud_nte.game.modules.auction import session
@@ -1577,7 +1558,8 @@ async def test_pearl_win_demoted_lobby_settles_before_recovery(
     price, sold, value = 2_302_759, 615_183, 2_145_051
     assets = 4_818_594
     after = assets + claim + (warehouse or 0)
-    admitted = limit > 1 and after >= 5_000_000
+    demand = cleanup_mode == "demand"
+    admitted = limit > 1 and after >= 5_000_000 and cleanup_mode != "cancel"
     ticket = modal("匹配成功后将扣除入场费20,000，是否继续？")
     cards = [
         hit("请选择一个拍卖场", 0.5, 0.85),
@@ -1608,10 +1590,18 @@ async def test_pearl_win_demoted_lobby_settles_before_recovery(
     if warehouse is not None:
         steps.append(coral(after))
     if admitted:
-        steps.extend([
-            cards, pearl_hall(after), ticket, wallet(board(), after - 20_000),
-            final_card(assets=after, reward=20_000), pearl_hall(after),
-        ])
+        steps.extend(
+            [
+                cards,
+                pearl_hall(after),
+                ticket,
+                wallet(board(), after - 20_000),
+                final_card(assets=after, reward=20_000),
+                pearl_hall(after),
+            ]
+        )
+    elif after >= 5_000_000 and cleanup_mode != "cancel":
+        steps.extend([cards, pearl_hall(after)])  # Restore original venue without joining.
 
     flags = [(True,) * 5 + (False,)] * 2 + [(False,) * 6] * 2
     monkeypatch.setattr(task, "filters", lambda frame: flags.pop(0))
@@ -1619,9 +1609,18 @@ async def test_pearl_win_demoted_lobby_settles_before_recovery(
     monkeypatch.setattr(task, "red_corners", lambda grid: ((0, 0), (1, 2), (3, 4)))
     game = sea_game(tmp_path, monkeypatch, *steps)
     config = paid(
-        mode="red", assistant="小吱", venue="真珠场", max_matches=limit, instruments="off",
-        red_policy="keep_all", clean_full_warehouse=True, warehouse_on_demand=True,
-        auto_sell_low_red=True, protect_red_min=400_000,
+        mode="red",
+        assistant="小吱",
+        venue="真珠场",
+        max_matches=limit,
+        instruments="off",
+        red_policy="keep_all",
+        clean_full_warehouse=True,
+        warehouse_on_demand=demand,
+        warehouse_clean_at_end=not demand,
+        warehouse_clean_every=None if demand else 20,
+        auto_sell_low_red=True,
+        protect_red_min=400_000,
     )
     current = session.AuctionSession(game, config)
 
@@ -1640,8 +1639,15 @@ async def test_pearl_win_demoted_lobby_settles_before_recovery(
             return skip("暂无收益", verified=True)
         return complete("已核对收益", pearls_claimed=claim)
 
-    async def cleanup(current, index, hall, pair):
-        assert hall.venue == "珊瑚场" and hall.assets == assets + claim and index == 2
+    async def cleanup(current, index, hall, pair, *, finishing=False):
+        if not demand:
+            if not finishing or index == 2:
+                assert hall.venue == "真珠场"
+                return hall, pair
+            if cleanup_mode == "cancel":
+                current.game.ctx.cancel_requested = lambda: True
+        assert hall.venue == "珊瑚场" and hall.assets == assets + claim
+        assert index == (2 if demand else 1)
         current.warehouse_credit += warehouse
         return await current.lobby(assets=after)
 
@@ -1655,13 +1661,17 @@ async def test_pearl_win_demoted_lobby_settles_before_recovery(
     assert result.details["net_income"] == value - price - 20_000
     assert result.details["red_acquired"] == 3 and result.details["sold"] == sold
     assert session.claim_lobby_income.await_count == int(limit > 1)
-    assert session.ensure_space.await_count == int(warehouse is not None)
+    assert session.ensure_space.await_count == (
+        int(warehouse is not None) if demand else 2 + int(admitted)
+    )
     assert not account_analysis(current.book.path, "account", 0, time.time() + 1)["pending"]
     taps = [c.args for c in game.tap.await_args_list]
     assert taps.count((0.86, 0.92)) == 1 + int(admitted)
-    assert taps.count((0.76, 0.74)) == int(admitted)
+    assert taps.count((0.76, 0.74)) == int(after >= 5_000_000 and cleanup_mode != "cancel")
     assert taps.count((860 / 960, 440 / 540)) == 1
-    if not admitted and limit > 1:
+    if cleanup_mode == "cancel":
+        assert "取消请求" in result.details["stop_reason"]
+    elif not admitted and limit > 1:
         assert "还差 1，停止匹配" in result.details["stop_reason"]
 
 

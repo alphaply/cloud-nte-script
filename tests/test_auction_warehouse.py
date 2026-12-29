@@ -60,7 +60,7 @@ def test_warehouse_explicit_opt_in():
         ("「烟云盏」", 111, (1, 2), 700000, False),
         ("未知", 577777, (3, 2), 700000, False),
         ("未知", 500000, (1, 1), 700000, False),
-        ("普通", 699999, (2, 2), 700000, True),
+        ("普通", 699999, (2, 2), 700000, False),
         ("普通", 700000, (2, 2), 700000, False),
         ("未知", 1300000, (1, 1), 4000000, False),
         ("未知", 11000000, (2, 2), 40000000, False),
@@ -71,6 +71,77 @@ def test_warehouse_explicit_opt_in():
 )
 def test_threshold_and_protection(name, price, size, threshold, eligible):
     assert wh.eligible((name, price), size, threshold) is eligible
+
+
+def test_tier_seven_reference_and_later_high_values_cannot_be_sold():
+    from cloud_nte.game.modules.auction.items import TIER_SEVEN
+
+    assert set(TIER_SEVEN) == {
+        "永恒之心",
+        "烟云盏",
+        "翠刃",
+        "碧波天垂",
+        "超级存储盘",
+        "夜光杯",
+        "金锦鲤雕像",
+        "古旧手提箱",
+        "Pendragon模型",
+    }
+    for name, price in TIER_SEVEN.items():
+        for title, amount in [(name, price), (f"「{name.upper()}」", 123), ("漏读", price)]:
+            assert not wh.eligible((title, amount), (3, 3), 99_000_000)
+    for name in ["守望者", "乐园巧克力", "家用电影机"]:
+        assert not wh.eligible((name, 111), (1, 1), 999_999)
+    assert not wh.eligible(("「碧波」", 125), (2, 2), 500_002)
+
+
+def test_tier_four_pig_is_one_unit_above_the_tier_seven_bowl():
+    assert wh.eligible(("储钱小哼", 500_001), (5, 5), 500_002)
+    assert not wh.eligible(("储钱小哼", 500_001), (5, 5), 500_001)
+    assert not wh.eligible(("储钱小哼", 500_001), (5, 4), 500_002)
+    assert not wh.eligible(("储钱小哼", 500_000), (5, 5), 500_002)
+    assert not wh.eligible(("储钱小哼", 50_001), (5, 5), 500_002)
+    assert not wh.eligible(("烟云盏", 500_001), (5, 5), 500_002)
+    assert not wh.eligible(("未知", 500_001), (5, 5), 500_002)
+
+
+def test_ordinary_red_prices_in_previous_warehouse_receipts():
+    # 348 verified single-item receipts, reduced to 27 distinct name/value
+    # pairs. Below the floor, a shape alone must never exclude an ordinary red.
+    previous = {
+        "K01模型": 59_440,
+        "一簇幽火": 260_423,
+        "九格小食": 240_208,
+        "他山之石": 150_051,
+        "便携式折叠屏": 239_342,
+        "储钱小哼": 500_001,
+        "几何摆件": 61_803,
+        "古旧摆钟": 150_933,
+        "吨吨锤": 100_000,
+        "图特U盘": 76_008,
+        "家用游戏机": 119_211,
+        "崭新限量排球": 88_600,
+        "摇星": 31_618,
+        "曜目权柄": 288_888,
+        "最爱的披萨": 29_977,
+        "未知门禁卡": 366_112,
+        "永生花环": 200_201,
+        "泪滴": 50_000,
+        "混沌谜核": 61_740,
+        "白龙王": 300_000,
+        "细颈莲纹瓶": 101_860,
+        "莹碧翡翠": 81_088,
+        "酥酥酥天丼": 29_977,
+        "酷辣辣辣条": 280_000,
+        "霜铁交响": 80_608,
+        "鲸歌": 52_000,
+        "鸣佩": 78_800,
+    }
+    assert len(previous) == 27
+    for name, price in previous.items():
+        for size in [(5, 5)] if name == "储钱小哼" else [(1, 1), (2, 2), (3, 2), (5, 5)]:
+            assert wh.eligible((name, price), size, 500_002)
+            assert not wh.eligible((name, price), size, price)
 
 
 def test_pair_must_show_every_slot_full_and_bottom():
@@ -161,6 +232,9 @@ def test_single_active_button_only(monkeypatch, problem, compact):
         ("‘几何摆件", "61,808", None),
         ("‘几何摆设", "61,803", None),
         ("几‘何摆件", "61,803", None),
+        ("几何,摆件", "61,803", ("几何摆件", 61803)),
+        ("几何,摆件", "61,808", None),
+        ("几,何摆件", "61,803", None),
     ],
 )
 def test_compact_card_separates_button_from_price_and_keeps_both_reads(
@@ -183,11 +257,19 @@ def test_compact_card_separates_button_from_price_and_keeps_both_reads(
     }
 
     def read(frame, vision, box, **kwargs):
-        return fields[box], 0.85778 if fields[box] == local else 0.99
+        score = 0.774 if local == "几何,摆件" else 0.85778
+        return fields[box], score if fields[box] == local else 0.99
 
     monkeypatch.setattr(wh, "read_crop", read)
     monkeypatch.setattr(items, "read_crop", read)
     assert wh._detail(frame, hits, None) == expected
+    if local == "几何,摆件":
+        for title, score in [("几何摆件", 0.90), ("别的摆件", 0.99)]:
+            hits[1] = hit(title, 495 / 960, 201 / 540, score)
+            assert wh._detail(frame, hits, None) is None
+        hits[1] = hit("几何摆件", 495 / 960, 201 / 540, 0.99)
+        fields[(490, 247, 581, 266)] = fields[(490, 248, 568, 264)] = "61,808"
+        assert wh._detail(frame, hits, None) is None
 
 
 @pytest.mark.parametrize(

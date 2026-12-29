@@ -69,10 +69,10 @@ def test_xiaozhi_red_is_explicit_and_second_instrument_is_optional():
     assert AuctionConfig(mode="red").instruments == "stock"
     assert AuctionConfig(mode="red", assistant="小吱", instruments="stock").instruments == "stock"
     assert AuctionConfig(mode="red", assistant="小吱", instruments="off").instruments == "off"
-    assert ruleset_for(settings) == "pearl-19"
-    assert ruleset_for(AuctionConfig(mode="profit", assistant="小吱")) == "pearl-17"
-    assert ruleset_for(AuctionConfig(mode="red", assistant="auto")) == "pearl-18"
-    assert ruleset_for(AuctionConfig(mode="red", assistant="小吱", venue="珊瑚场")) == "coral-5"
+    assert ruleset_for(settings) == "pearl-26"
+    assert ruleset_for(AuctionConfig(mode="profit", assistant="小吱")) == "pearl-20"
+    assert ruleset_for(AuctionConfig(mode="red", assistant="auto")) == "pearl-21"
+    assert ruleset_for(AuctionConfig(mode="red", assistant="小吱", venue="珊瑚场")) == "coral-6"
     kit = {"超级鉴定仪器", "超级品鉴仪器"}
     b = SimpleNamespace(field="标准对局", estimate=120_000, seconds=45, round_no=1)
     assert choose_tool(settings, b, None, kit) == "超级鉴定仪器"
@@ -204,6 +204,55 @@ def test_only_ordinary_third_round_reduces_high_allowances(shown, rows, old, new
     assert strong.ceiling == (shown + old) * 98 // 100 - 30_000
 
 
+@pytest.mark.parametrize("rd", [3, 4, 5])
+@pytest.mark.parametrize("rows,gold", [(15, 3), (21, 4)])
+def test_revealed_price_does_not_fall_at_fifteen_hundred_thousand(rd, rows, gold):
+    opts = dict(reds=3, gold=gold, rows=rows, targets=["古旧手提箱"])
+    values = [1_200_000, 1_300_000, 1_484_741, 1_499_999, 1_500_000, 1_500_001]
+    offers = [bid(rd, shown, **opts) for shown in values]
+    assert [o.amount for o in offers] == sorted(o.amount for o in offers)
+    assert offers[2].value == offers[4].value == 2_300_000
+    assert offers[2].ceiling == 2_224_000
+    for early in (1, 2):
+        assert bid(early, 1_484_741, **opts).value == 2_584_741
+
+
+@pytest.mark.parametrize("rd", [4, 5])
+@pytest.mark.parametrize("shown,gold", [(627_582, 4), (626_378, 5)])
+def test_two_red_deep_lot_needs_an_identical_verified_repeat_to_trim(rd, shown, gold):
+    prior = dict(
+        round_no=rd - 1,
+        verified=True,
+        estimate=shown,
+        visible_red=2,
+        visible_gold=gold,
+        scanned_rows=21,
+    )
+    opts = dict(reds=2, gold=gold, rows=21)
+    early = bid(3, shown, **opts)
+    late = bid(rd, shown, history=[prior], **opts)
+    assert early.value == shown + 900_000 and late.value == shown + 700_000
+    assert early.amount - late.amount == 196_000
+    assert bid(rd, shown, history=[dict(prior, rank=4, rivals={"2": 100_000_000})], **opts) == late
+    assert bid(rd, shown, history=[prior], targets=["古旧手提箱"], **opts).value == early.value
+    for change in (
+        dict(round_no=rd - 2),
+        dict(verified=False),
+        dict(estimate=shown - 1),
+        dict(visible_gold=None),
+        dict(visible_red=None),
+        dict(scanned_rows=None),
+        dict(scanned_rows=25),
+        dict(visible_gold=gold + 1),
+        dict(visible_red=1),
+    ):
+        assert bid(rd, shown, history=[{**prior, **change}], **opts).value == early.value
+    more = dict(prior, visible_red=3)
+    assert bid(rd, shown, history=[more], **{**opts, "reds": 3}).value == early.value
+    large = dict(prior, estimate=1_050_000)
+    assert bid(rd, 1_050_000, history=[large], **opts).value == 2_150_000
+
+
 def test_third_round_keeps_other_bands_wallet_and_tail():
     assert bid(3, 538_973, rows=21, reds=3, gold=4).amount == 1_380_193
     assert bid(3, 761_747, rows=20, reds=2).value == 761_747 + 550_000
@@ -213,6 +262,90 @@ def test_third_round_keeps_other_bands_wallet_and_tail():
     assert (limited.ceiling, limited.amount) == (1_300_000, 1_299_999)
     dark = bid(3, 761_747, rows=21, reds=2, field="天黑了")
     assert (dark.ceiling, dark.amount) == (1_484_894, 1_480_000)
+
+
+@pytest.mark.parametrize("rd", [3, 4, 5])
+def test_sparse_pair_trims_unseen_value_without_refusing_the_lot(rd):
+    previous = dict(verified=True, round_no=rd - 1, estimate=163_153, visible_red=0, visible_gold=2)
+    board = dict(reds=2, gold=2, rows=None)
+    offer = bid(rd, 536_901, history=[previous], **board)
+    assert offer.value == 886_901
+    assert offer.amount == offer.ceiling == 821_424
+    assert "连续两轮" in offer.reason
+    for price in (1, 100_000_000):
+        other = dict(previous, rank=4, rivals={"1": price, "2": price, "4": price})
+        assert bid(rd, 536_901, history=[other], **board) == offer
+    limited = bid(rd, 536_901, history=[previous], spend_limit=720_000, **board)
+    assert (limited.amount, limited.ceiling) == (699_999, 700_000)
+    assert bid(rd, 536_901, history=[previous], cost=0, **board).amount == 831_424
+    assert bid(rd, 536_901, history=[previous], **board, field="天黑了").amount == 821_420
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"verified": False},
+        {"round_no": 1},
+        {"visible_gold": None},
+        {"visible_red": None},
+        {"visible_gold": 3},
+        {"visible_red": 3},
+        {"estimate": 536_902},
+        {"estimate": None},
+    ],
+)
+def test_single_sparse_observation_does_not_reduce_the_allowance(change):
+    previous = dict(verified=True, round_no=2, estimate=163_153, visible_red=0, visible_gold=2)
+    original = bid(3, 536_901, history=[{**previous, **change}], reds=2, gold=2, rows=None)
+    assert original.value == 986_901
+    assert original.amount == 917_424
+
+
+def test_sparse_reduction_excludes_openers_missing_counts_and_large_lots():
+    for rd, shown, reds, gold in (
+        (2, 536_901, 2, 2),
+        (3, 536_901, 3, 2),
+        (3, 536_901, 2, 3),
+        (3, 536_901, None, 2),
+        (3, 536_901, 2, None),
+        (3, 1_000_000, 2, 2),
+    ):
+        previous = dict(
+            verified=True, round_no=rd - 1, estimate=163_153, visible_red=0, visible_gold=2
+        )
+        assert bid(rd, shown, reds=reds, gold=gold, history=[previous]) == bid(
+            rd, shown, reds=reds, gold=gold
+        )
+    # A confirmed first-round target still goes through the independent premium.
+    assert bid(1, 1_314_520, targets=["永恒之心"]).amount > 2_000_000
+
+
+@pytest.mark.parametrize(("name", "floor"), [("烟云盏", 500_000), ("古旧手提箱", 577_777)])
+def test_paired_keepsake_prices_the_opening_from_our_instrument(name, floor):
+    # A bowl covered the red border in both first-round views of a dark lot.
+    facts = dict(field="天黑了", reds=0, gold=1, rows=25)
+    opening = bid(1, 782_410, **facts)
+    known = bid(1, 782_410, targets=[name], **facts)
+    assert (opening.amount, known.amount) == (1_070_000, 1_260_000)
+    assert known.value == opening.value == 782_410 + 550_000
+    assert known.ceiling == known.value * 97 // 100 - 30_000
+    assert name in known.reason and known.rival is None and known.target is None
+    assert bid(1, floor - 1, targets=[name]) == bid(1, floor - 1)
+    assert name in bid(1, floor, targets=[name]).reason
+    assert bid(1, 782_410, targets=[name], spend_limit=720_000, **facts).amount == 700_000
+    for mode in ("profit", "red"):
+        other = dict(mode=mode, assistant="哈尼娅")
+        assert bid(1, 782_410, **other) == bid(1, 782_410, targets=[name], **other)
+    prior = dict(round_no=1, verified=True, targets=[name], estimate=782_410, bid=1_260_000)
+    for price in (1, 100_000_000):
+        previous = dict(prior, rivals={"1": price, "2": price, "4": price}, rank=4)
+        assert bid(2, 782_410, history=[previous], **facts) == known
+    assert name not in bid(2, 782_410, history=[dict(prior, verified=False)], **facts).reason
+    # Do not add a second premium alongside the heart.
+    assert (
+        bid(1, 2_000_000, targets=[name, "永恒之心"]).amount
+        == bid(1, 2_000_000, targets=["永恒之心"]).amount
+    )
 
 
 @pytest.mark.parametrize(
@@ -228,7 +361,7 @@ def test_third_round_preserves_current_and_prior_confirmed_premiums(name, shown,
 
 
 @pytest.mark.parametrize(("target", "shown"), [("碧波天垂", 11_000_000), ("永恒之心", 1_300_000)])
-def test_confirmed_targets_alone_enable_chasing_and_retain_financial_limits(target, shown):
+def test_confirmed_targets_ignore_opponents_and_retain_financial_limits(target, shown):
     last = dict(
         round_no=2,
         verified=True,
@@ -239,7 +372,9 @@ def test_confirmed_targets_alone_enable_chasing_and_retain_financial_limits(targ
     opts = dict(history=[last], targets=[target], red_scout=True)
     assert bid(3, shown - 1, **opts).rival is None
     known = bid(3, shown, **opts)
-    assert known.rival == 2_000_000 and known.amount >= shown * 0.94 - 30_001
+    assert known.rival is known.target is None
+    assert known.amount >= shown * 0.94 - 30_001
+    assert known == bid(3, shown, targets=[target], red_scout=True)
     assert bid(3, shown, **opts, spend_limit=1_100_000).ceiling == 1_080_000
     assert bid(3, shown, **opts, reference={"lower": 0, "median": 0, "count": 24}) == known
     assert bid(6, shown, **opts).amount == 0
@@ -275,7 +410,8 @@ async def test_live_quote_ignores_reference_and_recalculates_before_typing(tmp_p
     )
     pair = tuple(Sample(i, time.monotonic(), str(i), []) for i in (1, 2))
 
-    async def keypad(controls, read, board, frames, amount, *, compact, reprice):
+    async def keypad(controls, read, board, frames, amount, *, compact, reprice, fixed_dividend):
+        assert not fixed_dividend
         assert amount == 690_400
         new = reprice(replace(board, estimate=400_000))
         assert new == 699_999

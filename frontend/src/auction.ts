@@ -6,11 +6,13 @@ export const auctionModes = [
 const oldModes: Record<string, string> = { bargain: '首轮捡漏', progressive: '逐轮竞价' }
 
 export const defaultSellBelow = 400_000
+export const ordinaryRedLimit = 500_002
+export const dividendBid = 10_000
 export const redPolicies = [
   { value: 'keep_all', label: '本局保留全部红品（推荐）' },
   { value: 'sell_loss', label: '买贵时卖普通红品' },
   { value: 'protect', label: '按红品合计保留高价或毕业红' },
-  { value: 'sell_all', label: '全部出售（含红）' },
+  { value: 'sell_all', label: '出售普通藏品（保留大红）' },
 ] as const
 export type RedPolicy = (typeof redPolicies)[number]['value']
 
@@ -39,6 +41,8 @@ export function redPolicyLabel(policy?: string | null, threshold?: number | null
 }
 
 export type AuctionSettings = {
+  dividend_bid?: number | null
+  collect_showcase?: boolean | null
   red_scout?: boolean | null
   defense_bid?: number | null
   heart_bonus?: number | null
@@ -58,6 +62,7 @@ export type AuctionSettings = {
   red_sell_below?: number
   auto_sell_low_red?: boolean
   clean_full_warehouse?: boolean
+  warehouse_clean_at_start?: boolean | null
   warehouse_on_demand?: boolean | null
   warehouse_nonred_first?: boolean | null
   warehouse_clean_every?: number | null
@@ -94,6 +99,13 @@ export function biddingMode(mode?: string) {
   return mode === 'profit' || mode === 'red'
 }
 
+export function changeDividendBid(previous: AuctionSettings, enabled: boolean): AuctionSettings {
+  if (previous.mode !== 'dividend') return previous
+  if (enabled) return { ...previous, dividend_bid: dividendBid, spend_limit: null }
+  // Do not leave a hidden inventory permission after switching back to zero spend.
+  return { ...changeAuctionMode('dividend', previous), collect_showcase: previous.collect_showcase }
+}
+
 export function biddingHelper(settings: AuctionSettings) {
   if (settings.assistant && settings.assistant !== 'auto') return settings.assistant
   return settings.mode === 'red' ? '哈尼娅' : '小吱'
@@ -128,6 +140,7 @@ export function changeRedPolicy(previous: AuctionSettings, red_policy: RedPolicy
     delete next.warehouse_nonred_first
     delete next.warehouse_min_free
     delete next.warehouse_clean_every
+    delete next.warehouse_clean_at_start
     delete next.warehouse_clean_at_end
   }
   if (red_policy === 'sell_all') {
@@ -183,6 +196,7 @@ export function changeAuctionMode(mode: string, previous?: AuctionSettings): Auc
       warehouse_on_demand: warehouse ? previous.warehouse_on_demand : undefined,
       warehouse_nonred_first: warehouse ? previous.warehouse_nonred_first : undefined,
       warehouse_clean_every: warehouse ? previous.warehouse_clean_every : undefined,
+      warehouse_clean_at_start: warehouse && !previous.warehouse_on_demand ? previous.warehouse_clean_at_start : undefined,
       warehouse_clean_at_end: warehouse && !previous.warehouse_on_demand ? previous.warehouse_clean_at_end : undefined,
       warehouse_min_free: warehouse ? previous.warehouse_min_free ?? 1 : 1,
       red_target: switching ? previous?.red_target : null,
@@ -212,24 +226,33 @@ export function auctionSummary(settings?: AuctionSettings) {
         ? '按目标停止'
         : '最多 ' + (settings.max_matches ?? 1) + ' 局'
   const parts = [name, venue, time]
+  if (settings.collect_showcase) parts.push('开局领取展柜收益')
   if (paid) parts.push('帮手 ' + biddingHelper(settings) + (xiaozhiRed(settings) ? ' · 稳健争红' : ''))
   if (paid) {
     const threshold = settings.clean_full_warehouse ? settings.red_sell_below ?? defaultSellBelow : null
     if (settings.bid_aggressiveness === 'aggressive') parts.push('激进防守')
     if (settings.defense_bid != null) parts.push('防守参考 ' + settings.defense_bid.toLocaleString('zh-CN'))
     if ((settings.red_policy ?? 'protect') === 'protect' && settings.protect_red_min != null)
-      parts.push('留红门槛 ' + settings.protect_red_min.toLocaleString('zh-CN'))
+      parts.push('留红门槛 ' + Math.min(settings.protect_red_min, 500000).toLocaleString('zh-CN'))
     parts.push(redPolicyLabel(settings.red_policy ?? 'protect', threshold, settings.warehouse_min_free, settings.warehouse_on_demand, directSaleLimit(settings), settings.warehouse_clean_at_end))
   }
   if (paid && settings.clean_full_warehouse && settings.warehouse_nonred_first)
     parts.push(settings.warehouse_on_demand ? '按需清理，先非红后低价红品' : '开局即清仓，先非红后低价红品')
   if (paid && settings.clean_full_warehouse && settings.warehouse_clean_every)
     parts.push(`每 ${settings.warehouse_clean_every} 局清理全部低价红品`)
+  if (settings.clean_full_warehouse && settings.warehouse_clean_at_start)
+    parts.push('开局逐件出售低价红品（含旧库存）')
   if (settings.red_target) parts.push('获得 ' + settings.red_target + ' 件红品')
   if (settings.balance_floor != null)
     parts.push('余额 ≤ ' + settings.balance_floor.toLocaleString('zh-CN'))
   if (settings.balance_goal) parts.push('余额 ≥ ' + settings.balance_goal.toLocaleString('zh-CN'))
-  if (mode === 'dividend') parts.push('不出价')
+  if (mode === 'dividend') {
+    if (settings.dividend_bid === dividendBid) {
+      parts.push('每轮固定出价 10,000，成交扣款')
+      if (settings.warehouse_clean_at_end) parts.push('收尾清理低价红品')
+      if (settings.spend_limit) parts.push('累计上限 ' + settings.spend_limit.toLocaleString('zh-CN'))
+    } else parts.push('不出价')
+  }
   else if (settings.spend_limit)
     parts.push('累计上限 ' + settings.spend_limit.toLocaleString('zh-CN') + ' 金贝铢')
   else parts.push(paid ? '按策略出价，未设累计支出上限' : '待设置支出上限')

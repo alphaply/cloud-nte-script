@@ -101,11 +101,11 @@ def nonred_background(hue, saturation, value):
     return grey | coloured
 
 
-def confirmed_targets(pair, estimate):
+def confirmed_targets(pair, estimate, *, keepsakes=False):
     """Caller has verified the panel and amount on two fresh video frames."""
     a, b = pair
     shared = set(a.icons).intersection(b.icons)
-    return priced_targets({name for name, _, _ in shared}, estimate)
+    return priced_targets({name for name, _, _ in shared}, estimate, keepsakes=keepsakes)
 
 
 def settlement_targets(pair, grids, value):

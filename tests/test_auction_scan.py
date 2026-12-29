@@ -194,6 +194,156 @@ async def test_scroll_only_uses_verified_extensions(problem, monkeypatch):
             assert session.log.rounds[2]["scanned_rows"] == 15
 
 
+@pytest.mark.parametrize("name", ["烟云盏", "古旧手提箱"])
+@pytest.mark.parametrize("case", ["present", "unpaired", "shifted", "unpriced", "disabled"])
+async def test_short_round_keepsake_needs_paired_priced_cells(name, case):
+    from tests.test_auction_settlement_targets import grid_with
+
+    top = grid_with(name, row=6)
+    other = grid_with(name, row=5) if case == "shifted" else top.copy()
+    if case == "unpaired":
+        other[:] = 0
+    session = SimpleNamespace(bid_grids=(top, other))
+    board = Screen(
+        "bidding",
+        "",
+        round_no=1,
+        seconds=18,
+        field="紧迫危机",
+        estimate=499_999 if case == "unpriced" else 782_410,
+    )
+    pair = [Sample(i, time.monotonic(), str(i), [], red_origins=()) for i in (1, 2)]
+    view, checked = await inspect_bid(session, board, pair, keepsakes=case != "disabled")
+    assert view == board and visible_red(checked) == 0
+    assert confirmed_targets(checked, view.estimate) == ()
+    expected = (name,) if case == "present" else ()
+    assert confirmed_targets(checked, view.estimate, keepsakes=True) == expected
+
+
+@pytest.mark.parametrize("case", ["blank", "short", "texture", "target"])
+async def test_no_repeated_swipe_after_an_unusable_empty_overlap(monkeypatch, case):
+    from cloud_nte.game.modules.auction import scan
+
+    grid = np.random.default_rng(14).integers(5, 105, (446, 282, 3), dtype=np.uint8)
+    grid[165:281] = 18
+    top = (grid[:281].copy(), grid[:281].copy())
+    if case == "texture":
+        top[1][-68:-53, 50:90] = 240
+    window = (grid[165:],) * 2
+    game = SimpleNamespace(current=frame(8), scroll=AsyncMock())
+    board = Screen(
+        "bidding",
+        "",
+        round_no=3,
+        seconds=42,
+        seat_no=1,
+        field="标准对局",
+        lot="拍品",
+        assets=10_000_000,
+        estimate=1_314_520 if case == "target" else 536_901,
+    )
+    now = time.monotonic()
+    pair = [Sample(i, now - 0.1 * (2 - i), str(i), [], seat_no=1) for i in (1, 2)]
+    session = SimpleNamespace(
+        game=game,
+        bid_grids=top,
+        bid_timing=BidTiming(),
+        controls=AsyncMock(),
+        log=Mock(rounds={3: {}}),
+        bid_scroll=0,
+        read=AsyncMock(),
+        report=Mock(),
+    )
+
+    async def peek(*args):
+        if game.scroll.await_count > 1:
+            return None
+        game.current = frame(32 if case == "short" else 72)
+        return window
+
+    async def refresh(*args, **kwargs):
+        game.current = frame(8)
+        return replace(board, seconds=36), pair
+
+    monkeypatch.setattr(scan, "_peek", peek)
+    monkeypatch.setattr(scan, "refresh_panel", refresh)
+    result = await inspect_bid(session, board, pair)
+    swipes = [a.args[0] for a in game.scroll.await_args_list]
+    assert session.log.rounds[3] == {} and session.bid_scroll == 0
+    if case == "blank":
+        assert swipes == [1320, -1440] and result[0].seconds == 36
+        session.log.write.assert_any_call("bid_scroll_empty_overlap", round_no=3)
+    else:
+        assert swipes == [1320, 1320] and result is None
+
+
+@pytest.mark.parametrize("case", ["empty", "highlight", "dim_item", "short_gap", "target"])
+async def test_six_empty_rows_avoid_one_more_downward_swipe(monkeypatch, case):
+    from cloud_nte.game.modules.auction import scan
+
+    # Live 15-row extension. The last six rows contain only dark grid lines.
+    grid = np.random.default_rng(17).integers(5, 105, (446, 282, 3), dtype=np.uint8)
+    grid[-169:] = 12
+    grid[-169::28] = 36
+    grid[-169:, ::28] = 36
+    top = (grid[:281],) * 2
+    second = grid[165:].copy()
+    if case == "highlight":
+        second[-100, 90] = 120
+    if case == "dim_item":
+        second[-148:-124, 4:26] = 82
+    if case == "short_gap":
+        second[-169:-161, 90:110] = 199
+    window = (grid[165:], second)
+    game = SimpleNamespace(current=frame(8), scroll=AsyncMock())
+    board = Screen(
+        "bidding",
+        "",
+        round_no=1,
+        seconds=39,
+        seat_no=1,
+        field="标准对局",
+        lot="拍品",
+        assets=10_000_000,
+        estimate=1_314_520 if case == "target" else 44_865,
+    )
+    now = time.monotonic()
+    pair = [Sample(i, now - 0.1 * (2 - i), str(i), [], seat_no=1) for i in (1, 2)]
+    session = SimpleNamespace(
+        game=game,
+        bid_grids=top,
+        bid_timing=BidTiming(),
+        controls=AsyncMock(),
+        log=Mock(rounds={1: {}}),
+        bid_scroll=0,
+        read=AsyncMock(),
+        report=Mock(),
+    )
+
+    async def peek(*args):
+        if game.scroll.await_count > 1:
+            return None
+        game.current = frame(72)
+        return window
+
+    refresh = AsyncMock(return_value=(replace(board, seconds=32), pair))
+    monkeypatch.setattr(scan, "_peek", peek)
+    monkeypatch.setattr(scan, "refresh_panel", refresh)
+    result = await inspect_bid(session, board, pair)
+    if case == "empty":
+        assert result[0].seconds == 32
+        game.scroll.assert_awaited_once()
+        refresh.assert_awaited_once()
+        assert session.bid_scroll == 1
+        assert session.log.rounds[1] == {"scanned_rows": 15, "in_place": True}
+        session.log.write.assert_any_call("bid_scroll_empty_tail", round_no=1, steps=1)
+    else:
+        # Any positive evidence in either frame or enough value for a target
+        # follows the ordinary next-window checks. An unverified peek must stop.
+        assert result is None and game.scroll.await_count == 2
+        refresh.assert_not_awaited()
+
+
 @pytest.mark.parametrize("scenario", ["normal", "partial", "sharper", "one_clear", "split"])
 async def test_recheck_bottom_controls_uses_only_verified_cells(monkeypatch, scenario):
     from cloud_nte.game.modules.auction import scan

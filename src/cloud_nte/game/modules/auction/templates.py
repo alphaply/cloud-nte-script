@@ -19,11 +19,12 @@ KEEPSAKE_TARGETS = {
 }
 
 
-def priced_targets(names, estimate):
+def priced_targets(names, estimate, *, keepsakes=False):
     """Recheck the floor on the observation that identified the item."""
+    catalog = TARGETS | KEEPSAKE_TARGETS if keepsakes else TARGETS
     return tuple(
         name
-        for name, (_, _, minimum) in TARGETS.items()
+        for name, (_, _, minimum) in catalog.items()
         if name in names and (estimate or 0) >= minimum
     )
 
@@ -231,25 +232,28 @@ def glyphs(plane, box, italic, *, tilt=0.22, threshold=134, scale=1):
     return digits
 
 
-def _native_amount(frame, name):
-    """Separate adjacent strokes before downsampling can join them."""
-    import cv2
-
-    x, y, r, b = BOXES_NUM[name]
-    raw = cv2.cvtColor(frame.pixels[2 * y : 2 * b, 2 * x : 2 * r], cv2.COLOR_BGR2GRAY)
-    smooth = cv2.GaussianBlur(raw, (3, 3), 0.9)
+def _amount_pair(image, masks):
     readings = []
-    for tilt, threshold in ((0.22, 156), (0.24, 164)):
+    for tilt, threshold in masks:
         digits = glyphs(
-            smooth,
-            (0, 0, smooth.shape[1], smooth.shape[0]),
+            image,
+            (0, 0, image.shape[1], image.shape[0]),
             True,
             tilt=tilt,
             threshold=threshold,
             scale=2,
         )
         readings.append(_match_digits(digits, True, 0.85, 0.15))
-    return readings[0] if readings[0] == readings[1] else None
+    return readings
+
+
+def _native_amount(frame, name):
+    """Separate adjacent strokes before downsampling can join them."""
+    import cv2
+
+    x, y, r, b = BOXES_NUM[name]
+    raw = cv2.cvtColor(frame.pixels[2 * y : 2 * b, 2 * x : 2 * r], cv2.COLOR_BGR2GRAY)
+    return _amount_pair(cv2.GaussianBlur(raw, (3, 3), 0.9), ((0.22, 156), (0.24, 164)))
 
 
 def read_digits(plane, name, *, seat_box=None, tilt=0.22, threshold=134, frame=None):
@@ -259,25 +263,38 @@ def read_digits(plane, name, *, seat_box=None, tilt=0.22, threshold=134, frame=N
     # The smaller amber seat font needs a larger gap from the runner-up.
     minimum, margin = (0.80, 0.12) if seat_box is not None else (0.84, 0.035)
     if not digits and name == "amount" and seat_box is None:
-        if frame is not None and (frame.width, frame.height) == (1920, 1080):
-            return _native_amount(frame, name)
+        native = frame is not None and (frame.width, frame.height) == (1920, 1080)
+        if native:
+            a, b = _native_amount(frame, name)
+            if a is not None or b is not None:
+                return a if a == b else None
         # Compressed italic pairs such as "48" can form a single component.
         # Only retry failed segmentation, never replace a conflicting number.
         retry = glyphs(plane, BOXES_NUM[name], True, tilt=0.26, threshold=142)
         value = _match_digits(retry, True, 0.90, margin)
-        if value is not None:
+        if value is not None and not native:
             return value
         # Some pairs (44, 48, 77) stay joined. Require two complete
         # segmentations, a wide runner-up gap and no conflicting read.
         veto = _match_digits(retry, True, minimum, margin)
         votes = []
-        for t, v in ((0.21, 142), (0.24, 142), (0.28, 142), (0.22, 158), (0.23, 164)):
+        # A compressed leading 44 (449,972) can stay joined until the last mask.
+        for t, v in ((0.21, 142), (0.24, 142), (0.28, 142), (0.22, 158), (0.23, 164), (0.28, 168)):
             found = glyphs(plane, BOXES_NUM[name], True, tilt=t, threshold=v)
             value = _match_digits(found, True, 0.85, 0.15)
             if value is not None:
                 votes.append(value)
         if len(votes) >= 2 and len(set(votes)) == 1 and veto in (None, votes[0]):
             return votes[0]
+        if not votes and veto is None:
+            # When both 44 and 55 touch, a half-pixel shift can separate the
+            # strokes. Require two strict full reads, with no prior number.
+            import cv2
+
+            x, y, r, b = BOXES_NUM[name]
+            crop = cv2.resize(plane[y:b, x:r], None, fx=2, fy=2, interpolation=cv2.INTER_LANCZOS4)
+            a, b = _amount_pair(crop, ((0.22, 172), (0.25, 176)))
+            return a if a == b else None
         return None
     if not digits and seat_box is not None:
         # Adjacent amber sevens can touch. Retry only failed segmentation,
@@ -296,7 +313,8 @@ def read_digits(plane, name, *, seat_box=None, tilt=0.22, threshold=134, frame=N
         and frame is not None
         and (frame.width, frame.height) == (1920, 1080)
     ):
-        return _native_amount(frame, name)
+        a, b = _native_amount(frame, name)
+        return a if a == b else None
     return value
 
 
