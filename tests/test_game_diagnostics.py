@@ -213,6 +213,49 @@ async def test_visual_frame_reuses_a_recent_capture_as_stale_and_blocks_movement
     page.keyboard.down.assert_not_awaited()
 
 
+@pytest.mark.parametrize("reason,held,profile,retry", [
+    ("timeout", False, "low_cpu", True),
+    ("screenshot_unavailable", False, "low_cpu", True),
+    ("frame_context_changed", False, "low_cpu", True),
+    ("command_error", False, "low_cpu", False),
+    ("timeout", True, "low_cpu", False),
+    ("timeout", False, "balanced", False),
+])
+async def test_first_game_frame_retries_only_transient_reads_without_held_keys(reason, held, profile, retry):
+    failure = TaskError("game_frame_capture_failed", "capture failed", details={"browser_failure": reason})
+    frames = SimpleNamespace(capture=AsyncMock(side_effect=[failure, b"fresh"]), game_capture_retries=0)
+    game = object.__new__(VisualGame)
+    game.browser = SimpleNamespace(input=SimpleNamespace(held={"w"} if held else set()), frames=frames)
+    game.ctx = SimpleNamespace(ocr_profile=profile)
+    game.vision = SimpleNamespace(decode=Mock(return_value=np.zeros((20, 30, 3), dtype="uint8")))
+    game.current = game.last_video = None
+    game.checkpoint = AsyncMock()
+    game.tap = AsyncMock()
+    if retry:
+        assert (await game.frame()).data == b"fresh"
+    else:
+        with pytest.raises(TaskError, match="capture failed"):
+            await game.frame()
+    assert frames.capture.await_count == game.checkpoint.await_count == 1 + int(retry)
+    assert frames.game_capture_retries == int(retry)
+    game.tap.assert_not_awaited()
+
+
+async def test_first_game_frame_retry_stops_on_repeat_error_or_account_loss():
+    failure = TaskError("game_frame_capture_failed", "capture failed", details={"browser_failure": "timeout"})
+    for lost in (True, False):
+        frames = SimpleNamespace(capture=AsyncMock(side_effect=failure))
+        game = object.__new__(VisualGame)
+        game.ctx = SimpleNamespace(ocr_profile="low_cpu")
+        game.browser = SimpleNamespace(input=SimpleNamespace(held=set()), frames=frames)
+        game.current = None
+        game.checkpoint = AsyncMock(side_effect=[None, TaskError("account_in_use", "occupied") if lost else None])
+        with pytest.raises(TaskError) as caught:
+            await game.frame()
+        assert caught.value.code == ("account_in_use" if lost else "game_frame_capture_failed")
+        assert frames.capture.await_count == (1 if lost else 2)
+
+
 async def test_visual_frame_does_not_reuse_an_old_capture_as_stale():
     pixels = np.zeros((20, 30, 3), dtype="uint8")
     browser = SimpleNamespace(

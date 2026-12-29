@@ -254,47 +254,47 @@ class VisualGame:
             capture_args = {"game_only": True}
             if include_overlay:
                 capture_args["include_overlay"] = True
-            # A single serialized capture is enough for the task path. The
-            # FrameSource keeps its larger retry budget for callers that do not
-            # have a trusted frame to reuse.
+            # Own the retry budget here so a fallback read cannot replay an input.
             if hasattr(self.browser.frames, "_capture_game"):
                 capture_args["max_game_capture_attempts"] = 1
             try:
                 data = await self.browser.frames.capture(**capture_args)
             except TaskError as error:
                 controller = getattr(self.browser, "input", None)
-                failure = (
-                    (error.details or {}).get("browser_failure")
-                    if hasattr(error, "details")
-                    else None
-                )
-                reusable = (
-                    previous is not None
-                    and not getattr(controller, "held", None)
-                    and time.monotonic() - previous.captured_at <= STALE_FRAME_MAX_AGE_SECONDS
-                    and error.code == "game_frame_capture_failed"
-                    and failure in {"timeout", "screenshot_unavailable", "frame_context_changed"}
-                )
-                if not reusable:
+                if (getattr(controller, "held", None) or error.code != "game_frame_capture_failed"
+                        or error.details.get("browser_failure") not in {
+                            "timeout", "screenshot_unavailable", "frame_context_changed"
+                        }):
                     raise
-                self.current = replace(previous, stale=True)
-                setattr(self.browser, "stale_game_frame", True)
-                emit = getattr(self.ctx, "emit", None)
-                if callable(emit):
-                    emit(
-                        {
-                            "type": "metric",
-                            "details": {
-                                "stale_frame_reused": True,
-                                "stale_frame_age_ms": round(
-                                    (time.monotonic() - previous.captured_at) * 1000, 1
-                                ),
-                                "stale_frame_backoff_ms": round(STALE_FRAME_BACKOFF_SECONDS * 1000),
-                            },
-                        }
-                    )
+                if (previous is not None
+                        and time.monotonic() - previous.captured_at <= STALE_FRAME_MAX_AGE_SECONDS):
+                    self.current = replace(previous, stale=True)
+                    setattr(self.browser, "stale_game_frame", True)
+                    emit = getattr(self.ctx, "emit", None)
+                    if callable(emit):
+                        emit(
+                            {
+                                "type": "metric",
+                                "details": {
+                                    "stale_frame_reused": True,
+                                    "stale_frame_age_ms": round(
+                                        (time.monotonic() - previous.captured_at) * 1000, 1
+                                    ),
+                                    "stale_frame_backoff_ms": round(STALE_FRAME_BACKOFF_SECONDS * 1000),
+                                },
+                            }
+                        )
+                    await asyncio.sleep(STALE_FRAME_BACKOFF_SECONDS)
+                    return self.current
+                if not low_cpu(self):
+                    raise
                 await asyncio.sleep(STALE_FRAME_BACKOFF_SECONDS)
-                return self.current
+                await self.checkpoint()
+                if getattr(controller, "held", None):
+                    raise
+                if hasattr(self.browser.frames, "game_capture_retries"):
+                    self.browser.frames.game_capture_retries += 1
+                data = await self.browser.frames.capture(**capture_args)
             pixels = self.vision.decode(data)
             height, width = pixels.shape[:2]
             video_frames = getattr(self.browser.frames, "last_game_video_frames", None)
