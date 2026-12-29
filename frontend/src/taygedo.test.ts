@@ -1,11 +1,25 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { NMessageProvider } from 'naive-ui'
 import { taygedoConfig, type TaygedoAccount } from './api'
 import TaygedoPanel from './TaygedoPanel.vue'
 
+// During leave Naive UI still renders the title with show=false.
+vi.mock('naive-ui', async importOriginal => ({
+  ...await importOriginal<typeof import('naive-ui')>(),
+  NModal: ({ show, title }: { show: boolean; title: string }) =>
+    show ? null : h('h2', title),
+}))
+
 describe('塔吉多账号控制台', () => {
+  it('renders both titles after the dialog targets have been cleared', async () => {
+    const html = await renderToString(h(NMessageProvider, null, { default: () => h(TaygedoPanel) }))
+    expect(html).toContain('塔吉多登录')
+    expect(html).toContain('最近 30 条签到记录')
+    expect(html).not.toMatch(/undefined|null/)
+  })
+
   it('shows separate account actions before any login', async () => {
     const html = await renderToString(h(NMessageProvider, null, { default: () => h(TaygedoPanel) }))
     expect(html).toContain('塔吉多自动签到')

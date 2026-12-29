@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   NButton, NCheckbox, NEmpty, NForm, NFormItem, NInput, NModal, NPopconfirm,
   NRadioButton, NRadioGroup, NSwitch, NTag, NTimePicker, useMessage,
@@ -19,6 +19,11 @@ const loginTarget = ref<TaygedoAccount>()
 const mode = ref('password')
 const phone = ref(''), password = ref(''), code = ref(''), remember = ref(true)
 const history = ref<TaygedoAccount>()
+// Keep the last rendered title through leave while clearing credentials immediately.
+const loginTitle = computed<string>(last => loginTarget.value
+  ? '塔吉多登录 · ' + loginTarget.value.name : last ?? '塔吉多登录')
+const historyTitle = computed<string>(last => history.value
+  ? '最近 30 条签到记录 · ' + history.value.name : last ?? '最近 30 条签到记录')
 const logs = ref<TaygedoLog[]>([])
 const authLabels = { ready: '凭证有效', required: '需重新登录', unknown: '未登录' }
 const label = (status?: string) => status && statusLabels[status] || '待签到'
@@ -191,7 +196,7 @@ function remove(row: TaygedoAccount) {
     </NModal>
 
     <NModal :show="!!loginTarget" preset="card" class="account-notice-modal" :closable="!busy" :mask-closable="!busy"
-      :title="'塔吉多登录 · ' + loginTarget?.name" @update:show="v => { if (!v) login() }">
+      :title="loginTitle" @update:show="v => { if (!v) login() }">
       <NForm @submit.prevent="authenticate()">
         <NRadioGroup v-model:value="mode">
           <NRadioButton value="password">密码登录</NRadioButton><NRadioButton value="sms">短信验证码登录</NRadioButton>
@@ -212,7 +217,7 @@ function remove(row: TaygedoAccount) {
       </NForm>
     </NModal>
 
-    <NModal :show="!!history" preset="card" class="account-notice-modal" :title="'最近 30 条签到记录 · ' + history?.name"
+    <NModal :show="!!history" preset="card" class="account-notice-modal" :title="historyTitle"
       @update:show="v => { if (!v) history = undefined }">
       <NEmpty v-if="!logs.length" description="暂无签到记录"/>
       <div v-for="log in logs" :key="log.id" class="record">
