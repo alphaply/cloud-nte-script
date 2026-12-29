@@ -280,6 +280,43 @@ async def test_fixed_short_offer_still_needs_time_for_the_echo_and_confirmation(
     assert receipt["cash_change"] == 0
 
 
+@pytest.mark.parametrize("fault", ["", "other_amount", "not_cropped", "digits", "no_submit"])
+async def test_reveal_crossing_into_settlement_only_waits_for_a_fresh_card(
+    tmp_path, monkeypatch, fault
+):
+    live = session.AuctionSession(sea_game(tmp_path, monkeypatch), fixed())
+    live.pending = 0 if fault == "no_submit" else 10_000
+    first = Sample(
+        1,
+        1.0,
+        "old",
+        revealed(1, 11_000 if fault == "other_amount" else 10_000),
+        seat_no=2,
+        cropped=fault != "not_cropped",
+    )
+    second = Sample(
+        2,
+        1.2,
+        "new",
+        [hit("最终成交价", 0.52, 0.51)],
+        numbers={"price": 824_520} if fault == "digits" else {},
+    )
+    transition = classify_pair(first, second)
+    assert transition.phase == "settlement" and transition.sale_price is None
+    live.end_panel = transition, (first, second)
+    live._probe_post_reveal = AsyncMock(return_value="reveal")
+    live.read = AsyncMock(side_effect=TaskError("no_video", "复核帧中断"))
+    with pytest.raises(TaskError, match="复核帧中断"):
+        await live.settle(SimpleNamespace(assets=1_200_000))
+    if fault:
+        live._probe_post_reveal.assert_not_awaited()
+    else:
+        live._probe_post_reveal.assert_awaited_once_with(limit=3.5)
+    live.read.assert_awaited_once_with(settling=True)
+    live.game.tap.assert_not_awaited()
+    assert not live.receipts
+
+
 async def test_changed_wallet_and_winner_banner_do_not_close_the_lot(tmp_path, monkeypatch):
     probe = AsyncMock(return_value="reveal")
     monkeypatch.setattr(session.AuctionSession, "_probe_post_reveal", probe)

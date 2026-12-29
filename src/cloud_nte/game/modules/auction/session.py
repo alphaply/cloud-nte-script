@@ -119,6 +119,21 @@ def _warning_ready(pair):
     return True
 
 
+def _settlement_intro(pair, pending):
+    """Identify an early transition for passive waiting only."""
+    first, second = pair
+    if (
+        first.cropped
+        and not second.cropped
+        and second.numbers == {}
+        and matching_badge(first.hits, pending)
+    ):
+        return "badge_to_card"
+    if all(unique_hit(s.hits, (0.46, 0.48, 0.12, 0.065), "最终成交价") for s in pair):
+        return "center_price"
+    return None
+
+
 class AuctionSession:
     def __init__(self, game, settings: AuctionConfig):
         self.game, self.settings = game, settings
@@ -1719,15 +1734,14 @@ class AuctionSession:
                         uncertain_cards == 1
                         and self.bidding
                         and not self.animation_skipped
-                        and all(
-                            unique_hit(s.hits, (0.46, 0.48, 0.12, 0.065), "最终成交价")
-                            for s in pair
-                        )
+                        and (intro := _settlement_intro(pair, self.pending))
                     ):
-                        # This center label precedes the real, left-aligned card.
-                        # Always re-read both prices and controls on a fresh pair.
-                        self.log.write("settlement_intro")
-                        await self._probe_post_reveal(limit=2.5)
+                        # A mixed reveal/card pair preceded the active skip by
+                        # 3.4 s. Always re-read amounts and controls together.
+                        self.log.write("settlement_intro", source=intro)
+                        await self._probe_post_reveal(
+                            limit=3.5 if intro == "badge_to_card" else 2.5
+                        )
                         continue
                     if uncertain_cards >= 3 and self.entered_at and not self.pending_tool:
                         wallet = loss_wallet(pair, opening.assets)
