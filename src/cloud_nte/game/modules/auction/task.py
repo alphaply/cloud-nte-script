@@ -161,6 +161,12 @@ async def read_reward_line(game, frame, hits):
     original = re.fullmatch(
         r"奖励金获取::?([0-9,]*)", "".join(normalized_text(h.text) for h in line)
     )
+    if len(line) == 2 and normalized_text(line[0].text) == "奖励金获取:!":
+        # A stray mark after the colon is not a digit. Only the separate
+        # amount can be a candidate, still subject to the full-line reread.
+        original = re.fullmatch(
+            r"([1-9][0-9]{0,2}(?:,[0-9]{3}){1,2})", normalized_text(line[1].text)
+        )
     # A lone zero is often weak. Re-read the *whole* line, including the
     # label, and still require the exact same amount on both frames.
     weak_zero = (

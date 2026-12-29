@@ -532,6 +532,24 @@ async def test_scroll_only_needs_settlement_and_same_price(problem):
     assert session.read.await_count == (2 if problem == "missing" else 1)
 
 
+@pytest.mark.parametrize(
+    "reread,expected",
+    [("奖励金获取：5,679", 5_679), ("奖励金获取：15,679", None), ("奖励金获取：！5,679", None)],
+)
+async def test_split_reward_with_extra_mark_needs_independent_full_line(reread, expected):
+    hits = [
+        *final_card(assets=9_660_303, price=250_000, value=193_205)[:-2],
+        hit("奖励金获取：！", 460 / 960, 506 / 540, 0.966),
+        hit("5,679", 520 / 960, 506 / 540, 1.0),
+        hit("退出（104s）", 0.91, 0.929),
+    ]
+    vision = SimpleNamespace(text_line=Mock(return_value=(reread, 0.98)))
+    assert classify(hits).reward is None
+    checked = await task.read_reward_line(SimpleNamespace(vision=vision), frame(), hits)
+    assert classify(checked).reward == expected
+    vision.text_line.assert_called_once()
+
+
 async def test_overlapping_reward_colon_requires_matching_crop():
     # Two OCR boxes can both include the colon. Only the full-line crop disambiguates it.
     hits = [

@@ -778,6 +778,46 @@ def test_loss_card_with_passive_sale_label_requires_verified_dividend(fault):
     assert loss_wallet((a, b), opening) == (None if fault else 26_253_136)
 
 
+@pytest.mark.parametrize("fault", ["none", "price", "value", "reward"])
+async def test_unread_dividend_uses_exact_loss_history_after_three_pairs(
+    tmp_path, monkeypatch, fault
+):
+    from cloud_nte.game.modules.auction.vision import Sample, Screen, classify_pair
+
+    session = supervised_session(tmp_path)
+    session.entered_at = time.time() - 125
+    card = final_card(assets=6_010_240, price=502_400, value=400_000)
+    card[-2:-1] = [hit("奖励金获取：！", 0.48, 0.937), hit("10,240", 0.54, 0.937)]
+    pair = [Sample(i, i, str(i), card) for i in (1, 2)]
+    end = classify_pair(*pair)
+    assert end.reward is None and end.sale_price == 502_400
+    assert loss_wallet(pair, 6_000_000) is None
+    assert loss_wallet(pair, 6_010_240, for_history=True) is None
+    assert loss_wallet(pair, 6_000_000, for_history=True) == 6_010_240
+    session.read = AsyncMock(side_effect=[(end, pair)] * 3)
+    session.controls.button = AsyncMock()
+    session.lobby = AsyncMock(
+        return_value=(Screen("lobby", "", venue="真珠场", assets=6_010_240), [])
+    )
+    records = history(time.time())
+    row = records["observation"]["records"][0]
+    if fault != "none":
+        key = {"price": "highest_bid", "value": "actual_value", "reward": "reported_income"}[fault]
+        row[key] += 1
+    observed = AsyncMock(return_value=records)
+    monkeypatch.setattr(live, "read_history", observed)
+    result = session.settle(SimpleNamespace(assets=6_000_000))
+    if fault == "none":
+        settled = await result
+        assert settled[2].reward == 10_240 and settled[-1]["history_verified"]
+    else:
+        with pytest.raises(TaskError):
+            await result
+    observed.assert_awaited_once()
+    session.controls.button.assert_awaited_once()
+    assert session.read.await_count == 3
+
+
 @pytest.mark.parametrize("expired", [True, False])
 async def test_loss_history_recovery_rechecks_lobby_and_never_repeats_exit(
     tmp_path, monkeypatch, expired

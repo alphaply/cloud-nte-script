@@ -1780,6 +1780,28 @@ class AuctionSession:
                 complete_grid = all(s.full_grid for s in pair)
                 debit = opening.assets - end.assets
                 if debit <= 0 and end.reward is None:
+                    # A malformed dividend label can persist through the
+                    # entire exit countdown. Never book the wallet delta alone.
+                    if (
+                        uncertain_cards >= 3
+                        and self.entered_at
+                        and not self.pending_tool
+                        and loss_wallet(pair, opening.assets, for_history=True) == end.assets
+                    ):
+                        exit_seconds(pair)
+                        await self.controls.button(
+                            pair, EXIT, EXIT_LABEL, minimum=0.90, deliberate=True
+                        )
+                        hall, fresh = await self.lobby(
+                            venue=self.venue, assets=end.assets, attempts=10, after_exit=True
+                        )
+                        result = await self.check_loss_history(opening, hall, fresh, final_red)
+                        require(
+                            result[2].sale_price == end.sale_price
+                            and result[2].actual_value == end.actual_value,
+                            "战绩与结算卡金额不符，保留原局待核账",
+                        )
+                        return result
                     continue
                 # Save the first page before sell_lot or inspect_loss changes it.
                 # This evidence is never passed to the bidder or used to authorize a sale.

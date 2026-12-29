@@ -386,8 +386,8 @@ def _reward(hits):
     return reward
 
 
-def loss_wallet(pair, opening):
-    """The timed card can prove a loss before it can prove the winning price."""
+def loss_wallet(pair, opening, *, for_history=False):
+    """Verify a timed loss card. A missing dividend only permits a history check."""
     balances = []
     for sample in pair:
         hits = sample.hits
@@ -395,7 +395,12 @@ def loss_wallet(pair, opening):
             return None
         assets = _board_assets(hits)
         reward = _reward(hits)
-        if assets is None or reward is None or opening + reward != assets:
+        if assets is None:
+            return None
+        if reward is None:
+            if not for_history or assets <= opening:
+                return None
+        elif opening + reward != assets:
             return None
         # A loss can still show the passive sale-value label. A positive
         # dividend and all six unchecked filters distinguish it from a win.
@@ -403,7 +408,7 @@ def loss_wallet(pair, opening):
         if any("出售" in h.text and h is not label for h in hits):
             return None
         if label and (
-            not reward
+            assets <= opening
             or sample.filters != (False,) * 6
             or any(
                 _in(h, (0.766, 0.785, 0.122, 0.055)) and normalized_text(h.text) != "0"
