@@ -717,10 +717,10 @@ async def test_paid_confirmation_keeps_same_echo_without_a_second_click(tmp_path
     result = await run_session(game, paid(spend_limit=10000))
     confirmations = [c for c in game.tap.await_args_list if c.args == (0.687, 0.885)]
     assert len(confirmations) == 1
-    assert confirmations[0].kwargs["hover_settle"] >= 0.3
-    assert confirmations[0].kwargs["press_ms"] >= 140
+    assert confirmations[0].kwargs["hover_settle"] == 0.48
+    assert confirmations[0].kwargs["press_ms"] == 220
     turn = result.details["receipts"][0]["rounds"][0]
-    assert turn["submission_unknown"] and not turn["verified"]
+    assert turn["confirmation_stalled"] and turn["submission_unknown"] and not turn["verified"]
     assert result.details["spent"] == 5000
 
 
