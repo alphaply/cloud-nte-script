@@ -95,10 +95,11 @@ class UpdaterService:
         return resolved.auto_update_on_start
 
     def get_status(self, *, settings: UpdateSettingsInput | None = None) -> UpdateStatusView:
+        return self._status(self.load_settings(settings), load_update_state(self.state_path))
+
+    def _status(self, cfg: UpdateSettingsInput, state: dict) -> UpdateStatusView:
         mode = self.mode
         current = self.current_version()
-        cfg = self.load_settings(settings)
-        state = load_update_state(self.state_path)
         env_override = env_auto_update_override()
 
         release: ReleaseInfo | None = None
@@ -108,7 +109,7 @@ class UpdaterService:
             except ValueError:
                 release = None
 
-        has_update = bool(release and is_newer(release.version, current))
+        has_update = bool(release and not state.get("last_check_error") and is_newer(release.version, current))
         skipped_failed = [str(v) for v in (state.get("skipped_failed_versions") or []) if v]
 
         rollback: RollbackRecord | None = None
@@ -170,6 +171,10 @@ class UpdaterService:
         timeout: float | None = None,
     ) -> UpdateStatusView:
         cfg = self.load_settings(settings)
+        return self._status(cfg, self._check_state(cfg, timeout))
+
+    def _check_state(self, cfg: UpdateSettingsInput, timeout: float | None = None) -> dict:
+        # Use this attempt even if persisting it fails. A cached release is display-only offline.
         discovery = discover_latest_release(
             custom_mirror=cfg.update_mirror_url,
             docs_manifest_url=cfg.docs_manifest_url,
@@ -190,7 +195,7 @@ class UpdaterService:
             save_update_state(self.state_path, state)
         except OSError:
             pass
-        return self.get_status(settings=cfg)
+        return state
 
     def apply_update(
         self,
@@ -272,16 +277,15 @@ class UpdaterService:
                 )
 
             # Zip track
-            status = self.check_for_update(settings=cfg)
-            state = load_update_state(self.state_path)
+            state = self._check_state(cfg)
             raw_release = state.get("last_release")
-            if not isinstance(raw_release, dict):
+            if state.get("last_check_error") or not isinstance(raw_release, dict):
                 return UpdateApplyResponse(
                     ok=False,
                     action="failed",
                     mode=mode,
                     previous_version=current,
-                    message=status.last_check_error or "无法获取最新版本清单，请稍后重试。",
+                    message=state.get("last_check_error") or "无法获取最新版本清单，请稍后重试。",
                 )
             release = ReleaseInfo.model_validate(raw_release)
             if not is_newer(release.version, current):
@@ -468,7 +472,7 @@ class UpdaterService:
 
         # 6. Check latest version first (fast short timeout).
         status = self.check_for_update(settings=cfg)
-        if status.last_check_error and not status.has_update:
+        if status.last_check_error:
             return StartupUpdateOutcome(
                 action="check_failed",
                 needs_reexec=False,

@@ -439,6 +439,36 @@ def test_all_mirrors_unreachable_degrades_silently(tmp_path, monkeypatch):
     assert status.has_update is False
 
 
+@pytest.mark.parametrize("read_only_cache", [False, True])
+def test_offline_zip_never_downloads_cached_newer_release(tmp_path, monkeypatch, read_only_cache):
+    from unittest.mock import Mock
+
+    monkeypatch.setenv("CLOUD_NTE_RUNTIME", "zip")
+    monkeypatch.delenv("CLOUD_NTE_UPDATED_REEXEC", raising=False)
+    monkeypatch.delenv("CLOUD_NTE_APP_VERSION", raising=False)
+    _make_fake_project(tmp_path)
+    download = Mock()
+    monkeypatch.setattr("cloud_nte.updater.service.download_release_archive", download)
+
+    def offline(request):
+        raise httpx.ConnectTimeout("offline")
+
+    with httpx.Client(transport=httpx.MockTransport(offline)) as client:
+        service = UpdaterService(tmp_path, tmp_path / "data", http_client=client)
+        release = ReleaseInfo(version="0.1.6.0", tag="v0.1.6.0", sha256="a" * 64,
+                              download_url="https://example.com/new.zip")
+        save_update_state(service.state_path, {"last_release": release.model_dump()})
+        assert service.get_status().has_update
+        if read_only_cache:
+            monkeypatch.setattr("cloud_nte.updater.service.save_update_state", Mock(side_effect=OSError))
+        outcome = service.run_startup_update()
+        assert outcome.action == "check_failed" and not outcome.needs_reexec
+        status = service.check_for_update()
+        assert status.latest_version == release.version and status.last_check_error and not status.has_update
+        assert not service.apply_update().ok
+        download.assert_not_called()
+
+
 def test_apply_mirror_prefix_formats():
     gh = "https://github.com/alphaply/cloud-nte-script/releases/latest/download/latest.json"
     assert apply_mirror_prefix("https://mirror.example/", gh) == f"https://mirror.example/{gh}"
