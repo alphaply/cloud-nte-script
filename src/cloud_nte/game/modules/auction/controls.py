@@ -109,10 +109,18 @@ class Controls:
         self.static_scan = True
 
     async def tap(
-        self, x, y, *, deadline=None, settle=0.8, deliberate=False, digit=False, press_ms=160
+        self,
+        x,
+        y,
+        *,
+        deadline=None,
+        settle=0.8,
+        deliberate=False,
+        digit=False,
+        press_ms=160,
+        hover=0.32,
     ):
         last = self.last_sample
-        hover = 0.32
         # Include cursor travel and the full button hold before the cutoff.
         input_time = hover + press_ms / 1000 + 0.07 if deliberate else 0.2
         cutoff = last.captured_at + (STATIC_FRAME_AGE if deadline is None else MAX_FRAME_AGE)

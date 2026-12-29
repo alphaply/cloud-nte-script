@@ -1243,6 +1243,9 @@ class AuctionSession:
                 # A highlighted button can remain over a zero reveal. Hold
                 # this single confirmation longer, never send a second one.
                 press_ms=220,
+                # The 0000 key is across the keypad from the confirmation.
+                # Let the cursor settle before the single fixed-price tap.
+                hover=0.48 if self.settings.dividend_bid else 0.32,
             )
             sent_at = time.monotonic()
             turn["frame_rechecks"] = self.controls.frame_rechecks - rechecks

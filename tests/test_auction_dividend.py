@@ -356,6 +356,7 @@ async def test_two_fixed_rounds_ledger_and_summary(tmp_path, monkeypatch):
     assert [bid["bid"] for bid in receipt["bids"]] == [10000, 10000]
     confirms = [a for a in game.tap.await_args_list if a.args == (0.687, 0.885)]
     assert [a.kwargs["press_ms"] for a in confirms] == [220, 220]
+    assert [a.kwargs["hover_settle"] for a in confirms] == [0.48, 0.48]
     assert analysis([receipt])["summary"]["active"] == 1
 
 

@@ -224,6 +224,15 @@ async def test_controls_tap_skips_double_checkpoint_and_uses_fast_digit_timing(m
     )
     game.checkpoint.assert_awaited_once()
 
+    # 700 ms fits the default tap but not the fixed-price hover, hold and margin.
+    game.tap.reset_mock()
+    game.last_video = (1.2, 52)
+    with pytest.raises(TaskError):
+        await controls.tap(
+            0.68, 0.88, deliberate=True, hover=0.48, press_ms=220, deadline=time.monotonic() + 0.7
+        )
+    game.tap.assert_not_awaited()
+
 
 @pytest.mark.parametrize(
     "plan", [AuctionConfig(mode="red"), AuctionConfig(mode="dividend", dividend_bid=10_000)]
