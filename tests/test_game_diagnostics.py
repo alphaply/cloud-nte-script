@@ -648,7 +648,9 @@ async def test_preview_reuses_last_frame_after_a_slow_capture(monkeypatch):
 
     requests, replies = queue.Queue(1), queue.Queue(1)
     replies.cancel_join_thread = lambda: None
-    captures = iter((b"first-preview", RuntimeError("screenshot delayed")))
+    captures = iter((b"first-preview", RuntimeError("delayed"), b"first-preview", RuntimeError("lost")))
+    now = 10.
+    monkeypatch.setattr(preview, "time", SimpleNamespace(monotonic=lambda: now))
 
     async def capture(*_, **__):
         value = next(captures)
@@ -660,10 +662,19 @@ async def test_preview_reuses_last_frame_after_a_slow_capture(monkeypatch):
     task = asyncio.create_task(preview.serve_frames(SimpleNamespace(page=None), requests, replies, low_cpu=True))
     try:
         requests.put("first")
-        assert await asyncio.to_thread(replies.get, True, 2) == ("first", b"first-preview")
-        await asyncio.sleep(.5)
-        requests.put("delayed")
-        assert await asyncio.to_thread(replies.get, True, 2) == ("delayed", b"first-preview")
+        first = preview.PreviewFrame(b"first-preview", now)
+        assert await asyncio.to_thread(replies.get, True, 2) == ("first", first)
+        for now in (10.1, 10.5, 10.6):
+            requests.put("cached")
+            assert await asyncio.to_thread(replies.get, True, 2) == ("cached", first)
+        now = 11.
+        requests.put("same pixels")
+        assert await asyncio.to_thread(replies.get, True, 2) == (
+            "same pixels", preview.PreviewFrame(first.data, now)
+        )
+        now = 27.
+        requests.put("expired")
+        assert await asyncio.to_thread(replies.get, True, 2) == ("expired", None)
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)

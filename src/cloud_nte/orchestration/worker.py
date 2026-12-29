@@ -128,7 +128,7 @@ def worker_main(spec: dict, events, commands, cancel):
                     await handoff.expire()
                     if command and command.get("type") == "view_geometry":
                         if spec["task_id"] == "manual_play":
-                            manual["seen"] = now
+                            manual["seen"] = max(manual["seen"], command.get("captured_at", 0.))
                         size = browser.frames.viewport
                         region = {"x": 0, "y": 0, **size}
                         if spec["task_id"] == "login" and command.get("focus_login") and not dragging:

@@ -2,11 +2,13 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NButton, NInput, NAlert, NTag } from 'naive-ui'
 import { normalizedPoint, browserPoint, apiPath } from './api'
+import { isKeepaliveMessage } from './console/frameHealth'
 
 const props = defineProps<{ runId: string; editable: boolean; autoView?: boolean; gameMode?: boolean }>()
 const screen = ref<HTMLCanvasElement>()
 const expanded = ref(false)
 const displayed = ref(false)
+const stale = ref(false)
 const connected = ref(false)
 const disconnected = ref(false)
 const text = ref('')
@@ -16,7 +18,7 @@ const fps = ref(0)
 const locked = ref(false)
 const focused = ref(!props.gameMode)
 const ready = ref(!props.gameMode)
-const canInput = computed(() => props.editable && connected.value && ready.value && displayed.value)
+const canInput = computed(() => props.editable && connected.value && ready.value && displayed.value && !stale.value)
 const canLockMouse = computed(() => !!props.gameMode && canInput.value)
 
 type Rect = { x: number; y: number; width: number; height: number }
@@ -30,6 +32,7 @@ let dragRegion = region
 let dragView = viewport
 let socket: WebSocket | null = null
 let reconnect: ReturnType<typeof setTimeout> | undefined
+let frameTimer: ReturnType<typeof setTimeout> | undefined
 let pending: Frame | null = null
 let decoding = false
 let dragging = false
@@ -53,8 +56,15 @@ function release() {
   }
   locked.value = false
 }
+function frameReceived() {
+  clearTimeout(frameTimer)
+  stale.value = false
+  if (props.editable) frameTimer = setTimeout(() => { stale.value = true }, 4000)
+}
 function close() {
   clearTimeout(reconnect)
+  clearTimeout(frameTimer)
+  stale.value = false
   release()
   socket?.close()
   socket = null
@@ -89,6 +99,7 @@ async function paint() {
         canvas.getContext('2d')!.drawImage(bitmap, sx, sy, w, h, 0, 0, w, h)
         shownView = view
         shownRegion = r
+        frameReceived()
         displayed.value = true
         frames++
         const now = performance.now()
@@ -131,6 +142,10 @@ function connect(attempt = 0) {
       void paint()
       return
     }
+    if (isKeepaliveMessage(e.data)) {
+      frameReceived()
+      return
+    }
     const data = JSON.parse(e.data)
     if (data.type !== 'view_geometry' && data.type !== 'frame') return
     viewport = { width: data.width, height: data.height }
@@ -146,6 +161,8 @@ function connect(attempt = 0) {
   ws.onclose = e => {
     if (socket !== ws) return
     socket = null
+    clearTimeout(frameTimer)
+    stale.value = false
     connected.value = false
     disconnected.value = true
     displayed.value = false
@@ -335,6 +352,7 @@ onBeforeUnmount(() => {
           <NButton size="small" @click="connected ? close() : connect()">{{ connected ? '断开画面' : '连接画面' }}</NButton>
         </div>
       </div>
+      <NAlert v-if="stale && displayed" type="warning" style="margin-bottom:10px">画面暂未更新，已暂停键鼠输入，等待新画面。</NAlert>
       <NAlert v-if="error" type="warning" style="margin-bottom:10px">{{ error }}</NAlert>
       <NAlert v-if="lockNotice" type="info" closable style="margin-bottom:10px" @close="lockNotice=''">{{ lockNotice }}</NAlert>
       <div class="session-frame">

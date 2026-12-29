@@ -732,10 +732,11 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             raise HTTPException(404, "此运行没有实时画面")
         if worker.get("task_id") == "login" or not worker.get("preview_channels"):
             raise HTTPException(409, "登录任务请使用接管画面")
-        data = await preview_frame(worker)
+        frame = await preview_frame(worker)
         headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
-        if not data:
+        if not frame:
             return Response(status_code=204, headers=headers)
+        data = frame.data
         headers["ETag"] = '"' + hashlib.blake2s(data, digest_size=12).hexdigest() + '"'
         if request.headers.get("if-none-match") == headers["ETag"]:
             return Response(status_code=304, headers=headers)
@@ -853,14 +854,18 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                     return
                 await asyncio.sleep(.1)
             if interactive and worker.get("preview_channels"):
-                from cloud_nte.runtime.preview import preview_frame
+                from cloud_nte.runtime.preview import PREVIEW_TIMEOUT, preview_frame
 
                 last_geometry, next_probe, last_image = None, 0., None
-                last_frame = time.monotonic()
+                connected_at = time.monotonic()
+                last_capture = last_sent = 0.
                 while controller.workers.get(run_id) is worker and authorized(app, websocket):
                     started = time.monotonic()
                     if started >= next_probe:
-                        if not controller.send_control(run_id, {"type": "view_geometry", "focus_login": focus_login}):
+                        if not controller.send_control(run_id, {
+                            "type": "view_geometry", "focus_login": focus_login,
+                            "captured_at": last_capture,
+                        }):
                             warn("画面请求未送达执行进程，请重新连接")
                             await websocket.close(code=1013)
                             return
@@ -870,14 +875,20 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
                         await websocket.send_json(geometry)
                         last_geometry = geometry
                         last_image = None
-                    data = await preview_frame(worker)
-                    if data and last_geometry:
-                        last_frame = time.monotonic()
-                        if data != last_image:
+                    frame = await preview_frame(worker)
+                    if frame and last_geometry and frame.captured_at > (last_capture or connected_at):
+                        # Equal pixels can be a successful new capture. Cached pixels
+                        # retain the old timestamp and must not extend the control lease.
+                        if frame.data != last_image:
                             async with asyncio.timeout(10):
-                                await websocket.send_bytes(data)
-                            last_image = data
-                    elif time.monotonic() - last_frame > 15:
+                                await websocket.send_bytes(frame.data)
+                            last_image = frame.data
+                            last_sent = frame.captured_at
+                        elif frame.captured_at - last_sent >= 1:
+                            await websocket.send_json({"type": "keepalive", "static": True})
+                            last_sent = frame.captured_at
+                        last_capture = frame.captured_at
+                    if time.monotonic() - (last_capture or connected_at) > PREVIEW_TIMEOUT:
                         warn("浏览器已启动，但未收到实时画面，请重新连接或检查浏览器状态")
                         await websocket.close(code=1011)
                         return

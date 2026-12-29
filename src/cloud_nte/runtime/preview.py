@@ -5,6 +5,7 @@ import base64
 import queue
 import time
 import uuid
+from typing import NamedTuple
 
 PREVIEW_VIDEO_CAPTURE = """async ({maxWidth, maxHeight, quality}) => {
     const video = document.querySelector('#gameVideo video');
@@ -73,9 +74,16 @@ def preview_capture_limits(low_cpu: bool) -> tuple[int, int, int, float]:
     )
 
 
+class PreviewFrame(NamedTuple):
+    data: bytes
+    captured_at: float
+
+
+PREVIEW_TIMEOUT = 15
+
+
 async def serve_frames(browser, requests, replies, *, low_cpu=False):
     latest = None
-    last_at = 0.0
     next_capture_at = 0.0
     capture_failures = 0
     width, height, quality, min_interval = preview_capture_limits(low_cpu)
@@ -86,35 +94,34 @@ async def serve_frames(browser, requests, replies, *, low_cpu=False):
             token = await asyncio.to_thread(requests.get, True, 1.0)
         except queue.Empty:
             continue
-        data = None
         now = time.monotonic()
-        if latest is not None and (now < next_capture_at or now - last_at < min_interval):
-            data = latest
-        else:
+        if now >= next_capture_at:
             try:
                 async with asyncio.timeout(2.2):
                     data = await _capture_preview_bytes(
                         browser, width=width, height=height, quality=quality
                     )
-                if data is not None:
-                    latest = data
-                    last_at = time.monotonic()
-                    next_capture_at = last_at
+                if data:
+                    latest = PreviewFrame(data, time.monotonic())
+                    next_capture_at = latest.captured_at + min_interval
                     capture_failures = 0
+                else:
+                    next_capture_at = now + min_interval
             except Exception:
                 # Keep the last complete preview during a slow screenshot or
                 # OCR-heavy browser turn. Exponential backoff prevents a
                 # viewer retry from adding another capture to the same task.
-                data = latest
                 capture_failures += 1
                 next_capture_at = now + min(.8, .2 * (2 ** min(capture_failures - 1, 2)))
         try:
-            replies.put_nowait((token, data))
+            if latest and time.monotonic() - latest.captured_at > PREVIEW_TIMEOUT:
+                latest = None
+            replies.put_nowait((token, latest))
         except queue.Full:
             pass
 
 
-async def read_frame(worker):
+async def read_frame(worker) -> PreviewFrame | None:
     requests, replies = worker["preview_channels"]
     token = uuid.uuid4().hex
     try:
@@ -129,7 +136,7 @@ async def read_frame(worker):
     return None
 
 
-async def preview_frame(worker):
+async def preview_frame(worker) -> PreviewFrame | None:
     # Concurrent viewers share a single outstanding pull, including during disconnects.
     pending = worker.get("preview_pending")
     if pending is None or pending.done():

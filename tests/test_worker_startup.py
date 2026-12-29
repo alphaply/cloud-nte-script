@@ -288,6 +288,45 @@ def test_import_and_browser_start_timeouts_close_process(client, account, monkey
         process.kill.assert_called_once()
 
 
+def test_only_successful_captures_extend_control_even_if_pixels_are_unchanged(client, account, monkeypatch):
+    from cloud_nte.runtime import preview
+    from cloud_nte.web import api
+
+    ctrl = client.app.state.controller
+    with ctrl.sessions.begin() as db:
+        row = Run(account_id=account["id"], task_id="manual_play", status="running")
+        db.add(row)
+        db.flush()
+        run_id = row.id
+    worker = {
+        "run_id": run_id, "commands": queue.Queue(), "preview_channels": (queue.Queue(), queue.Queue()),
+        "view_geometry": {"type": "view_geometry", "width": 960, "height": 540, "ready": True},
+    }
+    now = 100.
+    clock = Mock(monotonic=lambda: now, time=time.time)
+    monkeypatch.setattr(api, "time", clock)
+    timestamps = iter([99., 102., 103., 103., 103.])
+
+    async def pull(_):
+        nonlocal now
+        now += 1 if now < 103 else 8
+        return preview.PreviewFrame(b"unchanged", next(timestamps))
+
+    monkeypatch.setattr(preview, "preview_frame", pull)
+    ctrl.active = worker
+    try:
+        with client.websocket_connect(f"/api/v1/runs/{run_id}/control", headers=ORIGIN) as ws:
+            assert ws.receive_json()["type"] == "view_geometry"
+            assert ws.receive_bytes() == b"unchanged"
+            assert ws.receive_json() == {"type": "keepalive", "static": True}
+            assert ws.receive()["code"] == 1011
+        probes = [c["captured_at"] for c in worker["commands"].queue if c["type"] == "view_geometry"]
+        assert probes == [0, 0, 102, 103, 103]
+        assert any(c["type"] == "release" for c in worker["commands"].queue)
+    finally:
+        ctrl.active = None
+
+
 def test_control_sessions_distinguish_conflict_and_cleanup_on_sender_error(client, account, monkeypatch):
     ctrl = client.app.state.controller
     with ctrl.sessions.begin() as db:
