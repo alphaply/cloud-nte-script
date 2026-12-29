@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from cloud_nte.orchestration import tasks
+from cloud_nte.orchestration import browser_tasks, tasks
 from cloud_nte.runtime.browser import TaskError
 
 
@@ -108,7 +108,7 @@ def navigation(monkeypatch):
 
     monkeypatch.setattr(tasks, "time", Clock)
     monkeypatch.setattr(tasks.asyncio, "sleep", sleep)
-    monkeypatch.setattr(tasks, "Vision", FakeVision)
+    monkeypatch.setattr(browser_tasks, "Vision", FakeVision)
     monkeypatch.setattr(tasks.CloudSite, "require_identity", identity)
     monkeypatch.setattr(tasks.CloudSite, "video_status", video_status)
     from cloud_nte.game.common.visual import VisualGame
