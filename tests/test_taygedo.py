@@ -88,6 +88,8 @@ class Server:
                 assert request.headers["authorization"].startswith("secret-access")
         if self.errors.get(path):
             code = self.errors[path].pop(0)
+            if isinstance(code, Exception):
+                raise code
             return httpx.Response(
                 code if code in (401, 402) else 200, json={"code": code, "msg": SENSITIVE}
             )
@@ -234,6 +236,30 @@ def test_renew_partial_and_retry(client, server, sms, code):
     assert client.post(path + "/checkin").json()["status"] == "succeeded"
     assert server.paths.count(APP) == 2
     assert client.get(ACCOUNTS).json()[0]["today_status"] == "succeeded"
+
+
+@pytest.mark.parametrize("sms,previous", [(False, "ready"), (True, "ready"), (True, "required")])
+def test_renewal_timeout_preserves_auth_and_defers_retry(client, server, app, sms, previous):
+    path = create(client)
+    login(client, path, sms)
+    with app.state.sessions.begin() as db:
+        db.get(TaygedoAccount, path.split("/")[-1]).auth_status = previous
+    renew = REFRESH if sms else PASSWORD_LOGIN
+    server.paths.clear()
+    server.errors = {
+        APP: [401], "/usercenter/api/v2/getGameRoles": [401],
+        renew: [httpx.ReadTimeout(SENSITIVE)],
+    }
+    log = client.post(path + "/checkin").json()
+    clean(log)
+    for key in ("app_signin", "game_signin"):
+        assert "网络请求失败" in log["details"][key]["message"]
+    assert server.paths.count(renew) == 1
+    assert client.get(ACCOUNTS).json()[0]["auth_status"] == previous
+    server.errors = {APP: [401]}
+    assert client.post(path + "/checkin").json()["status"] == "succeeded"
+    assert server.paths.count(renew) == 2
+    assert client.get(ACCOUNTS).json()[0]["auth_status"] == "ready"
 
 
 def test_sms_expired_cloud_and_rejected_refresh(client, server):

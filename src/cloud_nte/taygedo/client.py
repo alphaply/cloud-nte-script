@@ -78,6 +78,7 @@ class Client:
         self.auth = credentials
         self.invalid = False
         self.renewed = False
+        self.renewal_error: httpx.HTTPError | None = None
 
     async def laohu(self, path, params, *, cloud=False):
         if cloud:
@@ -180,10 +181,11 @@ class Client:
         return decode(response, path in ("/apihub/api/signin", "/apihub/awapi/sign")).get("data")
 
     async def renew(self):
+        if self.renewal_error:
+            raise self.renewal_error
         if self.renewed:
             self.invalid = True
             raise Expired
-        self.renewed = True
         try:
             if self.auth.get("password"):
                 await self.login(self.auth["phone"], password=self.auth["password"])
@@ -195,9 +197,14 @@ class Client:
                 )
             else:
                 raise Expired
+        except httpx.HTTPError as error:
+            # A timeout leaves the login state unknown. Defer renewal until the next run.
+            self.renewal_error = error
+            raise
         except Rejected:
             self.invalid = True
             raise Expired from None
+        self.renewed = True
 
     async def bbs(self, path, form=None, **query):
         if self.invalid:
