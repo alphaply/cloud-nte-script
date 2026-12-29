@@ -93,7 +93,7 @@ def test_result_retention_expires_details_and_preserves_business_events(client, 
         db.add(RunEvent(run_id=run_id, message="领奖回执", details={"step": "stamina_claim"}))
         db.add(RunEvent(run_id=run_id, message="店长特供结算待核对", details={"owner_reward_submission": {"pending": True}}))
         db.add(RunEvent(run_id=run_id, message="普通日志"))
-        clean_diagnostics(db, settings.data_dir / "artifacts", now, 7)
+    clean_diagnostics(client.app.state.sessions, settings.data_dir / "artifacts", now, 7)
     base = f"/api/v1/runs/{run_id}"
     body = client.get(base).json()
     assert body["result_expired"] and body["params"] == {} and body["result"] is None
@@ -143,5 +143,5 @@ def test_run_recordings_expire_by_completion_and_keep_active_writers(client, acc
         for path in parts:
             path.write_bytes(b"recorded")
             os.utime(path, (now - 5 * DAY, now - 5 * DAY))
-        clean_diagnostics(db, artifacts, now, 7)
+    clean_diagnostics(client.app.state.sessions, artifacts, now, 7)
     assert [path.exists() for path in parts] == [True, True, False, False]

@@ -133,8 +133,8 @@ def test_disabled_logs_keep_receipts_and_active_or_expired_files_are_not_exporte
     part.write_bytes(b"unfinished")
     old = time.time() - 4 * 86400
     os.utime(part, (old, old))
-    with ctrl.sessions.begin() as db:
-        clean_diagnostics(db, root, time.time(), 7)
+    clean_diagnostics(ctrl.sessions, root, time.time(), 7)
+    with ctrl.sessions() as db:
         messages = list(db.scalars(select(RunEvent.message).where(RunEvent.run_id == run_id)))
         assert "业务回执" in messages and "不保存这行普通日志" not in messages
     assert part.exists() and client.get(base).json()["recording"] == "pending"
@@ -150,10 +150,38 @@ def test_disabled_logs_keep_receipts_and_active_or_expired_files_are_not_exporte
         ctrl.finish(db, run, {"status": "failed"})
         run.finished_at = old
     assert client.get(base + "/recording").status_code == 410
-    with ctrl.sessions.begin() as db:
-        clean_diagnostics(db, root, time.time(), 7)
+    clean_diagnostics(ctrl.sessions, root, time.time(), 7)
+    with ctrl.sessions() as db:
         assert "业务回执" in db.scalars(select(RunEvent.message)).all()
     assert not path.exists()
+
+
+def test_file_deletion_leaves_sqlite_writer_free_for_receipts(client, account, settings, monkeypatch):
+    ctrl = client.app.state.controller
+    now = time.time()
+    with ctrl.sessions.begin() as db:
+        old = Run(account_id=account["id"], task_id="routine_plan", status="succeeded",
+                  finished_at=now - 5 * 86400)
+        db.add(old)
+        active = ctrl.enqueue(db, account["id"], "stamina_farm", {})
+    path = settings.data_dir / "artifacts" / f"{old.id}.webm"
+    path.write_bytes(b"expired")
+    unlink = Path.unlink
+
+    def remove_file(file, **kwargs):
+        if file == path:
+            with ctrl.sessions.begin() as db:
+                db.connection().exec_driver_sql("PRAGMA busy_timeout=0")
+                db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+                assert db.get(Run, old.id).recording_purged_at == now
+                ctrl.event(db, active.id, "领奖待核对", details={"reward_submission": {"pending": True}})
+        unlink(file, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", remove_file)
+    clean_diagnostics(ctrl.sessions, path.parent, now, 7)
+    assert not path.exists()
+    with ctrl.sessions() as db:
+        assert "领奖待核对" in db.scalars(select(RunEvent.message)).all()
 
 
 def test_raising_retention_cannot_resurrect_purged_diagnostic_logs(client, account, settings):
@@ -165,7 +193,7 @@ def test_raising_retention_cannot_resurrect_purged_diagnostic_logs(client, accou
         ctrl.event(db, run_id, "保留业务回执", details={"step": "coffee", "status": "succeeded"})
         ctrl.finish(db, run, {"status": "succeeded"})
         run.finished_at = now - 4 * 86400
-        clean_diagnostics(db, settings.data_dir / "artifacts", now, 7)
+    clean_diagnostics(ctrl.sessions, settings.data_dir / "artifacts", now, 7)
     assert client.put("/api/v1/settings/diagnostics", json={"retention_days": 30}).is_success
     base = f"/api/v1/runs/{run_id}/files"
     assert (

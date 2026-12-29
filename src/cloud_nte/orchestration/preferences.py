@@ -69,10 +69,19 @@ def pending_delivery():
     ).exists()
 
 
-def clean_diagnostics(db, directory, now, queue_days):
-    preferences = read_preferences(db)
-    cutoff = now - preferences.retention_days * DAY
-    recording_cutoff = now - preferences.recording_retention_days * DAY
+def clean_diagnostics(sessions, directory, now, queue_days):
+    # Slow directory scans and deletes on NAS must never hold the SQLite writer.
+    with sessions.begin() as db:
+        preferences = read_preferences(db)
+        cutoff = now - preferences.retention_days * DAY
+        recording_cutoff = now - preferences.recording_retention_days * DAY
+        _purge_history(db, now, queue_days, cutoff, recording_cutoff,
+                       now - preferences.result_retention_days * DAY)
+    _purge_files(sessions, directory, cutoff, recording_cutoff)
+    return preferences
+
+
+def _purge_history(db, now, queue_days, cutoff, recording_cutoff, result_cutoff):
     finished = select(Run.id).where(Run.status.not_in(ACTIVE))
     expired = finished.where(ENDED_AT <= cutoff)
     legacy = finished.where(Run.finished_at.is_(None))
@@ -104,10 +113,12 @@ def clean_diagnostics(db, directory, now, queue_days):
     db.execute(
         update(Run)
         .where(Run.result_purged_at.is_(None), ~pending_delivery(),
-               Run.id.in_(finished.where(ENDED_AT <= now - preferences.result_retention_days * DAY)))
+               Run.id.in_(finished.where(ENDED_AT <= result_cutoff)))
         .values(result=None, params={}, result_purged_at=now, config_snapshot=retained_snapshot())
     )
 
+
+def _purge_files(sessions, directory, cutoff, recording_cutoff):
     paths = iter(directory.iterdir())
     while batch := list(islice(paths, 400)):
         files = {}
@@ -117,13 +128,14 @@ def clean_diagnostics(db, directory, now, queue_days):
                 files.setdefault(match[1], []).append(path)
         if not files:
             continue
-        rows = {
-            row.id: row
-            for row in db.execute(
-                select(Run.id, Run.status, ENDED_AT.label("ended_at"), Run.diagnostics_purged_at,
-                       Run.recording_purged_at).where(Run.id.in_(files))
-            )
-        }
+        with sessions() as db:
+            rows = {
+                row.id: row
+                for row in db.execute(
+                    select(Run.id, Run.status, ENDED_AT.label("ended_at"), Run.diagnostics_purged_at,
+                           Run.recording_purged_at).where(Run.id.in_(files))
+                )
+            }
         for run_id, recordings in files.items():
             run = rows.get(run_id)
             if run and run.status in ACTIVE:

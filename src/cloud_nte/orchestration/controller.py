@@ -318,9 +318,9 @@ class Controller:
 
     def _cleanup_expired(self):
         now = time.time()
-        with self.sessions.begin() as db:
-            prefs = read_preferences(db)
-            clean_diagnostics(db, self.settings.data_dir / "artifacts", now, self.settings.log_retention_days)
+        prefs = clean_diagnostics(
+            self.sessions, self.settings.data_dir / "artifacts", now, self.settings.log_retention_days
+        )
         if self.inspection.active:
             return
         directory = self.settings.data_dir / "game-inspection"
