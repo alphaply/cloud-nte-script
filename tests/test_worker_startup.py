@@ -16,7 +16,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from cloud_nte.core import process_guard
 from cloud_nte.core.config import Settings
-from cloud_nte.core.models import Run, RunEvent
+from cloud_nte.core.models import Account, Run, RunEvent
 from cloud_nte.orchestration import controller as dispatch
 from cloud_nte.orchestration.worker_entry import error_label, run_worker
 from cloud_nte.web.api import create_app
@@ -137,6 +137,56 @@ def test_broken_ipc_is_terminal_and_next_account_advances(client, account, monke
     assert result["code"] == "worker_start" and "通信通道" in result["message"]
     assert advance(client, second, "succeeded")["result"]["identity"] == "12345"
     assert not ctrl.workers
+
+
+@pytest.mark.parametrize("action", ["delete", "cancel"])
+def test_stale_queued_run_cannot_start_after_another_writer_wins(client, account, monkeypatch, action):
+    ctrl = client.app.state.controller
+    launch = Mock()
+    monkeypatch.setattr(dispatch, "_spawn_worker", launch)
+    path = login(client, account["id"])
+    with ctrl.sessions.begin() as db:
+        run = db.get(Run, path.split("/")[-1])
+        owner = db.get(Account, account["id"])
+        if action == "delete":
+            client.delete(path).raise_for_status()
+        else:
+            client.post(path + "/cancel").raise_for_status()
+        ctrl._start_worker(db, run, owner, time.time())
+    assert not ctrl.workers
+    launch.assert_not_called()
+    if action == "delete":
+        assert client.get(path).status_code == 404
+    else:
+        assert client.get(path).json()["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("reason", ["rollback", "missing"])
+def test_missing_or_rolled_back_launch_does_not_hold_queue(client, account, monkeypatch, reason):
+    ctrl = client.app.state.controller
+    path = login(client, account["id"])
+    run_id = path.split("/")[-1]
+    # Keep the pending launch inert to check that the gate never gets opened.
+    monkeypatch.setattr(dispatch.WorkerLaunch, "run", lambda *_: None)
+    with ctrl.sessions() as db:
+        ctrl._start_worker(db, db.get(Run, run_id), db.get(Account, account["id"]), time.time())
+        launch = ctrl.active["launch"]
+        if reason == "rollback":
+            db.rollback()
+            assert not ctrl.workers
+            client.delete(path).raise_for_status()
+        else:
+            db.commit()
+            with ctrl.sessions.begin() as other:
+                other.query(RunEvent).filter_by(run_id=run_id).delete()
+                other.delete(other.get(Run, run_id))
+    next_path = login(client, account["id"])
+    client.portal.call(ctrl.tick)
+    assert set(ctrl.workers) == {next_path.split("/")[-1]}
+    process, gate = Mock(), threading.Event()
+    launch.set_result(dict(gate=gate, process=process, guard=Mock(), commands=Mock(), events=Mock()))
+    process.kill.assert_called_once()
+    assert not gate.is_set()
 
 
 @pytest.mark.parametrize("reason", ["cancelled", "timeout", "shutdown"])

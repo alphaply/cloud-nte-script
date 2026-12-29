@@ -16,7 +16,7 @@ import psutil
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from pydantic import ValidationError
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy import event as db_event
 
 from cloud_nte.core.models import (
@@ -864,6 +864,9 @@ class Controller:
                 self.schedules_due(db, now)
                 for active in list(self.workers.values()):
                     run = db.get(Run, active["run_id"])
+                    if run is None:
+                        self._close_worker(active)
+                        continue
                     if "launch" in active:
                         self._poll_launch(db, run, active)
                         continue
@@ -1068,6 +1071,15 @@ class Controller:
                 "message": f"{stage}失败（{error_label(exc)}），请检查运行环境与权限"}
 
     def _start_worker(self, db, run, account, now):
+        # DELETE can win after the scheduler read the queue. Only a successful
+        # claim may create a process or write events for this run.
+        claimed = db.execute(
+            update(Run)
+            .where(Run.id == run.id, Run.status == "queued", ~Run.cancel_requested)
+            .values(status="running", started_at=now)
+        )
+        if claimed.rowcount != 1:
+            return
         try:
             spec = self._worker_spec(db, run, account)
             if spec is None:
@@ -1078,9 +1090,8 @@ class Controller:
         except Exception as exc:
             self.finish(db, run, self._start_error(exc, "准备执行任务"))
             return
-        run.status, run.started_at = "running", now
         self.metrics = {}
-        self.workers[run.id] = {
+        active = {
             "run_id": run.id,
             "account_id": account.id,
             "task_id": run.task_id,
@@ -1091,6 +1102,9 @@ class Controller:
             "stop_at": None,
             "deadline": now + spec.get("effective_timeout_seconds", run.params.get("timeout_seconds", 600)) + 15,
         }
+        self.workers[run.id] = active
+        # The launch gate stays closed until a subsequent tick sees the committed row.
+        db_event.listen(db, "after_rollback", lambda _: self._close_worker(active), once=True)
         self.event(db, run.id, "正在启动执行进程")
 
     def send_control(self, run_id: str, command: dict) -> bool:
@@ -1134,9 +1148,11 @@ class Controller:
             async def finish_worker(active):
                 if "launch" in active:
                     with self.sessions.begin() as db:
-                        self.finish(db, db.get(Run, active["run_id"]), {
-                            "status": "interrupted", "message": "服务正在关闭，已中止启动执行进程",
-                        })
+                        run = db.get(Run, active["run_id"])
+                        if run is not None:
+                            self.finish(db, run, {
+                                "status": "interrupted", "message": "服务正在关闭，已中止启动执行进程",
+                            })
                     self._close_worker(active)
                     return
                 # Drain business receipts while cleanup runs; do not block a full event queue.

@@ -453,6 +453,7 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
     @app.post("/api/v1/runs/{run_id}/cancel")
     def cancel_run(run_id: str):
         with app.state.sessions.begin() as db:
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
             run = db.get(Run, run_id)
             if not run:
                 raise HTTPException(404, "运行记录不存在")
