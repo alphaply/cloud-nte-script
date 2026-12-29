@@ -783,7 +783,7 @@ class AuctionSession:
                 "付款后余额或支出额度不足",
             )
         start = (0.76, 0.89, 0.21, 0.065)
-        await self.controls.button(pair, start, "开始匹配", deliberate=self.paid)
+        await self.controls.button(pair, start, "开始匹配", deliberate=self.bidding)
         # Share a single passive budget across the paid preview, including
         # any button-motion recheck. Never extend it past the reservation.
         preview_retries = iter(range(1, 4))
@@ -804,7 +804,7 @@ class AuctionSession:
                 await asyncio.sleep(0.4)
 
         prompt, pair = await read_preview()
-        if self.paid and prompt == hall:
+        if self.bidding and prompt == hall:
             # Only reopen the fee preview after two new, identical lobby pairs.
             # No admission has been reserved or confirmed at this point.
             prompt, pair = await read_preview()

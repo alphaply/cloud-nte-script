@@ -96,6 +96,38 @@ async def test_free_bid_retries_only_the_original_zero_fee_confirm(tmp_path, mon
         assert db.execute("SELECT count(*) FROM auction_pending").fetchone() == (0,)
 
 
+@pytest.mark.parametrize(
+    "follow, starts, admitted",
+    [
+        ([FREE, board()], 1, True),
+        ([hall(), FREE, board()], 2, True),
+        ([hall(), hall()], 2, False),
+        ([hall(), FEE], 2, False),
+        ([wallet(hall(), 1_199_999)], 1, False),
+        ([[hit("匹配中", 0.5, 0.2)]], 1, False),
+    ],
+)
+async def test_free_bid_reopens_preview_only_after_two_identical_hall_pairs(
+    tmp_path, monkeypatch, follow, starts, admitted
+):
+    game = sea_game(tmp_path, monkeypatch, hall(), hall(), *follow)
+    active = session.AuctionSession(game, AuctionConfig(mode="dividend", dividend_bid=10_000))
+    active.book = Mock()
+    active.log.begin_match(1)
+    lobby, samples = await active.lobby()
+    if admitted:
+        view, _ = await active.join(lobby, samples, 1)
+        assert view.phase == "bidding"
+        active.book.admit.assert_called_once_with(1, 1_200_000, 0)
+    else:
+        with pytest.raises(TaskError):
+            await active.join(lobby, samples, 1)
+        active.book.admit.assert_not_called()
+    assert [c.args for c in game.tap.await_args_list] == [(0.86, 0.92)] * starts + [
+        (0.6, 0.66)
+    ] * int(admitted)
+
+
 async def test_missed_confirm_settles_one_ticket_and_clears_pending(tmp_path, monkeypatch):
     monkeypatch.setattr(task, "red_corners", lambda grid: ())
     game = sea_game(
