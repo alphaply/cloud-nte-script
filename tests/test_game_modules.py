@@ -7,7 +7,7 @@ import pytest
 
 from cloud_nte.game.common.parsing import integer_amount
 from cloud_nte.game.common.results import complete
-from cloud_nte.game.common.visual import GameFrame, TextHit, VisualGame
+from cloud_nte.game.common.visual import GameFrame, TextHit, VisualGame, load_template
 from cloud_nte.game.modules.stamina.budget import StaminaLedger
 from cloud_nte.game.modules.stamina.cultivation import parse_fraction, source_target
 from cloud_nte.game.runner import execute_steps
@@ -70,9 +70,7 @@ async def test_frame_roi_reuse_and_coordinates_return_to_full_video():
 
 @pytest.mark.parametrize("name", ["map_phone", "minimap_bookshop"])
 async def test_fountain_route_can_reject_two_matching_landmarks(name):
-    import cv2
-
-    template = cv2.imread(str(Path("src/cloud_nte/game/assets") / f"{name}.png"))
+    template = load_template(Path("src/cloud_nte/game/assets") / f"{name}.png")
     h, w = template.shape[:2]
     pixels = np.zeros((1080, 1920, 3), np.uint8)
     for x in (100, 180):
@@ -86,9 +84,7 @@ async def test_fountain_route_can_reject_two_matching_landmarks(name):
     ("top", [142], 1), ("bottom", [142], 1), ("top", [70], 0), ("bottom", [142, 190], 0),
 ])
 async def test_bookshop_half_only_matches_a_unique_icon_at_player_arrow(side, positions, expected):
-    import cv2
-
-    template = cv2.imread(str(Path("src/cloud_nte/game/assets/minimap_bookshop.png")))
+    template = load_template(Path("src/cloud_nte/game/assets/minimap_bookshop.png"))
     h, w = template.shape[:2]
     top, bottom = (0, h // 2) if side == "top" else (h // 2, h)
     pixels = np.zeros((1080, 1920, 3), np.uint8)
@@ -102,7 +98,7 @@ async def test_bookshop_half_only_matches_a_unique_icon_at_player_arrow(side, po
 async def test_self_captured_indicators_scale_with_viewport():
     import cv2
 
-    asset = cv2.imread(str(Path("src/cloud_nte/game/assets/activity_claimed.png")))
+    asset = load_template(Path("src/cloud_nte/game/assets/activity_claimed.png"))
     small = cv2.resize(asset, None, fx=2 / 3, fy=2 / 3, interpolation=cv2.INTER_AREA)
     pixels = np.zeros((720, 1280, 3), np.uint8)
     h, w = small.shape[:2]
@@ -119,7 +115,7 @@ async def test_self_captured_indicators_scale_with_viewport():
 async def test_fountain_occlusion_requires_unique_gold_glyph(scale, variant):
     import cv2
 
-    asset = cv2.imread("src/cloud_nte/game/assets/minimap_fountain.png")
+    asset = load_template(Path("src/cloud_nte/game/assets/minimap_fountain.png"))
     asset = cv2.resize(asset, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     h, w = asset.shape[:2]
     asset[:, : round(w * 12 / 22)] = (160, 80, 180)
@@ -146,7 +142,7 @@ async def test_fountain_occlusion_requires_unique_gold_glyph(scale, variant):
 async def test_fountain_rim_fragment_requires_unique_gold_at_the_rim(scale, variant):
     import cv2
 
-    asset = cv2.imread("src/cloud_nte/game/assets/minimap_fountain.png")
+    asset = load_template(Path("src/cloud_nte/game/assets/minimap_fountain.png"))
     asset = cv2.resize(asset, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     h, w = asset.shape[:2]
     partial = np.zeros_like(asset)
@@ -177,7 +173,7 @@ async def test_live_clipped_fountain_retains_sparse_gold_foreground(variant):
 
     # Only the 22x23 glyph crop from a 1920x1080 cloud frame is retained.
     # Rim clipping leaves 16/120 gold pixels in its top-right fragment.
-    asset = cv2.imread(str(Path(__file__).parent / "fixtures" / "fountain_rim.png"))
+    asset = load_template(Path(__file__).parent / "fixtures" / "fountain_rim.png")
     if variant == "white":
         asset = cv2.cvtColor(cv2.cvtColor(asset, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
     h, w = asset.shape[:2]

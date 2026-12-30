@@ -2,14 +2,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
-import cv2
 import pytest
 
+from cloud_nte.game.common.visual import load_template
 from cloud_nte.game.modules.heist.routes import browser, vision
 
 
 async def test_wp4_compressed_prompt_is_within_the_upstream_acceptance_band():
-    tile = cv2.imread(str(Path(__file__).parent / "fixtures" / "heist_wp4_safe_prompt.png"))
+    tile = load_template(Path(__file__).parent / "fixtures" / "heist_wp4_safe_prompt.png")
     frame = SimpleNamespace(tile={"prompt": tile}.__getitem__)
     playback = SimpleNamespace(tiles=AsyncMock(return_value=frame))
     assert vision.REGIONS["prompt"] == (1162, 522, 35, 136)

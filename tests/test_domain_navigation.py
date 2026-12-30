@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from cloud_nte.game.common import navigation
-from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.common.visual import TextHit, load_template
 from cloud_nte.planning.routine import FarmTarget
 from cloud_nte.runtime.browser import TaskError
 from cloud_nte.runtime.vision import Vision
@@ -244,7 +244,6 @@ async def test_scrolled_target_still_checks_explicit_lock_before_teleport(panel_
 
 async def test_real_three_notch_panel_replay_confirms_coin_cost_and_unchanged_title(panel_clock):
     """Run actual OCR on our before/after cloud captures, not synthetic names."""
-    import cv2
 
     runtime = Path(__file__).parents[1] / ".runtime"
     if not (runtime / "ocr-config.yaml").exists():
@@ -252,8 +251,8 @@ async def test_real_three_notch_panel_replay_confirms_coin_cost_and_unchanged_ti
     vision = Vision(runtime)
     observed = {}
     for name in ("top", "one_notch", "three_notches"):
-        pixels = cv2.imread(
-            str(Path(__file__).parent / "fixtures" / "domain_panel" / f"coins_{name}.png")
+        pixels = load_template(
+            Path(__file__).parent / "fixtures" / "domain_panel" / f"coins_{name}.png"
         )
         recognized = vision.text(pixels)
         observed[name] = [

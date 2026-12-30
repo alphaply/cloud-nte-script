@@ -16,7 +16,7 @@ from cloud_nte.game.agent.tools.list_tools import ScrollToText, search_list
 from cloud_nte.game.agent.tools.registry import Hud, ToolContext
 from cloud_nte.game.agent.world_map import map_hints, map_shift, map_surface
 from cloud_nte.game.common import map_icons
-from cloud_nte.game.common.visual import GameFrame
+from cloud_nte.game.common.visual import GameFrame, load_template
 from tests.test_agent_session import fake_game, fake_provider, launch
 
 
@@ -28,7 +28,7 @@ def world_map(*, pin=False):
     cv2.line(image, (96, 355), (96, 373), (34,) * 3, 3)
     for radius, color in ((15, (135, 205, 248)), (11, (38,) * 3), (7, (135, 205, 248))):
         cv2.circle(image, (1152, 149), radius, color, -1)
-    icon = cv2.imread(str(Path(map_icons.__file__).parents[1] / "assets/map_phone.png"))
+    icon = load_template(Path(map_icons.__file__).parents[1] / "assets/map_phone.png")
     h, w = icon.shape[:2]
     for x, y in [(683, 677), (1003, 168)]:
         image[y : y + h, x : x + w] = icon

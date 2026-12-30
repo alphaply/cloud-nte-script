@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.game.common.visual import TextHit, VisualGame
+from cloud_nte.game.common.visual import TextHit, VisualGame, load_template
 from cloud_nte.game.modules.stamina import reward_navigation as targets
 from cloud_nte.game.modules.stamina.treasure import (
     TreasureTracker,
@@ -36,8 +36,8 @@ CROPS = {
 def replay(kind, width=1920):
     pixels = np.zeros((1080, 1920, 3), np.uint8)
     x, y, right, bottom = CROPS[kind]
-    pixels[y:bottom, x:right] = cv2.imread(
-        str(Path(__file__).parent / "fixtures" / f"treasure_chess_{kind}.png")
+    pixels[y:bottom, x:right] = load_template(
+        Path(__file__).parent / "fixtures" / f"treasure_chess_{kind}.png"
     )
     pixels = cv2.resize(pixels, (width, round(width * 9 / 16)), interpolation=cv2.INTER_AREA)
     return SimpleNamespace(pixels=pixels, width=width, height=pixels.shape[0])
@@ -75,7 +75,7 @@ def test_real_background_and_minimap_are_not_reward_waypoints(width, kind):
 @pytest.mark.parametrize("position", [(240, 120), (180, 268), (1500, 110)])
 def test_top_hud_regions_cannot_supply_a_waypoint_even_for_a_perfect_shape(position):
     frame = replay("background")
-    marker = cv2.imread("src/cloud_nte/game/modules/stamina/assets/treasure_far.png")
+    marker = load_template(Path("src/cloud_nte/game/modules/stamina/assets/treasure_far.png"))
     x, y = position
     frame.pixels[y : y + marker.shape[0], x : x + marker.shape[1]] = marker
     assert waypoints(frame, REGION) == []
@@ -118,7 +118,7 @@ def test_real_offscreen_shape_translated_right_retains_the_entire_glyph(width):
     # The source glyph is from the newer live failure, not one of the matcher
     # templates. Translation exercises the right clamp seen during navigation.
     pixels = np.zeros((1080, 1920, 3), np.uint8)
-    crop = cv2.imread(str(Path(__file__).parent / "fixtures" / "treasure_chess_offscreen.png"))
+    crop = load_template(Path(__file__).parent / "fixtures" / "treasure_chess_offscreen.png")
     pixels[460:555, 1644:1744] = crop
     pixels = cv2.resize(pixels, (width, round(width * 9 / 16)), interpolation=cv2.INTER_AREA)
     frame = SimpleNamespace(pixels=pixels, width=width, height=pixels.shape[0])
@@ -213,7 +213,7 @@ def test_core_fallback_does_not_accept_background_or_hud(width, kind):
 
 async def test_isolated_core_with_blank_surroundings_is_only_a_candidate():
     frame = replay("background")
-    glyph = cv2.imread("src/cloud_nte/game/modules/stamina/assets/treasure.png")
+    glyph = load_template(Path("src/cloud_nte/game/modules/stamina/assets/treasure.png"))
     h, w = glyph.shape[:2]
     core = glyph[round(h * 0.25) : round(h * 0.75), round(w * 0.17) : round(w * 0.83)]
     frame.pixels[500 : 500 + core.shape[0], 800 : 800 + core.shape[1]] = core

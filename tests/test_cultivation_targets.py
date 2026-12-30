@@ -2,12 +2,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
-import cv2
 import numpy as np
 import pytest
 
 from cloud_nte.game import runner
-from cloud_nte.game.common.visual import GameFrame, TextHit
+from cloud_nte.game.common.visual import GameFrame, TextHit, load_template
 from cloud_nte.game.modules.stamina import catalog, farming
 from cloud_nte.game.modules.stamina.cultivation import (
     parse_fraction,
@@ -230,7 +229,7 @@ async def test_missing_single_glyph_requires_an_actual_template_match():
     assert (await read_cultivation(blank)).character is None
     game = panel([("1/1", GREEN)], card=card)
     template = Path(__file__).parents[1] / "src/cloud_nte/game/assets/party_name_yi.png"
-    game.frame.return_value.pixels[585:609, 194:218] = cv2.imread(str(template))
+    game.frame.return_value.pixels[585:609, 194:218] = load_template(template)
     assert (await read_cultivation(game)).character == "翳"
 
 

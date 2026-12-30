@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 import pytest
 
+from cloud_nte.game.common.visual import load_template
 from cloud_nte.game.modules.daily import mammon
 from cloud_nte.runtime.browser import TaskError
 
@@ -20,7 +21,7 @@ def test_single_zero_is_not_an_empty_crop_or_a_suffix(name, scale):
             / "fixtures"
             / f"mammon_{'done' if name == 'done' else 'enter'}.png"
         )
-        image[664:718, 1230:1450] = cv2.imread(str(fixture))
+        image[664:718, 1230:1450] = load_template(fixture)
     if name == "prefix":
         image[675:700, 1380:1390] = 30
     frame = SimpleNamespace(pixels=cv2.resize(image, None, fx=scale, fy=scale))

@@ -19,12 +19,13 @@ from cloud_nte.game.combat.combat_observer import (
     match_counter_digit,
     split_counter_digits,
 )
+from cloud_nte.game.common.visual import load_template
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
 def captured_counter():
-    pixels = cv2.imread(str(FIXTURES / "combat_counter_chessboard.png"))
+    pixels = load_template(FIXTURES / "combat_counter_chessboard.png")
     result = json.loads((FIXTURES / "combat_counter_chessboard.json").read_text(encoding="utf-8"))
     return pixels, result
 
@@ -194,7 +195,7 @@ async def test_real_rapidocr_recognizes_recorded_counts(fixture, expected, calls
     if not (runtime / "ocr-config.yaml").is_file():
         pytest.skip("Local OCR runtime is not installed")
     pytest.importorskip("rapidocr")
-    pixels = cv2.imread(str(FIXTURES / f"combat_counter_{fixture}.png"))
+    pixels = load_template(FIXTURES / f"combat_counter_{fixture}.png")
     vision = SimpleNamespace(text=Mock(wraps=Vision(runtime).text))
     observer = CombatObserver(SimpleNamespace(vision=vision))
     result = await observer.read_counter(as_tiles(pixels))
@@ -220,7 +221,7 @@ async def test_inquisitor_clear_uses_both_digit_masks_only_with_a_visible_slash(
     # A 37 x 22 foreground mask and the OCR boxes from the 1/1 frame.
     # The whole-line reading was below threshold and misread the pink 1 as 0.
     pixels = np.zeros((119, 270, 3), np.uint8)
-    mask = cv2.imread(str(FIXTURES / "combat_counter_inquisitor_mask.png"), cv2.IMREAD_GRAYSCALE)
+    mask = load_template(FIXTURES / "combat_counter_inquisitor_mask.png", grayscale=True)
     pixels[85:107, 49:86] = mask[:, :, None]
     if not with_slash:
         pixels[:, 60:75] = 0
@@ -239,7 +240,7 @@ async def test_inquisitor_clear_uses_both_digit_masks_only_with_a_visible_slash(
 
 @pytest.mark.parametrize("digit", [2, 6])
 async def test_verified_digit_template_precedes_confident_but_wrong_single_digit_ocr(digit):
-    pixels = cv2.imread(str(FIXTURES / f"combat_counter_apple_{digit}.png"))
+    pixels = load_template(FIXTURES / f"combat_counter_apple_{digit}.png")
     raw = json.loads((FIXTURES / f"combat_counter_apple_{digit}.json").read_text(encoding="utf-8"))
     observer = CombatObserver(
         SimpleNamespace(vision=SimpleNamespace(text=Mock(side_effect=[raw, digits("7")]))),
@@ -256,7 +257,7 @@ def test_digit_templates_reject_other_glyphs_and_ambiguous_candidates(monkeypatc
     left, _ = split_counter_digits(pixels, raw)[0]
     assert match_counter_digit(left)[0] == "0"
     assert match_counter_digit(np.full_like(left, 255)) is None
-    pixels = cv2.imread(str(FIXTURES / "combat_counter_apple_2.png"))
+    pixels = load_template(FIXTURES / "combat_counter_apple_2.png")
     raw = json.loads((FIXTURES / "combat_counter_apple_2.json").read_text(encoding="utf-8"))
     left, right = split_counter_digits(pixels, raw)[0]
     assert match_counter_digit(right)[0] == "7"  # 7 must not become 2.
@@ -270,7 +271,7 @@ def test_digit_templates_reject_other_glyphs_and_ambiguous_candidates(monkeypatc
 
 
 def test_real_apple_counter_requires_actual_diagonal_slash_before_templates():
-    pixels = cv2.imread(str(FIXTURES / "combat_counter_apple_2.png"))
+    pixels = load_template(FIXTURES / "combat_counter_apple_2.png")
     raw = json.loads((FIXTURES / "combat_counter_apple_2.json").read_text(encoding="utf-8"))
     assert split_counter_digits(pixels, raw) is not None
     pixels[64:90, 65:79] = 0
@@ -313,4 +314,4 @@ async def test_unreadable_counter_keeps_only_first_and_last_original_observation
         assert snapshot["reason"] == "slash_geometry_unconfirmed"
         assert snapshot["counter_ocr"] == raw
         assert snapshot["digit_ocr"] == []
-        np.testing.assert_array_equal(cv2.imread(str(prefix.with_suffix(".png"))), pixels)
+        np.testing.assert_array_equal(load_template(prefix.with_suffix(".png")), pixels)

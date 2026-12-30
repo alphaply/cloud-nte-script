@@ -1,14 +1,14 @@
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
-import cv2
 import numpy as np
 import pytest
 
 from cloud_nte.game.combat import automatic_combat
 from cloud_nte.game.combat.combat_hud import CombatHUD, SkillReading, portrait_tiles
 from cloud_nte.game.common import navigation, recovery
-from cloud_nte.game.common.visual import TextHit, VisualGame
+from cloud_nte.game.common.visual import TextHit, VisualGame, load_template
 from cloud_nte.game.modules.city import city
 from cloud_nte.game.modules.stamina import farming, hunter_combat, treasure
 from cloud_nte.game.modules.stamina.hunter_combat import (
@@ -161,7 +161,7 @@ async def test_hunter_guide_pairs_artwork_title_with_travel_button_and_ignores_l
 
 
 def header(kind):
-    return cv2.imread(f"tests/fixtures/hunter_header_{kind}.png")
+    return load_template(Path(f"tests/fixtures/hunter_header_{kind}.png"))
 
 
 def named_boss():
@@ -199,7 +199,7 @@ def test_short_remaining_boss_health_still_blocks_settlement():
 
 async def test_weekly_entry_hands_off_named_morpheus_plate_without_enemy_counter():
     pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
-    header = cv2.imread("tests/fixtures/weekly_morpheus_header.png")
+    header = load_template(Path("tests/fixtures/weekly_morpheus_header.png"))
     pixels[20:105, 580:1340] = header
     reading = {"texts": ["LV.85墨菲克斯"], "scores": [.99144],
                "boxes": [[[285, 7], [446, 7], [446, 35], [285, 35]]]}
@@ -313,10 +313,10 @@ def test_special_skill_regions_do_not_remove_boss_observation():
 
 
 def test_ultimate_tinted_teammate_arc_is_unknown_instead_of_dead():
-    tinted = cv2.imread("tests/fixtures/combat_hud_tinted.png")
+    tinted = load_template(Path("tests/fixtures/combat_hud_tinted.png"))
     _, usable, _ = portrait_tiles([tinted[:, i * 111 : (i + 1) * 111] for i in range(4)])
     assert usable == (None, None, None, True)
-    depleted = cv2.imread("tests/fixtures/combat_hud_depleted.png")
+    depleted = load_template(Path("tests/fixtures/combat_hud_depleted.png"))
     _, usable, _ = portrait_tiles([depleted[:111, i * 111 : (i + 1) * 111] for i in range(4)])
     assert usable[0] is False and usable[1] is False and usable[3] is False
 

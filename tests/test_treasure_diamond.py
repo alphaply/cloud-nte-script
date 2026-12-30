@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.game.common.visual import TextHit, VisualGame
+from cloud_nte.game.common.visual import TextHit, VisualGame, load_template
 from cloud_nte.game.modules.stamina.treasure import (
     TreasureTracker,
     core_waypoints,
@@ -28,7 +28,7 @@ def replay(kind, width=1920):
     metadata = json.loads((FIXTURES / "treasure_diamond.json").read_text())[kind]
     x, y, right, bottom = metadata["crop_xyxy"]
     pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
-    pixels[y:bottom, x:right] = cv2.imread(str(FIXTURES / metadata["file"]))
+    pixels[y:bottom, x:right] = load_template(FIXTURES / metadata["file"])
     if width != 1920:
         pixels = cv2.resize(pixels, (width, width * 9 // 16), interpolation=cv2.INTER_AREA)
     return SimpleNamespace(pixels=pixels, width=width, height=pixels.shape[0])

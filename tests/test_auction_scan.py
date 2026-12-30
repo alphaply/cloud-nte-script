@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from cloud_nte.game.common.visual import load_template
 from cloud_nte.game.modules.auction.evidence import confirmed_targets, visible_red
 from cloud_nte.game.modules.auction.scan import BidTiming, inspect_bid, reset_grid, thumb
 from cloud_nte.game.modules.auction.vision import Sample, Screen
@@ -84,7 +85,7 @@ def test_scroll_recovers_after_transient_slow_reveal_but_retains_slow_submit():
 )
 async def test_scroll_only_uses_verified_extensions(problem, monkeypatch):
     grid = np.random.default_rng(89).integers(5, 64, (445, 282, 3), dtype=np.uint8)
-    strips = cv2.imread(str(Path(__file__).parent / "fixtures/auction/heart-reveal.png"))
+    strips = load_template(Path(__file__).parent / "fixtures/auction/heart-reveal.png")
     grid[336:368, 251:282] = strips[64:96]
     game = SimpleNamespace(current=frame(8), scroll=AsyncMock())
     settings = SimpleNamespace(mode="red")
@@ -350,7 +351,7 @@ async def test_recheck_bottom_controls_uses_only_verified_cells(monkeypatch, sce
     from tests.test_auction_live import hit
 
     grid = np.random.default_rng(37).integers(5, 64, (674, 282, 3), dtype=np.uint8)
-    heart = cv2.imread(str(Path(__file__).parent / "fixtures/auction/heart-reveal.png"))
+    heart = load_template(Path(__file__).parent / "fixtures/auction/heart-reveal.png")
     grid[336:368, 251:282] = heart[64:96]
     first = frame(8)
     first.pixels[106:387, 657:939] = grid[:281]
@@ -539,7 +540,7 @@ def test_one_pixel_compression_jitter_requires_both_views_to_be_stationary():
 
     # Real top/down pairs from round 2 of match 90. Only anonymous 5-bit
     # luminance, no HUD. Their best seams are one pixel apart.
-    strip = cv2.imread(str(Path(__file__).parent / "fixtures/auction/scroll-seam.png"))
+    strip = load_template(Path(__file__).parent / "fixtures/auction/scroll-seam.png")
     a, b, u, v = np.vsplit(strip, 4)
     assert [len(stitch(g, w)) for g, w in ((a, u), (b, v))] == [447, 446]
     joined = paired_stitch((a, b), (u, v))

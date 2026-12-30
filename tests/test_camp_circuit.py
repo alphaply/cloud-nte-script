@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from cloud_nte.game.common.party import PartyPanel
-from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.common.visual import TextHit, load_template
 from cloud_nte.game.modules.overworld_v2 import camp_drive, routes, workflow
 from cloud_nte.game.modules.overworld_v2.parking import DOORSTEP
 
@@ -818,7 +818,9 @@ async def test_obscured_meter_reanchors_once_from_fresh_digits_or_driver_control
     pixels = np.zeros((1080,1920,3), np.uint8)
     if digits_visible:
         x,y,w,h = camp_drive.METER
-        pixels[y:y+h,x:x+w] = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2/camp_foliage_meter.png"))
+        pixels[y:y+h,x:x+w] = load_template(
+            Path(__file__).parent / "fixtures/overworld_v2/camp_foliage_meter.png"
+        )
     game = SimpleNamespace(browser=SimpleNamespace(input=AsyncMock()), ctx=SimpleNamespace(log=lambda message: None),
                            frame=AsyncMock(return_value=SimpleNamespace(pixels=pixels)),
                            texts=AsyncMock(side_effect=[[], []] if digits_visible else [[], labels, []]),
@@ -3389,7 +3391,7 @@ async def test_reversing_off_road_keeps_the_parked_anchor(monkeypatch, number):
 
 
 async def test_bridge_road_match_stays_near_the_measured_bridge_stop(monkeypatch):
-    mini = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2/camp_bridge_icons.png"))
+    mini = load_template(Path(__file__).parent / "fixtures/overworld_v2/camp_bridge_icons.png")
     _, _, width, height = camp_drive.METER
     tiles = {"map": mini, "speed": np.zeros((height, width, 3), np.uint8)}
     source = SimpleNamespace(capture=AsyncMock(return_value=SimpleNamespace(tile=tiles.get)))
@@ -3408,7 +3410,9 @@ async def test_bridge_road_match_stays_near_the_measured_bridge_stop(monkeypatch
 @pytest.mark.parametrize("mark", [None, (203, 131), (146, 197)])
 def test_west_ridge_road_registration_matches_parked_map(mark):
     frame = np.zeros((260, 266, 3), np.uint8)
-    frame[64:256, 74:266] = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2/west_ridge_parked.png"))
+    frame[64:256, 74:266] = load_template(
+        Path(__file__).parent / "fixtures/overworld_v2/west_ridge_parked.png"
+    )
     if mark:
         cv2.drawMarker(frame, mark, (226, 226, 226), cv2.MARKER_DIAMOND, 19, 2)
     # The world map was read while stopped at the same rock on leg 3.

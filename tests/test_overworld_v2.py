@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from cloud_nte.game.common.results import StepResult
-from cloud_nte.game.common.visual import TextHit, VisualGame
+from cloud_nte.game.common.visual import TextHit, VisualGame, load_template
 from cloud_nte.game.modules import overworld_v2
 from cloud_nte.game.modules.overworld_v2 import (
     departure,
@@ -43,9 +43,8 @@ def test_central_south_handoff_follows_the_painted_lane_before_the_fence():
 def test_first_slot_can_be_verified_from_all_three_bench_shortcuts():
     from pathlib import Path
 
-    import cv2
 
-    frame = cv2.imread(str(Path(__file__).parent / "fixtures/overworld/dismounted_party_hud.webp"))
+    frame = load_template(Path(__file__).parent / "fixtures/overworld/dismounted_party_hud.webp")
     assert vision.read_party_vitality(frame).active_slot == 1
     frame[500:528, 1860:1887] = 0
     assert vision.read_party_vitality(frame).active_slot is None
@@ -54,8 +53,7 @@ def test_first_slot_can_be_verified_from_all_three_bench_shortcuts():
 def test_dim_digit_of_active_second_member_does_not_force_slot_one(monkeypatch):
     from pathlib import Path
 
-    import cv2
-    frame = cv2.imread(str(Path(__file__).parent / "fixtures/overworld/dismounted_party_hud.webp"))
+    frame = load_template(Path(__file__).parent / "fixtures/overworld/dismounted_party_hud.webp")
     frame[365:395,1860:1887] //= 3
     monkeypatch.setattr(vision, "portrait_state", lambda _: (2, (True,)*4, (0., .45, 0., 0.)))
     assert vision.read_party_vitality(frame).active_slot == 2
@@ -65,11 +63,10 @@ def test_dim_digit_of_active_second_member_does_not_force_slot_one(monkeypatch):
 def test_bench_shortcuts_identify_each_field_slot_despite_an_ambiguous_portrait(monkeypatch, slot):
     from pathlib import Path
 
-    import cv2
 
     fixtures = Path(__file__).parent / "fixtures"
-    frame = cv2.imread(str(fixtures / "overworld/dismounted_party_hud.webp"))
-    phone = cv2.imread(str(fixtures / "overworld_v2/phone_bench_shortcuts.png"))
+    frame = load_template(fixtures / "overworld/dismounted_party_hud.webp")
+    phone = load_template(fixtures / "overworld_v2/phone_bench_shortcuts.png")
     for index, (y, cut) in enumerate(zip(vision.SLOT_Y, np.vsplit(phone, 4)), 1):
         area = frame[y-13:y+15, 1860:1887]
         if slot == 2 or (index != 2 and index != slot):
@@ -83,9 +80,8 @@ def test_bench_shortcuts_identify_each_field_slot_despite_an_ambiguous_portrait(
 def test_canhong_stealth_ready_in_sunlight_and_on_cooldown():
     from pathlib import Path
 
-    import cv2
 
-    pair = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2/canhong_stealth_hud.png"))
+    pair = load_template(Path(__file__).parent / "fixtures/overworld_v2/canhong_stealth_hud.png")
     frame = _blank_frame()
     for crop, expected in zip(np.vsplit(pair, 2), (True, False)):
         frame[969:1016, 1536:1601] = crop
@@ -97,7 +93,9 @@ def _round_200_damage_frame(name):
 
     import cv2
     # Only the wanted indicator moves and scales in the new HUD.
-    fixture = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2" / f"damage_200_{name}.png"))
+    fixture = load_template(
+        Path(__file__).parent / "fixtures/overworld_v2" / f"damage_200_{name}.png"
+    )
     frame = _blank_frame()
     frame[153:327, 118:314] = cv2.resize(fixture[:160, :180], (196, 174))
     frame[652:752, 930:1040] = fixture[:100, 180:]
@@ -107,11 +105,10 @@ def _round_200_damage_frame(name):
 def test_sunlit_north_slope_dashboard_still_reports_zero():
     from pathlib import Path
 
-    import cv2
 
     fixture = Path(__file__).parent / "fixtures" / "overworld_v2" / "north_slope_zero_meter.png"
     frame = _blank_frame()
-    frame[944:998, 900:1040] = cv2.imread(str(fixture))
+    frame[944:998, 900:1040] = load_template(fixture)
 
     assert vision.cruiser_speed_band(frame) == "zero"
 
@@ -121,11 +118,10 @@ def test_sunlit_north_slope_dashboard_still_reports_zero():
 async def test_round203_reads_moving_driver_even_when_the_dashboard_unit_is_obscured(digits, initial_band):
     from pathlib import Path
 
-    import cv2
 
     fixture = Path(__file__).parent / "fixtures" / "overworld_v2" / f"speed_203_{digits}.png"
     pixels = _blank_frame()
-    pixels[944:998, 900:1040] = cv2.imread(str(fixture))
+    pixels[944:998, 900:1040] = load_template(fixture)
     assert vision.cruiser_speed_band(pixels) == initial_band
     game = _make_fake_game(pixels)
     _, _, seated = await south_gate._read_gate_pose(game, (.23387, 1.690), use_drive_help=True, motion_only=True)
@@ -147,7 +143,7 @@ def test_gate_marker_recovers_as_it_emerges_behind_the_arrow(sample, offset):
 
     fixture = Path(__file__).parent / "fixtures" / "overworld_v2" / f"{sample}.png"
     frame = _blank_frame()
-    frame[169:203, 149:192] = cv2.resize(cv2.imread(str(fixture)), (43, 34))
+    frame[169:203, 149:192] = cv2.resize(load_template(fixture), (43, 34))
     pose = vision.south_gate_marker_below_arrow(frame)
     if offset is None:
         assert pose is None
@@ -345,11 +341,10 @@ def test_interaction_filter_rejects_investigate_and_selects_drive():
 def test_first_lit_star_needs_both_badge_and_star():
     from pathlib import Path
 
-    import cv2
 
     fixture = Path(__file__).parent / "fixtures" / "overworld_v2" / "first_lit_star.png"
     frame = _blank_frame()
-    frame[260:329, 125:254] = cv2.imread(str(fixture))
+    frame[260:329, 125:254] = load_template(fixture)
     assert vision.detect_wanted_state(frame).active
     for region in (slice(125, 202), slice(213, 254)):
         partial = frame.copy()
@@ -1318,13 +1313,12 @@ async def test_parked_map_waits_for_late_label_without_toggling_map(monkeypatch,
 def _bridge_map_game(monkeypatch):
     from pathlib import Path
 
-    import cv2
 
     game = _make_fake_game()
     parked = game.current.pixels
-    parked[944:998, 900:1040] = cv2.imread(str(
+    parked[944:998, 900:1040] = load_template(
         Path(__file__).parent / "fixtures/overworld_v2/north_slope_zero_meter.png"
-    ))
+    )
     assert vehicle_control.stopped_police_meter(parked)
     game.patrol_map_relocalizations = 0
     game.camp_waits = []
@@ -1408,8 +1402,6 @@ async def test_parked_map_retry_requires_two_fresh_stopped_frames(monkeypatch, l
 async def test_step_keeps_map_timeout_pixels_and_raw_ocr_before_f1(monkeypatch, tmp_path):
     from contextlib import nullcontext
 
-    import cv2
-
     from cloud_nte.game.runner import execute_steps
     from cloud_nte.planning.routine import RoutineConfig
 
@@ -1453,7 +1445,7 @@ async def test_step_keeps_map_timeout_pixels_and_raw_ocr_before_f1(monkeypatch, 
     assert details["ocr_misses"] == 5 and details["focus"]["active_tag"] == "VIDEO"
     assert details["screenshot_source"] == "before_wanted_recovery"
     assert list(game.evidence.values()) == [details["screenshot"]]
-    assert np.array_equal(cv2.imread(str(tmp_path / details["screenshot"])), parked)
+    assert np.array_equal(load_template(tmp_path / details["screenshot"]), parked)
     assert [c.args[0] for c in game.press.await_args_list] == ["m", "m", "m"]
     game.tap.assert_not_awaited()
     game.drag.assert_not_awaited()
@@ -1827,7 +1819,7 @@ async def test_wanted_driver_records_hits_and_clears_once_only_under_fire_while_
 
     pixels = _blank_frame()
     fixture = Path(__file__).parent / "fixtures/overworld_v2/cruiser_under_fire.jpg"
-    pixels[475:870, 675:1265] = cv2.resize(cv2.imread(str(fixture)), (590, 395))
+    pixels[475:870, 675:1265] = cv2.resize(load_template(fixture), (590, 395))
     game = _make_fake_game(pixels)
     frame = await game.frame()
     monkeypatch.setattr(vehicle_control, "detect_wanted_state", lambda _: SimpleNamespace(active=True))
@@ -3277,7 +3269,7 @@ def test_scouted_car_body_matches_with_center_occluded_but_rejects_ambiguous_box
     from pathlib import Path
 
     import cv2
-    body = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2/rear_cruiser.jpg"))
+    body = load_template(Path(__file__).parent / "fixtures/overworld_v2/rear_cruiser.jpg")
     p = _blank_frame()
     p[432:756, 576:1344] = cv2.resize(body, (768, 324))
     car = vision.PoliceCarDetection((.5,.55), (.3,.4,.4,.3), 0., .12, .95, 0, 0, 0)
@@ -3300,7 +3292,7 @@ def test_recover_unboxed_cruiser_after_walking_and_center_occlusion():
     from pathlib import Path
 
     import cv2
-    body = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2/rear_cruiser.jpg"))
+    body = load_template(Path(__file__).parent / "fixtures/overworld_v2/rear_cruiser.jpg")
     old, new = _blank_frame(), _blank_frame()
     old[540:780, 900:1380] = cv2.resize(body, (480, 240))
     car = vision.PoliceCarDetection((1140/1920, 660/1080), (900/1920, .5, .25, 240/1080),
@@ -3321,7 +3313,7 @@ async def test_rear_wheel_view_walks_forward_even_after_loss_of_vehicle_box(monk
 
     import cv2
     fixtures = Path(__file__).parent / "fixtures/overworld_v2"
-    wheel = cv2.imread(str(fixtures / "rear_wheel_approach.png"))
+    wheel = load_template(fixtures / "rear_wheel_approach.png")
     if mirror:
         wheel = cv2.flip(wheel, 1)
     initial = _blank_frame()
@@ -3331,7 +3323,7 @@ async def test_rear_wheel_view_walks_forward_even_after_loss_of_vehicle_box(monk
                                                       cv2.COLOR_GRAY2BGR), car)
     game = _make_fake_game()
     game.ctx.ocr_profile = "low_cpu"
-    drive = cv2.imread(str(fixtures / "drive_off_camera.jpg"))
+    drive = load_template(fixtures / "drive_off_camera.jpg")
     game.frame.side_effect = [SimpleNamespace(pixels=p) for p in (initial, initial, initial, initial, wheel, drive)]
     monkeypatch.setattr(workflow, "find_cruiser", lambda p, _: car if p is initial and game.frame.await_count == 1 else None)
     monkeypatch.setattr(workflow, "vehicle_candidates", lambda _: [])
@@ -3393,8 +3385,8 @@ def test_historic_edge_of_road_and_off_camera_driver_row():
 
     import cv2
     fixtures = Path(__file__).parent / "fixtures" / "overworld_v2"
-    road = cv2.resize(cv2.imread(str(fixtures/"patrol_left_edge.jpg")), (1920, 1080))
-    door = cv2.resize(cv2.imread(str(fixtures/"drive_off_camera.jpg")), (1920, 1080))
+    road = cv2.resize(load_template(fixtures/"patrol_left_edge.jpg"), (1920, 1080))
+    door = cv2.resize(load_template(fixtures/"drive_off_camera.jpg"), (1920, 1080))
     assert vision.patrol_indicator_side(road) == -1
     assert not vision.selected_drive_row(road)
     assert vision.selected_drive_row(door)
@@ -3403,10 +3395,8 @@ def test_historic_edge_of_road_and_off_camera_driver_row():
 def test_stationary_road_and_obstacle_do_not_count_as_forward_motion():
     from pathlib import Path
 
-    import cv2
-
     from cloud_nte.game.modules.overworld_v2.motion import walking_expansion
-    frame = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2/patrol_left_edge.jpg"))
+    frame = load_template(Path(__file__).parent / "fixtures/overworld_v2/patrol_left_edge.jpg")
     after = frame.copy()
     after[260:320, 454:525] = 255
     assert abs(walking_expansion(frame, after)) < .004
@@ -3467,7 +3457,9 @@ def test_patrol_star_indicates_which_way_to_look(tail_on_left):
 
     import cv2
     frame = _blank_frame()
-    marker = cv2.imread(str(Path(vision.__file__).resolve().parents[2] / "assets" / "police_patrol_indicator.png"))
+    marker = load_template(
+        Path(vision.__file__).resolve().parents[2] / "assets" / "police_patrol_indicator.png"
+    )
     x = 270 if tail_on_left else 1350
     frame[682:720, x:x+38] = marker
     assert vision.patrol_indicator_side(frame) == (-1 if tail_on_left else 1)
@@ -3668,7 +3660,7 @@ async def test_clipped_driver_row_after_close_approach(monkeypatch, conflict):
     car = vision.PoliceCarDetection((.51,.59), (.31,.43,.40,.32), 0., .128, .95, 0, 0, 0)
     other = vision.PoliceCarDetection((.15,.59), (.05,.43,.20,.32), 0., .064, .90, 0, 0, 0)
     fixture = Path(__file__).parent/"fixtures/overworld_v2/drive_off_camera.jpg"
-    last = SimpleNamespace(pixels=cv2.resize(cv2.imread(str(fixture)), (1920, 1080)))
+    last = SimpleNamespace(pixels=cv2.resize(load_template(fixture), (1920, 1080)))
     game.frame.side_effect = [game.frame.return_value, last]
     monkeypatch.setattr(workflow, "find_cruiser", lambda *args: car)
     monkeypatch.setattr(workflow, "vehicle_candidates", lambda p: [other] if p is last.pixels and conflict == "second_car" else [])
@@ -4787,9 +4779,8 @@ async def test_slow_ocr_runs_only_after_releasing_motion(monkeypatch):
 def test_real_two_row_driver_prompt_requires_selected_drive_and_aligned_f():
     from pathlib import Path
 
-    import cv2
     frame = _blank_frame()
-    sample = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2/police_driver_prompt.png"))
+    sample = load_template(Path(__file__).parent / "fixtures/overworld_v2/police_driver_prompt.png")
     frame[515:661,1090:1340] = sample
     assert vision.selected_drive_row(frame)
     # Keep both option labels and the highlight, but move the F badge to the passenger row.
@@ -4834,7 +4825,7 @@ def test_critical_bar_color_survives_a_short_fill_and_rejects_white_hp_or_damage
     import cv2
 
     from cloud_nte.game.combat.combat_hud import red_health_bar
-    bar = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2/critical_hp_bar.png"))
+    bar = load_template(Path(__file__).parent / "fixtures/overworld_v2/critical_hp_bar.png")
     assert red_health_bar(bar)
     bar[:, 18:99] = 0
     assert red_health_bar(bar)
@@ -5067,7 +5058,7 @@ async def test_close_car_goes_around_front_then_uses_visible_door(monkeypatch, c
     cv2.rectangle(front, (x-44,710), (x-18,720), (255,25,5), -1)
     cv2.rectangle(front, (x+18,710), (x+45,720), (5,25,255), -1)
     dark = _blank_frame()
-    at_door = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2/drive_off_camera.jpg"))
+    at_door = load_template(Path(__file__).parent / "fixtures/overworld_v2/drive_off_camera.jpg")
     game = _make_fake_game()
     game.police_pickup_member = (1, "残虹")
     game.frame.side_effect = [SimpleNamespace(pixels=p) for p in (front, dark, dark, at_door)]
@@ -5090,14 +5081,14 @@ async def test_recorded_front_fender_steps_towards_door(monkeypatch, mirror, key
 
     import cv2
     fixtures = Path(__file__).parent / "fixtures/overworld_v2"
-    img = cv2.imread(str(fixtures / "close_front_fender.png"))
+    img = load_template(fixtures / "close_front_fender.png")
     if mirror:
         img = cv2.flip(img, 1)
     game = _make_fake_game(img)
     # The actual detector included the player in this very wide box.
     car = vision.PoliceCarDetection((.48,.71), (.002,.431,.96,.56), 0., .54, .9, 0,0,0)
     assert vision.close_front_fender_side(img, car) == key
-    assert vision.close_front_fender_side(cv2.imread(str(fixtures / "rear_wheel_approach.png")), car) is None
+    assert vision.close_front_fender_side(load_template(fixtures / "rear_wheel_approach.png"), car) is None
     monkeypatch.setattr(workflow, "find_cruiser", lambda *_: car)
     monkeypatch.setattr(workflow, "vehicle_candidates", lambda _: [car])
     monkeypatch.setattr(workflow, "bike_offset", lambda _: None)
@@ -5123,8 +5114,7 @@ async def test_close_end_on_body_with_unlit_lamps_is_skirted(monkeypatch):
 async def test_blocked_front_bumper_backs_clear_before_sliding_to_door(monkeypatch):
     from pathlib import Path
 
-    import cv2
-    img = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2/blocked_front_bumper.png"))
+    img = load_template(Path(__file__).parent / "fixtures/overworld_v2/blocked_front_bumper.png")
     game = _make_fake_game(img)
     car = vision.PoliceCarDetection((.2474,.6997), (.0004,.4253,.4939,.5487), -17.7,.271,.9,0,0,0)
     monkeypatch.setattr(workflow, "find_cruiser", lambda *_: car)
@@ -5154,9 +5144,10 @@ async def test_brakes_on_selected_row_during_approach(monkeypatch):
     import asyncio
     from pathlib import Path
 
-    import cv2
     frame = _blank_frame()
-    fragment = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2/police_driver_prompt.png"))
+    fragment = load_template(
+        Path(__file__).parent / "fixtures/overworld_v2/police_driver_prompt.png"
+    )
     frame[515:661,1090:1340] = fragment
     x, y, w, h = vision.DOOR_TILE
     door = frame[y:y+h, x:x+w]
@@ -5210,9 +5201,10 @@ def test_road_search_follows_camera_relative_road_axis(monkeypatch, heading, rev
 def test_departure_requires_lit_speed_digits_and_kmh(speed):
     from pathlib import Path
 
-    import cv2
     frame = _blank_frame()
-    frame[944:998,900:1040] = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2" / f"speed_{speed}.png"))
+    frame[944:998,900:1040] = load_template(
+        Path(__file__).parent / "fixtures/overworld_v2" / f"speed_{speed}.png"
+    )
     assert bool(vision.positive_police_speed(frame)) == (speed == "003")
     frame[944:998,997:1040] = 0
     assert not vision.positive_police_speed(frame)
@@ -5226,9 +5218,9 @@ async def test_locked_rear_corner_walks_forward_or_boards_after_30_seconds(monke
     import cv2
     root = Path(__file__).parent / "fixtures/overworld_v2"
     frame = _blank_frame()
-    frame[488:968,180:892] = cv2.resize(cv2.imread(str(root / "rear_cruiser.jpg")), (712,480))
+    frame[488:968,180:892] = cv2.resize(load_template(root / "rear_cruiser.jpg"), (712,480))
     if show_drive:
-        frame[435:750,1095:1310] = cv2.imread(str(root / "rear_highlight_tile.png"))
+        frame[435:750,1095:1310] = load_template(root / "rear_highlight_tile.png")
     car = vision.PoliceCarDetection((.28,.67),(.094,.452,.37,.445),-16,.165,.89,0,0,0)
     assert vision.rear_plate_visible(frame, car)
     assert vision.selected_drive_row(frame) == show_drive
@@ -5433,10 +5425,9 @@ def test_round66_zoomed_out_map_can_launch_toward_gate():
     import math
     from pathlib import Path
 
-    import cv2
     frame = _blank_frame()
     patch = Path(__file__).parent / "fixtures" / "overworld_v2" / "round66_gate_flag_arrow.png"
-    frame[315:595, 835:1100] = cv2.imread(str(patch))
+    frame[315:595, 835:1100] = load_template(patch)
     point, heading = vision.centered_road_map_fix(frame)
     assert point == pytest.approx((.4025, 1.7442), abs=.01)
     delta = routes.angle_diff_deg(routes.bearing_deg(point, routes.GATE), math.degrees(heading))

@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from cloud_nte.game.common.visual import load_template
 from cloud_nte.game.inspection.control import ControlArbiter
 from cloud_nte.game.inspection.demo_recorder import DemoRecorder, replay_demo
 
@@ -134,8 +135,6 @@ def _control_with_frames(tmp_path, frame_fn):
 
 
 async def test_frame_bundle_drag_mid_right_rotate_checkpoint_and_sanitization(tmp_path):
-    import cv2
-
     calls = 0
 
     async def fake_capture():
@@ -206,7 +205,7 @@ async def test_frame_bundle_drag_mid_right_rotate_checkpoint_and_sanitization(tm
     for rel in (drag["before_frame"], mid["after_frame"], drag["after_frame"], mark["frame"]):
         img_path = bundle_dir / rel
         assert img_path.is_file()
-        img = cv2.imread(str(img_path))
+        img = load_template(img_path)
         assert img is not None and img.shape == (360, 640, 3)
         # Bottom UID band (y >= 95%) and bottom-left chat (y >= 79%, x < 23%) are masked to 0.
         assert int(img[350:, :].max()) == 0
@@ -254,8 +253,6 @@ async def test_finish_during_delayed_capture_keeps_the_inflight_event(tmp_path):
 
 
 async def test_frame_bundle_unsanitized_keeps_bottom_regions(tmp_path):
-    import cv2
-
     async def fake_capture():
         return _solid_frame(color=(90, 140, 210), width=320, height=180)
 
@@ -270,7 +267,7 @@ async def test_frame_bundle_unsanitized_keeps_bottom_regions(tmp_path):
     manifest = json.loads((bundle_dir / "manifest.json").read_text("utf-8"))
     assert manifest["sanitize"] is False and manifest["masked"] == []
     rows = [json.loads(line) for line in (bundle_dir / "events.jsonl").read_text("utf-8").splitlines()]
-    img = cv2.imread(str(bundle_dir / rows[0]["frame"]))
+    img = load_template(bundle_dir / rows[0]["frame"])
     assert tuple(int(c) for c in img[175, 10]) == (90, 140, 210)
 
 

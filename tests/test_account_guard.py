@@ -16,7 +16,7 @@ from cloud_nte.game.common.account_guard import (
     account_in_use,
     stop_if_account_in_use,
 )
-from cloud_nte.game.common.visual import TextHit, VisualGame
+from cloud_nte.game.common.visual import TextHit, VisualGame, load_template
 from cloud_nte.game.inspection.pause import InspectionPause
 from cloud_nte.game.modules.heist import task as heist
 from cloud_nte.game.modules.heist.config import HeistConfig
@@ -61,7 +61,7 @@ def test_real_notice_crop_through_local_ocr(local_vision, width, reader, name, e
     data = json.loads((FIXTURES / f"{name}.json").read_text(encoding="utf-8"))
     pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
     left, top, right, bottom = data["crop"]
-    pixels[top:bottom, left:right] = cv2.imread(str(FIXTURES / f"{name}.png"))
+    pixels[top:bottom, left:right] = load_template(FIXTURES / f"{name}.png")
     pixels = cv2.resize(pixels, (width, width * 9 // 16), interpolation=cv2.INTER_AREA)
     height = pixels.shape[0]
     x, y, w, h = NOTICE_REGION

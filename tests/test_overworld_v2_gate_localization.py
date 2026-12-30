@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 import pytest
 
+from cloud_nte.game.common.visual import load_template
 from cloud_nte.game.modules.overworld_v2.vision import (
     gate_minimap_translation,
     moving_gate_position,
@@ -13,7 +14,7 @@ from cloud_nte.game.modules.overworld_v2.vision import (
 
 
 def test_two_icons_calibrate_high_speed_zoom_in_manual_drive():
-    mini = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2/gate_moving_minimap.png"))
+    mini = load_template(Path(__file__).parent / "fixtures/overworld_v2/gate_moving_minimap.png")
     frame = np.zeros((260, 266, 3), np.uint8)
     frame[64:256, 74:266] = cv2.resize(mini, (192, 192))
     # Flag at (-33, +52), gate at (+12, -43), equivalent to about 177 px per map unit.
@@ -24,7 +25,7 @@ def test_two_icons_calibrate_high_speed_zoom_in_manual_drive():
 
 def test_registration_agrees_with_two_parked_world_map_positions():
     fixtures = Path(__file__).parent / "fixtures" / "overworld_v2"
-    west, east = (cv2.imread(str(fixtures / f"gate_road_texture_{side}.png"), cv2.IMREAD_GRAYSCALE)
+    west, east = (load_template(fixtures / f"gate_road_texture_{side}.png", grayscale=True)
                   for side in ("west", "east"))
     # World maps read just before these two game frames at zero speed.
     delta = (.51113262 - .50145208, 1.03388190 - 1.01936108)
@@ -44,8 +45,8 @@ def test_fence_and_shoulder_override_only_the_blocked_launch():
     from cloud_nte.game.modules.overworld_v2.vision import gate_post_correction
 
     fixtures = Path(__file__).parent / "fixtures" / "overworld_v2"
-    outside_left = cv2.imread(str(fixtures / "gate_post_left.png"))
-    centered = cv2.imread(str(fixtures / "gate_post_clear.png"))
+    outside_left = load_template(fixtures / "gate_post_left.png")
+    centered = load_template(fixtures / "gate_post_clear.png")
     assert gate_post_correction(outside_left) == 1
     assert gate_post_correction(cv2.flip(outside_left, 1)) == -1
     assert gate_post_correction(centered) is None
@@ -58,10 +59,10 @@ async def test_map_fade_cannot_clear_the_left_gatepost_seen_twice_in_round_196(m
     from cloud_nte.game.modules.overworld_v2 import south_gate
 
     fixtures = Path(__file__).parent / "fixtures" / "overworld_v2"
-    frames = [SimpleNamespace(pixels=cv2.imread(str(fixtures / f"gate_post_196_{name}.webp")))
+    frames = [SimpleNamespace(pixels=load_template(fixtures / f"gate_post_196_{name}.webp"))
               for name in ("map", "blocked", "stopped")]
     moving = cv2.resize(frames[1].pixels, (1920, 1080))
-    moving[944:998, 900:1040] = cv2.imread(str(fixtures / "speed_003.png"))
+    moving[944:998, 900:1040] = load_template(fixtures / "speed_003.png")
     game = SimpleNamespace(frame=AsyncMock(side_effect=[
         frames[0], frames[1], SimpleNamespace(pixels=moving), frames[0], *frames[1:],
     ]))
@@ -79,7 +80,7 @@ async def test_gatepost_correction_is_optional_when_the_world_map_never_closes(m
     from cloud_nte.game.modules.overworld_v2 import south_gate
 
     fixture = Path(__file__).parent / "fixtures" / "overworld_v2" / "gate_post_196_map.webp"
-    game = SimpleNamespace(frame=AsyncMock(return_value=SimpleNamespace(pixels=cv2.imread(str(fixture)))))
+    game = SimpleNamespace(frame=AsyncMock(return_value=SimpleNamespace(pixels=load_template(fixture))))
     abort = AsyncMock(side_effect=RuntimeError("unreadable"))
     monkeypatch.setattr(south_gate, "safe_abort", abort)
     monkeypatch.setattr(south_gate.asyncio, "sleep", AsyncMock())
@@ -91,7 +92,7 @@ async def test_gatepost_correction_is_optional_when_the_world_map_never_closes(m
 def test_registered_world_map_measures_only_the_straight_section_at_the_gate():
     from cloud_nte.game.modules.overworld_v2.vision import gate_map_road_centerline
     fixture = Path(__file__).parent / "fixtures" / "overworld_v2" / "gate_curve_world_map.png"
-    frame = cv2.imread(str(fixture))
+    frame = load_template(fixture)
     curve = gate_map_road_centerline(frame)
     assert len(curve) == 4 and all(1.015 <= y <= 1.075 for _, y in curve)
     assert all(.510 < x < .525 for x, _ in curve)
@@ -108,10 +109,10 @@ async def test_final_map_zooms_until_the_camp_and_car_are_large_enough():
 
     directory = Path(__file__).parent / "fixtures" / "overworld_v2"
     wide = np.zeros((1080, 1920, 3), np.uint8)
-    wide[115:535, 744:1144] = cv2.imread(str(directory / "gate_map_wide_crop.png"))
+    wide[115:535, 744:1144] = load_template(directory / "gate_map_wide_crop.png")
     assert south_gate_map_fix(wide) and south_gate_map_fix(wide, min_width=700) is None
     large = np.zeros_like(wide)
-    large[325:573, 390:1460] = cv2.imread(str(directory / "gate_map_large_crop.png"))
+    large[325:573, 390:1460] = load_template(directory / "gate_map_large_crop.png")
     position, yaw = south_gate_map_fix(large, min_width=700)
     wide_frame, large_frame = (SimpleNamespace(pixels=p) for p in (wide, large))
     game = SimpleNamespace(gate_map_phase="final", tap=AsyncMock(), drag=AsyncMock(), ctx=SimpleNamespace(log=Mock()),
@@ -131,9 +132,9 @@ def test_arrow_occlusion_does_not_snap_car_to_unseen_straight(fixture, measured)
         gate_minimap_straight_x,
     )
     directory = Path(__file__).parent / "fixtures" / "overworld_v2"
-    curve = gate_map_road_centerline(cv2.imread(str(directory / "gate_curve_world_map.png")))
+    curve = gate_map_road_centerline(load_template(directory / "gate_curve_world_map.png"))
     pixels = np.zeros((1080, 1920, 3), np.uint8)
-    mini = cv2.imread(str(directory / f"gate_road_texture_{fixture}.png"))
+    mini = load_template(directory / f"gate_road_texture_{fixture}.png")
     pixels[64:256, 74:266] = cv2.resize(mini, (192, 192))
     assert gate_minimap_straight_x(pixels, (measured[0]+.010, measured[1]), curve) is None
 
@@ -195,7 +196,9 @@ def test_current_camp_gate_distance_agrees_with_parked_world_map():
     from cloud_nte.game.modules.overworld_v2.doorstep import _position_fix
 
     frame = np.zeros((260, 266, 3), np.uint8)
-    frame[64:256, 74:266] = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2/camp_gate_offset.png"))
+    frame[64:256, 74:266] = load_template(
+        Path(__file__).parent / "fixtures/overworld_v2/camp_gate_offset.png"
+    )
     # Zero-speed map opened immediately after the stop near the southwest junction.
     assert _position_fix(frame) == pytest.approx((.26901, .65566), abs=.007)
 
@@ -205,7 +208,9 @@ def test_current_camp_road_texture_agrees_with_gate_landmark():
     from cloud_nte.game.modules.overworld_v2.vision import vehicle_minimap_fix
 
     frame = np.zeros((260, 266, 3), np.uint8)
-    frame[64:256, 74:266] = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2/camp_gate_road.png"))
+    frame[64:256, 74:266] = load_template(
+        Path(__file__).parent / "fixtures/overworld_v2/camp_gate_road.png"
+    )
     point = _position_fix(frame)
     assert point is not None
     road = vehicle_minimap_fix(frame, point, radius=.06, allow_low_contrast=True, camp=True)
@@ -216,7 +221,9 @@ def test_gate_top_recovers_the_same_offset_as_the_full_icon():
     from cloud_nte.game.modules.overworld_v2.doorstep import _position_fix
 
     frame = np.zeros((260, 266, 3), np.uint8)
-    frame[64:256, 74:266] = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2/approaching_gate.png"))
+    frame[64:256, 74:266] = load_template(
+        Path(__file__).parent / "fixtures/overworld_v2/approaching_gate.png"
+    )
     # The icon centre is 16px right and 19.5px above the player on this tile.
     assert _position_fix(frame) == pytest.approx((.524 - 16 / 168, 1.0033 + 19.5 / 168), abs=.001)
 
@@ -224,7 +231,7 @@ def test_gate_top_recovers_the_same_offset_as_the_full_icon():
 def test_gate_position_stays_continuous_when_the_race_flag_leaves_view():
     from cloud_nte.game.modules.overworld_v2.doorstep import _position_fix
 
-    frames = cv2.imread(str(Path(__file__).parent / "fixtures/overworld_v2/gate_flag_exit.png"))
+    frames = load_template(Path(__file__).parent / "fixtures/overworld_v2/gate_flag_exit.png")
     positions = []
     for mini in np.hsplit(frames, 2):
         frame = np.zeros((260, 266, 3), np.uint8)

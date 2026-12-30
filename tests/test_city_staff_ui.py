@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.game.common.visual import TextHit, pixel_roi
+from cloud_nte.game.common.visual import TextHit, load_template, pixel_roi
 from cloud_nte.game.modules.city import city_staff_ui as ui
 from cloud_nte.game.modules.city.city_party import PortraitScope, StaffPortraitCatalog
 from cloud_nte.runtime.browser import TaskError
@@ -19,7 +19,7 @@ def replay(name):
     data = json.loads((root / f"{name}.json").read_text(encoding="utf-8"))
     pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
     left, top, right, bottom = data["crop"]
-    pixels[top:bottom, left:right] = cv2.imread(str(root / f"{name}.png"))
+    pixels[top:bottom, left:right] = load_template(root / f"{name}.png")
     hits = []
     for entry in data["ocr"]:
         box = entry["box"]

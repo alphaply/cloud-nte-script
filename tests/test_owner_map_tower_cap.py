@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.game.common.visual import TextHit, VisualGame
+from cloud_nte.game.common.visual import TextHit, VisualGame, load_template
 from cloud_nte.game.modules.city import city
 from cloud_nte.runtime.browser import TaskError
 
@@ -30,7 +30,7 @@ def reader(crop, size=(1920, 1080)):
     "name,present", [("occluded", True), ("normal", True), ("background", False)]
 )
 async def test_actual_tower_cap_and_background_at_both_resolutions(size, name, present):
-    game = reader(cv2.imread(str(FIXTURES / f"tower_{name}.png")), size)
+    game = reader(load_template(FIXTURES / f"tower_{name}.png"), size)
     hits = await VisualGame.markers(game, "map_tower_cap", REGION)
     assert len(hits) == int(present)
     if present:
@@ -42,7 +42,7 @@ async def test_actual_tower_cap_and_background_at_both_resolutions(size, name, p
 
 
 async def test_same_shape_without_red_ring_is_rejected():
-    crop = cv2.imread(str(FIXTURES / "tower_occluded.png"))
+    crop = load_template(FIXTURES / "tower_occluded.png")
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
     assert (
         await VisualGame.markers(
@@ -53,7 +53,7 @@ async def test_same_shape_without_red_ring_is_rejected():
 
 
 async def test_two_distinct_tower_caps_are_ambiguous():
-    cap = cv2.imread(str(Path(city.__file__).resolve().parents[2] / "assets/map_tower_cap.png"))
+    cap = load_template(Path(city.__file__).resolve().parents[2] / "assets/map_tower_cap.png")
     crop = np.zeros((120, 160, 3), np.uint8)
     crop[25:43, 25:65] = cap
     crop[65:83, 90:130] = cap

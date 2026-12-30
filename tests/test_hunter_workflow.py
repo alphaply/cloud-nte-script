@@ -1,8 +1,10 @@
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from cloud_nte.game.common.visual import load_template
 from cloud_nte.game.modules.stamina import hunter, hunter_combat
 from cloud_nte.game.modules.stamina.budget import StaminaLedger, run_ledger
 from cloud_nte.planning.routine import CombatConfig, FarmTarget, RoutineConfig
@@ -11,11 +13,10 @@ from cloud_nte.runtime.browser import TaskError
 
 @pytest.mark.parametrize("image,expected", [("hunter_rider_backlit_exit", True), ("hunter_rider_world_hud", False)])
 def test_rider_arena_exit_over_bright_scenery(image, expected):
-    import cv2
     import numpy as np
 
     pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
-    pixels[:96, :134] = cv2.imread(f"tests/fixtures/{image}.png")
+    pixels[:96, :134] = load_template(Path(f"tests/fixtures/{image}.png"))
     assert hunter_combat.hunter_arena_visible(SimpleNamespace(pixels=pixels)) is expected
 
 

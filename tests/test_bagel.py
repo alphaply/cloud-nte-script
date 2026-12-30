@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 import pytest
 
+from cloud_nte.game.common.visual import load_template
 from cloud_nte.game.modules.bagel import bagel as module
 from cloud_nte.game.modules.bagel.bagel import bagel
 from cloud_nte.game.modules.bagel.bagel_album import (
@@ -85,7 +86,7 @@ def test_recognizes_actual_selected_and_unselected_hearts():
     heart = module.crop(im, (0.523, 0.832, 0.021, 0.034))
     heart[:] = cv2.cvtColor(heart_template(), cv2.COLOR_GRAY2BGR)
     assert heart_state(im) == "available"
-    selected = cv2.imread(str(Path(__file__).parent / "fixtures" / "bagel_liked.png"))
+    selected = load_template(Path(__file__).parent / "fixtures" / "bagel_liked.png")
     heart[:] = cv2.resize(selected, (heart.shape[1], heart.shape[0]))
     assert heart_state(im) == "already"
     heart[:] = 0
@@ -521,7 +522,7 @@ def test_feed_cards_and_is_clean_post():
 def _nas_preview():
     # Keep only the anonymous upper-right corner from 310b, excluding
     # the player photo, UID, name, posts and notification area.
-    corner = cv2.imread(str(Path(__file__).parent / "fixtures/bagel_310b_preview_corner.jpg"))
+    corner = load_template(Path(__file__).parent / "fixtures/bagel_310b_preview_corner.jpg")
     pixels = np.full((1080, 1920, 3), 70, np.uint8)
     pixels[:256, -224:] = corner
     return pixels

@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
+from cloud_nte.game.common.visual import load_template
 from cloud_nte.game.modules.daily import house
 from cloud_nte.runtime.browser import TaskError
 
@@ -16,7 +17,7 @@ async def test_dim_room_requires_unique_furniture_shape(duplicates):
     from cloud_nte.game.common.visual import GameFrame, VisualGame
 
     path = Path(house.__file__).resolve().parents[2] / "assets" / "house_furniture.png"
-    icon = cv2.convertScaleAbs(cv2.imread(str(path)), alpha=0.55)
+    icon = cv2.convertScaleAbs(load_template(path), alpha=0.55)
     pixels = np.zeros((1080, 1920, 3), np.uint8)
     h, w = icon.shape[:2]
     for x in [868, 970] if duplicates else [868]:

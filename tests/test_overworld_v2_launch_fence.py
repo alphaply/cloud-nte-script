@@ -3,17 +3,17 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
-import cv2
 import numpy as np
 import pytest
 
+from cloud_nte.game.common.visual import load_template
 from cloud_nte.game.modules.overworld_v2 import departure, south_gate, vehicle_control
 
 
 def _road_frame(name):
     frame = np.zeros((1080, 1920, 3), np.uint8)
     fixture = Path(__file__).parent / "fixtures" / "overworld_v2" / f"west_launch_{name}_shoulder.jpg"
-    frame[495:870, :570] = cv2.imread(str(fixture))
+    frame[495:870, :570] = load_template(fixture)
     return frame
 
 

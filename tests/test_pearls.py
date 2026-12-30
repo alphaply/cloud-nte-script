@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from cloud_nte.game.common.visual import GameFrame, TextHit, VisualGame
+from cloud_nte.game.common.visual import GameFrame, TextHit, VisualGame, load_template
 from cloud_nte.game.modules.daily import pearls
 from cloud_nte.runtime.browser import TaskError
 
@@ -72,9 +72,9 @@ async def test_auction_income_stays_in_current_lobby_and_checks_wallet(monkeypat
 
 @pytest.mark.parametrize("left,top", [(925, 565), (925, 567), (861, 557)])
 async def test_reward_region_includes_centred_and_paired_pearls(monkeypatch, left, top):
-    cv2 = pytest.importorskip("cv2")
+    pytest.importorskip("cv2")
     np = pytest.importorskip("numpy")
-    marker = cv2.imread(str(Path(pearls.__file__).parents[2] / "assets/pearl_currency.png"))
+    marker = load_template(Path(pearls.__file__).parents[2] / "assets/pearl_currency.png")
     pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
     h, w = marker.shape[:2]
     pixels[top : top + h, left : left + w] = marker

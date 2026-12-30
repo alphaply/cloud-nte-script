@@ -1,16 +1,16 @@
 from pathlib import Path
 
-import cv2
 import numpy as np
 import pytest
 
 from cloud_nte.game.combat.combat_capture import VideoTiles
 from cloud_nte.game.combat.combat_hud import observe_fast
 from cloud_nte.game.combat.combat_signals import SignalWatch, cycle_state, reaction_badge
+from cloud_nte.game.common.visual import load_template
 
 
 def frame(name, at=1):
-    image = cv2.imread(str(Path(__file__).parent / "fixtures" / f"combat_signals_{name}.png"))
+    image = load_template(Path(__file__).parent / "fixtures" / f"combat_signals_{name}.png")
     return VideoTiles(image, at, at, at, 1, "video_tiles")
 
 

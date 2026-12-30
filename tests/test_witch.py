@@ -3,11 +3,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
-import cv2
 import numpy as np
 import pytest
 
 from cloud_nte.core.models import Account, Run, RunEvent
+from cloud_nte.game.common.visual import load_template
 from cloud_nte.game.modules.daily import witch as module
 from cloud_nte.planning.routine import RoutineConfig
 from cloud_nte.runtime.browser import TaskError
@@ -83,7 +83,7 @@ def test_exactly_one_target_count_changes(after, valid):
 
 def test_real_selected_outline_and_ambiguous_selection():
     # Fixture preserves normalized geometry but contains only the three outline crops.
-    pixels = cv2.imread(str(Path(__file__).parent / "fixtures/witch/outline.png"))
+    pixels = load_template(Path(__file__).parent / "fixtures/witch/outline.png")
     assert module.selected_card(pixels) == 1
     pixels[648:767, 372:386] = pixels[648:767, 814:828]
     assert module.selected_card(pixels) is None

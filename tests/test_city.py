@@ -1,10 +1,11 @@
 import importlib
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
-from cloud_nte.game.common.visual import TextHit, pixel_roi
+from cloud_nte.game.common.visual import TextHit, load_template, pixel_roi
 from cloud_nte.game.inspection import actions
 from cloud_nte.game.modules.city import city, city_performance
 from cloud_nte.planning.routine import RoutineConfig
@@ -589,7 +590,7 @@ async def test_goal_marker_requires_gold_at_both_viewport_sizes(scale, gold):
 
     from cloud_nte.game.common.visual import GameFrame, VisualGame
 
-    asset = cv2.imread("src/cloud_nte/game/assets/owner_goal.png")
+    asset = load_template(Path("src/cloud_nte/game/assets/owner_goal.png"))
     asset = cv2.resize(asset, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     if not gold:
         asset = cv2.cvtColor(cv2.cvtColor(asset, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)

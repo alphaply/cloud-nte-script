@@ -1,3 +1,4 @@
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -5,7 +6,7 @@ import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.common.visual import TextHit, load_template
 from cloud_nte.game.modules.stamina import hunter_rewards
 from cloud_nte.game.modules.stamina.hunter_rewards import (
     approach_reward,
@@ -17,7 +18,7 @@ from cloud_nte.runtime.browser import TaskError
 
 def replay(name="hunter_drop_region", width=1920):
     pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
-    pixels[250:700, 1120:1670] = cv2.imread(f"tests/fixtures/{name}.png")
+    pixels[250:700, 1120:1670] = load_template(Path(f"tests/fixtures/{name}.png"))
     if width != 1920:
         pixels = cv2.resize(pixels, (width, round(width * 9 / 16)))
     return SimpleNamespace(pixels=pixels, width=width, height=pixels.shape[0], captured_at=1)
@@ -37,7 +38,7 @@ def test_real_drop_waypoint_is_distinct_from_boss_scene_and_interaction_icon(wid
 @pytest.mark.parametrize("width", [1920, 1280])
 def test_centered_seven_meter_drop_with_character_background(width):
     pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
-    pixels[250:500, 720:1100] = cv2.imread("tests/fixtures/hunter_drop_center.png")
+    pixels[250:500, 720:1100] = load_template(Path("tests/fixtures/hunter_drop_center.png"))
     pixels = cv2.resize(pixels, (width, round(width * 9 / 16)))
     frame = SimpleNamespace(pixels=pixels, width=width, height=pixels.shape[0])
     marker = reward_waypoint(frame)
@@ -47,7 +48,7 @@ def test_centered_seven_meter_drop_with_character_background(width):
 @pytest.mark.parametrize("width", [1920, 1280])
 def test_actual_twelve_meter_drop_over_character_hair(width):
     pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
-    pixels[350:470, 870:1030] = cv2.imread("tests/fixtures/hunter_drop_over_hair.png")
+    pixels[350:470, 870:1030] = load_template(Path("tests/fixtures/hunter_drop_over_hair.png"))
     pixels = cv2.resize(pixels, (width, round(width * 9 / 16)))
     frame = SimpleNamespace(pixels=pixels, width=width, height=pixels.shape[0])
     marker = reward_waypoint(frame)
@@ -56,8 +57,8 @@ def test_actual_twelve_meter_drop_over_character_hair(width):
 
 def test_relaxed_search_scores_three_bands_once_and_verifies_native_positions(monkeypatch):
     frame = replay()
-    frame.pixels[250:500, 720:1100] = cv2.imread("tests/fixtures/hunter_drop_center.png")
-    frame.pixels[448:510, 416:483] = cv2.imread("tests/fixtures/hunter_drop_49m.png")
+    frame.pixels[250:500, 720:1100] = load_template(Path("tests/fixtures/hunter_drop_center.png"))
+    frame.pixels[448:510, 416:483] = load_template(Path("tests/fixtures/hunter_drop_49m.png"))
     match = Mock(wraps=cv2.matchTemplate)
     blur = Mock(wraps=cv2.GaussianBlur)
     hunter_rewards.marker_variants(1920)
@@ -84,14 +85,14 @@ def test_coarse_hit_never_bypasses_strict_native_score(monkeypatch):
 
 def test_distant_rider_drop_on_original_failure_frame():
     pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
-    pixels[448:510, 416:483] = cv2.imread("tests/fixtures/hunter_drop_49m.png")
+    pixels[448:510, 416:483] = load_template(Path("tests/fixtures/hunter_drop_49m.png"))
     marker = reward_waypoint(SimpleNamespace(width=1920, height=1080, pixels=pixels))
     assert marker and abs(marker.x * 1920 - 449) < 2 and abs(marker.y * 1080 - 490) < 2
 
 
 def test_sea_prisoner_low_contrast_waypoint_meets_combat_clear_threshold():
     pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
-    pixels[363:450, 1609:1710] = cv2.imread("tests/fixtures/hunter_sea_low_contrast.png")
+    pixels[363:450, 1609:1710] = load_template(Path("tests/fixtures/hunter_sea_low_contrast.png"))
     frame = SimpleNamespace(width=1920, height=1080, pixels=pixels)
     roi = (.82, .32, .89, .43)
     marker = reward_waypoint(frame, region=roi)
@@ -100,14 +101,14 @@ def test_sea_prisoner_low_contrast_waypoint_meets_combat_clear_threshold():
 
 def test_sea_prisoner_distant_drop_after_ultimate():
     pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
-    pixels[310:430, 630:765] = cv2.imread("tests/fixtures/hunter_sea_distant.png")
+    pixels[310:430, 630:765] = load_template(Path("tests/fixtures/hunter_sea_distant.png"))
     marker = reward_waypoint(SimpleNamespace(width=1920, height=1080, pixels=pixels))
     assert marker and abs(marker.x * 1920 - 694) < 2 and abs(marker.y * 1080 - 349) < 2
 
 
 def test_sea_prisoner_29m_drop_against_light_sky():
     pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
-    pixels[598:694, 597:710] = cv2.imread("tests/fixtures/hunter_sea_29m.png")
+    pixels[598:694, 597:710] = load_template(Path("tests/fixtures/hunter_sea_29m.png"))
     marker = reward_waypoint(SimpleNamespace(width=1920, height=1080, pixels=pixels))
     assert marker and abs(marker.x * 1920 - 653) < 2 and abs(marker.y * 1080 - 649) < 2
     frame = SimpleNamespace(width=1920, height=1080, pixels=pixels)
@@ -200,7 +201,9 @@ async def test_visible_boss_without_drop_searches_camera_until_bounded_timeout(m
     frames = [replay("hunter_no_drop_region") for _ in range(3)]
     for index, frame in enumerate(frames, 1):
         frame.captured_at = index
-        frame.pixels[20:105, 580:1340] = cv2.imread("tests/fixtures/hunter_header_battle.png")
+        frame.pixels[20:105, 580:1340] = load_template(
+            Path("tests/fixtures/hunter_header_battle.png")
+        )
     game = SimpleNamespace(
         frame=AsyncMock(side_effect=frames),
         texts=AsyncMock(return_value=[]),
@@ -223,7 +226,9 @@ async def test_fresh_drop_and_interaction_are_not_vetoed_by_returned_bar():
     frames = [replay() for _ in range(3)]
     for number, frame in enumerate(frames, 1):
         frame.captured_at = number
-        frame.pixels[20:105, 580:1340] = cv2.imread("tests/fixtures/hunter_header_battle.png")
+        frame.pixels[20:105, 580:1340] = load_template(
+            Path("tests/fixtures/hunter_header_battle.png")
+        )
     label = TextHit("炭团的谢礼", 0.99, 0.66, 0.55, 0.1, 0.03)
     game = SimpleNamespace(
         frame=AsyncMock(side_effect=frames),
@@ -245,7 +250,9 @@ async def test_returned_bar_with_vanished_drop_searches_without_walking_then_rec
     frames = [replay()] + [replay("hunter_no_drop_region") for _ in range(3)] + [replay(), replay()]
     for index, frame in enumerate(frames, 1):
         frame.captured_at = index
-        frame.pixels[20:105, 580:1340] = cv2.imread("tests/fixtures/hunter_header_battle.png")
+        frame.pixels[20:105, 580:1340] = load_template(
+            Path("tests/fixtures/hunter_header_battle.png")
+        )
     label = TextHit("收容", 0.99, 0.66, 0.55, 0.1, 0.03)
     game = SimpleNamespace(
         frame=AsyncMock(side_effect=frames),
@@ -263,7 +270,9 @@ async def test_bar_with_occluded_drop_accepts_two_fresh_explicit_interactions():
     frames = [replay("hunter_no_drop_region") for _ in range(3)]
     for index, frame in enumerate(frames, 1):
         frame.captured_at = index
-        frame.pixels[20:105, 580:1340] = cv2.imread("tests/fixtures/hunter_header_battle.png")
+        frame.pixels[20:105, 580:1340] = load_template(
+            Path("tests/fixtures/hunter_header_battle.png")
+        )
     label = TextHit("收容", 0.99, 0.66, 0.55, 0.1, 0.03)
     game = SimpleNamespace(
         frame=AsyncMock(side_effect=frames),
@@ -282,7 +291,9 @@ async def test_missing_interaction_on_first_marker_frame_resets_confirmation(mon
     frames = [replay("hunter_no_drop_region"), replay(), replay(), replay()]
     for index, frame in enumerate(frames, 1):
         frame.captured_at = index
-        frame.pixels[20:105, 580:1340] = cv2.imread("tests/fixtures/hunter_header_battle.png")
+        frame.pixels[20:105, 580:1340] = load_template(
+            Path("tests/fixtures/hunter_header_battle.png")
+        )
     label = TextHit("收容", 0.99, 0.66, 0.55, 0.1, 0.03)
     game = SimpleNamespace(
         frame=AsyncMock(side_effect=frames),
@@ -312,7 +323,7 @@ async def test_repeated_capture_id_cannot_confirm_interaction_twice():
 @pytest.mark.parametrize("width", [1920, 1280])
 def test_five_meter_drop_survives_cloud_video_edge_resampling(width):
     pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
-    pixels[290:390, 950:1060] = cv2.imread("tests/fixtures/hunter_drop_five_meters.png")
+    pixels[290:390, 950:1060] = load_template(Path("tests/fixtures/hunter_drop_five_meters.png"))
     pixels = cv2.resize(pixels, (width, round(width * 9 / 16)))
     frame = SimpleNamespace(pixels=pixels, width=width, height=pixels.shape[0])
     marker = reward_waypoint(frame)
@@ -523,7 +534,7 @@ async def test_live_input_retains_local_roi_across_single_miss(monkeypatch):
 @pytest.mark.parametrize("width", [1920, 1280])
 def test_elevated_close_drop_above_point_15_remains_inside_drop_region(width):
     # Close tall-boss drops (e.g. 黑之书 at 5m) sit around y=0.149 while still below the boss header.
-    crop = cv2.imread("tests/fixtures/hunter_drop_five_meters.png")
+    crop = load_template(Path("tests/fixtures/hunter_drop_five_meters.png"))
     pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
     pixels[109:209, 1190:1300] = crop
     pixels = cv2.resize(pixels, (width, round(width * 9 / 16)))

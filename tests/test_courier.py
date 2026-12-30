@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.common.visual import TextHit, load_template
 from cloud_nte.game.modules.daily import courier
 from cloud_nte.runtime.browser import TaskError
 
@@ -170,7 +170,7 @@ async def test_driver_close_retries_only_the_same_verified_picker(monkeypatch):
 @pytest.mark.parametrize("scale", [1, 2 / 3])
 @pytest.mark.parametrize("sample,expected", [("one_star", 1), ("three_stars", 3)])
 def test_same_name_different_stars_from_headless_replay(scale, sample, expected):
-    strip = cv2.imread(str(Path(__file__).parent / "fixtures/courier" / f"{sample}.png"))
+    strip = load_template(Path(__file__).parent / "fixtures/courier" / f"{sample}.png")
     pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
     pixels[231:261, 128:275] = strip
     pixels = cv2.resize(pixels, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)

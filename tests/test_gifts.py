@@ -1,5 +1,6 @@
 import base64
 from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -7,7 +8,7 @@ import pytest
 from PIL import Image
 from pydantic import ValidationError
 
-from cloud_nte.game.common.visual import GameFrame, TextHit
+from cloud_nte.game.common.visual import GameFrame, TextHit, load_template
 from cloud_nte.game.modules.gifts import gifts
 from cloud_nte.planning.routine import GiftTarget, RoutineConfig
 from cloud_nte.runtime.browser import TaskError
@@ -281,7 +282,7 @@ async def test_preference_badge_is_local_to_its_gift_card(scale):
     from cloud_nte.game.common.visual import GameFrame, VisualGame
 
     pixels = np.zeros((1080, 1920, 3), np.uint8)
-    icon = cv2.imread("src/cloud_nte/game/assets/gift_liked.png")
+    icon = load_template(Path("src/cloud_nte/game/assets/gift_liked.png"))
     h, w = icon.shape[:2]
     pixels[486 : 486 + h, 1100 : 1100 + w] = icon
     pixels = cv2.resize(pixels, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
@@ -298,7 +299,7 @@ def test_scrolled_portraits_use_visible_centers_instead_of_fixed_row_gaps(scale,
     import cv2
     import numpy as np
 
-    strip = cv2.imread("tests/fixtures/gift_sidebar.png")
+    strip = load_template(Path("tests/fixtures/gift_sidebar.png"))
     pixels = np.zeros((1080, 1920, 3), np.uint8)
     pixels[120 + offset : 930, 1750:1900] = strip[: 810 - offset]
     pixels = cv2.resize(pixels, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)

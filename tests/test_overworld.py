@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 from cloud_nte.core.db import make_database
 from cloud_nte.core.models import Account
-from cloud_nte.game.common.visual import TextHit, VisualGame
+from cloud_nte.game.common.visual import TextHit, VisualGame, load_template
 from cloud_nte.game.modules.overworld import overworld, overworld_navigation, overworld_patrol
 from cloud_nte.game.modules.overworld.overworld_combat import (
     FieldObserver,
@@ -53,7 +53,7 @@ FRAMES = Path(__file__).parent / "fixtures" / "overworld"
 
 
 def frame(name):
-    image = cv2.imread(str(FRAMES / name))
+    image = load_template(FRAMES / name)
     assert image is not None
     return image
 

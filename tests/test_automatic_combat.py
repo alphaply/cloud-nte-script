@@ -14,7 +14,7 @@ from cloud_nte.game.combat.audio_dodge import dodge_sample, matched_cue
 from cloud_nte.game.combat.combat_hud import CombatHUD, SkillReading
 from cloud_nte.game.combat.rotation import Decision, RotationPlanner
 from cloud_nte.game.common import recovery
-from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.common.visual import TextHit, load_template
 from cloud_nte.game.modules.stamina import weekly
 from cloud_nte.planning.routine import CombatConfig, RoutineConfig
 from cloud_nte.runtime.browser import TaskError
@@ -34,7 +34,7 @@ def hud(slot=1, *, health=0.8, usable=(True, True, True, True), e=True, q=False)
 
 
 def fixture_frame(label):
-    cropped = cv2.imread(str(Path(__file__).parent / "fixtures" / f"combat_hud_{label}.png"))
+    cropped = load_template(Path(__file__).parent / "fixtures" / f"combat_hud_{label}.png")
     frame = np.zeros((1080, 1920, 3), np.uint8)
     for i, y in enumerate(combat_hud.SLOT_Y):
         frame[y - 55 : y + 56, 1740:1851] = cropped[:111, i * 111 : (i + 1) * 111]

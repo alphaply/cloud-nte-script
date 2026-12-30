@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, Mock, call
 import pytest
 
 from cloud_nte.game.common import movement
-from cloud_nte.game.common.visual import TextHit, VisualGame
+from cloud_nte.game.common.visual import TextHit, VisualGame, load_template
 from cloud_nte.game.modules.city import city
 from cloud_nte.game.modules.daily import fountain
 from cloud_nte.runtime.browser import TaskError
@@ -37,10 +37,9 @@ async def test_actual_wall_capture_stops_without_another_step_only_with_opt_in(
     tolerance,
     reached,
 ):
-    import cv2
     import numpy as np
 
-    crop = cv2.imread(str(Path(__file__).parent / "fixtures/owner_route/wall_minimap.png"))
+    crop = load_template(Path(__file__).parent / "fixtures/owner_route/wall_minimap.png")
     frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
     frame[25:250, 40:260] = crop
     sample = SimpleNamespace(pixels=frame, width=1920, height=1080)

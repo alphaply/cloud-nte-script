@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from cloud_nte.game.common.navigation import approach_interaction
-from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.common.visual import TextHit, load_template
 from cloud_nte.game.modules.stamina import reward_navigation as nav
 from cloud_nte.runtime.browser import TaskError
 
@@ -440,7 +440,9 @@ async def test_centered_rear_pointer_still_turns_before_w(monkeypatch, tracked_b
         frame.pixels = np.zeros((1080, 1920, 3), np.uint8)
         if not frame.prompt:
             name = ("rear", "front")[frame.index]
-            crop = cv2.imread(str(Path(__file__).parent / "fixtures" / f"hunter_direction_{name}.png"))
+            crop = load_template(
+                Path(__file__).parent / "fixtures" / f"hunter_direction_{name}.png"
+            )
             x = round((.50, .492)[frame.index] * 1920)
             frame.pixels[392:473, x-40:x+41] = crop
         return frame
@@ -776,7 +778,9 @@ def test_weekly_distant_coal_visible_in_matchmaking_replay():
     pixels = np.zeros((1080, 1920, 3), np.uint8)
     frame = SimpleNamespace(pixels=pixels)
     assert _coal_candidate(frame) is None
-    pixels[362:550, 1360:1630] = cv2.imread(str(Path(__file__).parent / "fixtures" / "weekly_coal_distant.png"))
+    pixels[362:550, 1360:1630] = load_template(
+        Path(__file__).parent / "fixtures" / "weekly_coal_distant.png"
+    )
     observed = _coal_candidate(SimpleNamespace(pixels=pixels))
     assert observed and abs(observed.x - .783) < .01 and abs(observed.y - .413) < .01
 

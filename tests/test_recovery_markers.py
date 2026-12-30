@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from cloud_nte.game.common import visual
-from cloud_nte.game.common.visual import TextHit, VisualGame, merge_marker_scales
+from cloud_nte.game.common.visual import TextHit, VisualGame, load_template, merge_marker_scales
 from cloud_nte.runtime.browser import TaskError
 from cloud_nte.runtime.vision import Vision
 
@@ -64,7 +64,7 @@ async def test_tower_file_error_names_only_the_asset(tower_assets, data, code, r
 
 @pytest.mark.parametrize("kind", ["tower", "phone"])
 async def test_resampled_720p_tower_does_not_confuse_round_phone_marker(kind):
-    crop = cv2.imread(f"tests/fixtures/map_{kind}_720.png")
+    crop = load_template(Path(f"tests/fixtures/map_{kind}_720.png"))
     pixels = np.zeros((720, 1280, 3), np.uint8)
     pixels[300 : 300 + crop.shape[0], 400 : 400 + crop.shape[1]] = crop
     game = object.__new__(VisualGame)
@@ -78,7 +78,7 @@ async def test_resampled_720p_tower_does_not_confuse_round_phone_marker(kind):
 
 
 async def test_owner_tower_real_frame_returns_one_location_not_three_scales():
-    crop = cv2.imread("tests/fixtures/owner_tower_match_region.png")
+    crop = load_template(Path("tests/fixtures/owner_tower_match_region.png"))
     pixels = np.zeros((1080, 1920, 3), np.uint8)
     pixels[496:589, 825:951] = crop
     game = object.__new__(VisualGame)
@@ -91,7 +91,7 @@ async def test_owner_tower_real_frame_returns_one_location_not_three_scales():
 
 
 async def test_two_adjacent_real_tower_shapes_remain_ambiguous():
-    template = cv2.imread("src/cloud_nte/game/assets/map_tower.png")
+    template = load_template(Path("src/cloud_nte/game/assets/map_tower.png"))
     height, width = template.shape[:2]
     pixels = np.zeros((1080, 1920, 3), np.uint8)
     for left in (850, 895):

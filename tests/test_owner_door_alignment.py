@@ -4,11 +4,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
-import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.game.common.visual import TextHit, VisualGame
+from cloud_nte.game.common.visual import TextHit, VisualGame, load_template
 from cloud_nte.game.modules.daily import fountain
 from cloud_nte.runtime.browser import TaskError
 
@@ -47,7 +46,7 @@ def no_wall_wait(monkeypatch):
     ],
 )
 async def test_actual_entrance_positions_require_the_narrow_arrival_band(name, y, accepted):
-    crop = cv2.imread(str(Path(__file__).parent / f"fixtures/owner_route/{name}.png"))
+    crop = load_template(Path(__file__).parent / f"fixtures/owner_route/{name}.png")
     pixels = np.zeros((1080, 1920, 3), np.uint8)
     pixels[25:250, 40:260] = crop
     reader = SimpleNamespace(

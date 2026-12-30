@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.common.visual import TextHit, load_template
 from cloud_nte.game.modules.stamina import reward_navigation as nav
 from cloud_nte.runtime.browser import TaskError
 from cloud_nte.runtime.vision import Vision
@@ -58,13 +58,12 @@ async def test_cancel_while_waiting_for_new_frame_releases_w_and_strafe():
 
 
 def test_real_arc_last_step_interaction_is_readable_in_existing_roi():
-    import cv2
-
     runtime = Path(__file__).parents[1] / ".runtime"
     if not (runtime / "ocr-config.yaml").exists():
         pytest.skip("Local OCR runtime is not installed")
-    image = cv2.imread(str(Path(__file__).parent / "fixtures"
-                           / "reward_navigation" / "arc_last_step_interaction.png"))
+    image = load_template(
+        Path(__file__).parent / "fixtures/reward_navigation/arc_last_step_interaction.png"
+    )
     result = Vision(runtime).text(image)
     assert any(text == "领取纪念品" and score >= .85
                for text, score in zip(result["texts"], result["scores"]))

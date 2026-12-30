@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from cloud_nte.game.common.account_guard import account_in_use
-from cloud_nte.game.common.visual import GameFrame, TextHit, VisualGame
+from cloud_nte.game.common.visual import GameFrame, TextHit, VisualGame, load_template
 from cloud_nte.game.modules.auction import session as session_mod
 from cloud_nte.game.modules.auction import task, templates
 from cloud_nte.game.modules.auction.config import AuctionConfig
@@ -581,7 +581,7 @@ async def test_read_history_retries_transient_unknown_without_reclicking(monkeyp
 
 
 def test_history_numbers_recovers_dropped_red_zero_only_on_lost_row():
-    tile = cv2.imread(str(Path(__file__).parent / "fixtures/auction/history-income-zero-live.png"))
+    tile = load_template(Path(__file__).parent / "fixtures/auction/history-income-zero-live.png")
     f = _live_frame(width=960, height=540)
     f.pixels[236:254, 777:859] = cv2.resize(tile, (82, 18), interpolation=cv2.INTER_AREA)
 

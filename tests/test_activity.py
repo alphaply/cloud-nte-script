@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.common.visual import TextHit, load_template
 from cloud_nte.game.modules.daily import daily
 from cloud_nte.runtime.browser import TaskError
 
@@ -61,7 +61,7 @@ def reset_frame(width):
     import numpy as np
 
     pixels = np.zeros((1080, 1920, 3), dtype=np.uint8)
-    pixels[180:305, 350:490] = cv2.imread(str(Path(__file__).parent / "fixtures/activity/reset.png"))
+    pixels[180:305, 350:490] = load_template(Path(__file__).parent / "fixtures/activity/reset.png")
     return cv2.resize(pixels, (width, width * 9 // 16), interpolation=cv2.INTER_AREA)
 
 

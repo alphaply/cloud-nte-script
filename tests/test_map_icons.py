@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from cloud_nte.game.common import map_icons as city
-from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.common.visual import TextHit, load_template
 from cloud_nte.runtime.browser import TaskError
 
 FRAMES = Path(__file__).parent / "fixtures" / "map_icons"
@@ -19,7 +19,7 @@ def hit(text, x=0.08, y=0.55, score=0.99):
 
 def test_selects_only_the_exposed_telephone_glyph_beside_the_player():
     scene = np.zeros((150, 150, 3), np.uint8)
-    patch = cv2.imread(str(FRAMES / "rail_phone_overlap.png"))
+    patch = load_template(FRAMES / "rail_phone_overlap.png")
     scene[40:105, 40:105] = patch
     point = city.landmark_icon(scene, (72, 72), "phone")
     assert point is not None and 60 < point[0] < 71 and 59 < point[1] < 71

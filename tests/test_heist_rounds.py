@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 import pytest
 
+from cloud_nte.game.common.visual import load_template
 from cloud_nte.game.modules.heist import task
 from cloud_nte.game.modules.heist.config import HeistConfig
 from cloud_nte.game.modules.heist.routes.base import AbortException
@@ -763,7 +764,7 @@ def test_cankou_recognizes_locked_door_and_destination_separately():
 def test_first_lift_selects_the_brass_door_when_both_red_fans_are_visible():
     from cloud_nte.game.modules.heist.routes import vision
 
-    doors = cv2.imread(str(Path(__file__).parent / "fixtures/heist_lobby_lift_and_arch.png"))
+    doors = load_template(Path(__file__).parent / "fixtures/heist_lobby_lift_and_arch.png")
     scene = np.zeros((540, 960, 3), dtype=np.uint8)
     scene[58:310, 123:260] = doors[:, :137]
     assert vision.locked_lobby_lift_center(scene) is None
@@ -777,7 +778,7 @@ def test_cleared_lobby_lamp_locates_the_white_lift_across_the_hall(asset, mirror
     from cloud_nte.game.modules.heist.routes import vision
 
     scene = np.zeros((540, 960, 3), dtype=np.uint8)
-    fan = cv2.imread(str(vision.ROOT / asset))
+    fan = load_template(vision.ROOT / asset)
     if mirror:
         fan = cv2.flip(fan, 1)
     h, w = fan.shape[:2]
@@ -789,7 +790,7 @@ def test_cleared_lobby_lamp_locates_the_white_lift_across_the_hall(asset, mirror
 def test_cleared_lobby_lamp_locates_closeup_white_fan_with_brass_surround():
     from cloud_nte.game.modules.heist.routes import vision
 
-    fan = cv2.imread(str(vision.ROOT / "lobby_cleared_fan.png"))
+    fan = load_template(vision.ROOT / "lobby_cleared_fan.png")
     closeup = cv2.resize(fan, None, fx=3.0, fy=3.0, interpolation=cv2.INTER_AREA)
     scene = np.zeros((540, 960, 3), dtype=np.uint8)
     h, w = closeup.shape[:2]
@@ -975,7 +976,7 @@ def test_exit_marker_after_closing_real_preview_at_the_sofa():
     from cloud_nte.game.modules.heist.routes import vision
 
     scene = np.zeros((540, 960, 3), dtype=np.uint8)
-    crop = cv2.imread(str(Path(__file__).parent / "fixtures" / "heist_exit1_minimap.png"))
+    crop = load_template(Path(__file__).parent / "fixtures" / "heist_exit1_minimap.png")
     left, top, bw, bh, _, _ = heist_minimap_box()
     scene[top:top + bh, left:left + bw] = cv2.resize(crop, (bw, bh))
     assert vision.nearby_exit1_marker(scene) == (93, 59)
@@ -1160,7 +1161,7 @@ async def test_cankou_exit1_approach_caps_walk_and_rechecks_briefly(monkeypatch)
 
 
 def test_bank_party_confirms_active_shortcut_with_two_pink_portraits():
-    image = cv2.imread(str(Path(__file__).parent / "fixtures" / "heist_bank_party.png"))
+    image = load_template(Path(__file__).parent / "fixtures" / "heist_bank_party.png")
     rows = np.vsplit(image, 4)
     portraits = [row[:, :111] for row in rows]
     shortcuts = [row[45:75, 120:150] for row in rows]

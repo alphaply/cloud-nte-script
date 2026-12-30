@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from cloud_nte.game.common import minimap as geometry
-from cloud_nte.game.common.visual import VisualGame
+from cloud_nte.game.common.visual import VisualGame, load_template
 from cloud_nte.game.modules.daily.fountain import MINIMAP
 from cloud_nte.game.modules.overworld import overworld_field as field
 from cloud_nte.game.modules.overworld.overworld_patrol import arrow
@@ -21,7 +21,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 def rotation_frames():
     # Original stage1_rotation_00..11, kept at 1:1 scale and fixed screen positions.
-    strip = cv2.imread(str(FIXTURES / "minimap_rotation.png"))
+    strip = load_template(FIXTURES / "minimap_rotation.png")
     for crop in np.vsplit(strip, 12):
         pixels = np.zeros((1080, 1920, 3), np.uint8)
         pixels[81:247, 87:253] = crop
@@ -55,7 +55,7 @@ def assert_heading(pixels, expected):
 
 
 def test_heading_overworld_arena_and_tower():
-    strip = cv2.imread(str(FIXTURES / "minimap_headings.png"))
+    strip = load_template(FIXTURES / "minimap_headings.png")
     for crop, expected in zip(np.vsplit(strip, 3), (330, 0, 90), strict=True):
         pixels = np.zeros((1080, 1920, 3), np.uint8)
         pixels[130:195, 137:202] = crop
@@ -105,7 +105,7 @@ async def test_tower_on_downsampled_rotation_09(width):
 @pytest.mark.parametrize("width", [1280, 1920, 2560])
 async def test_cafe_tower_fragment_requires_unique_position_by_player(centers, top, expected, width):
     # The player arrow covers the right of the tower leaving only 17 of 36 columns.
-    icon = cv2.imread(str(Path("src/cloud_nte/game/assets/minimap_tower.png")))
+    icon = load_template(Path("src/cloud_nte/game/assets/minimap_tower.png"))
     icon = cv2.resize(icon, (36, 37))
     pixels = np.zeros((1080, 1920, 3), np.uint8)
     for x in centers:

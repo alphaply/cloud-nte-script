@@ -3,11 +3,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
-import cv2
 import numpy as np
 import pytest
 
-from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.common.visual import TextHit, load_template
 from cloud_nte.game.inspection.presets import load_presets, save_preset
 from cloud_nte.game.inspection.studio_tools import (
     capture_template_and_match,
@@ -51,7 +50,7 @@ async def test_template_1080p_scoring_and_containment(tmp_path):
     region = (0.2, 0.2, 0.1, 0.1)
     result = await capture_template_and_match(g, region, "拍卖")
     assert Path(result["path"]) == g.ctx.artifact_dir / "draft-templates/拍卖.png"
-    assert cv2.imread(result["path"]).shape == (108, 192, 3)
+    assert load_template(Path(result["path"])).shape == (108, 192, 3)
     assert len(result["hits"]) == 5
     assert result["hits"][0]["score"] > 0.999
     assert result["hits"][0]["box"] == pytest.approx(region)
@@ -67,7 +66,7 @@ async def test_fixture_masks_before_ocr_without_touching_source(tmp_path, ocr):
     export = await export_sanitized_fixture(g, "demo", with_ocr=ocr)
     folder = Path(export["path"])
     assert folder.parent == g.ctx.artifact_dir / "fixtures"
-    pixels = cv2.imread(str(folder / "frame.png"))
+    pixels = load_template(folder / "frame.png")
     assert not pixels[round(540 * 0.95) :].any()
     assert not pixels[round(540 * 0.79) :, : round(960 * 0.23)].any()
     assert pixels[470, 700].all() and pixels[300, 80].all() and g.current.pixels.all()
