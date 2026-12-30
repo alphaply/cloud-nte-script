@@ -8,11 +8,12 @@ from pathlib import Path
 import cv2
 
 from cloud_nte.game.common.exit_dialog import EXIT_REGION
-from cloud_nte.game.common.visual import TextHit, normalized_text
+from cloud_nte.game.common.visual import TextHit, load_template, normalized_text
 from cloud_nte.game.modules.stamina.reward_navigation import approach_marker, drop_pointer
 from cloud_nte.game.modules.stamina.treasure import reward_gray
 from cloud_nte.runtime.browser import TaskError
 
+ASSETS = Path(__file__).parent / "assets"
 INTERACTION = (0.58, 0.38, 0.28, 0.3)
 HUNTER_RELAX_SECONDS = 8
 HUNTER_REWARD_TURN_DWELL = .35
@@ -20,16 +21,13 @@ HUNTER_REWARD_TURN_DWELL = .35
 
 @lru_cache(maxsize=1)
 def marker_template():
-    template = cv2.imread(str(Path(__file__).parent / "assets" / "boss_treasure.png"), 0)
-    if template is None:
-        raise TaskError("resource_missing", "Boss 掉落识别素材缺失")
-    return template
+    return load_template(ASSETS / "boss_treasure.png", grayscale=True)
 
 
 @lru_cache(maxsize=8)
 def marker_variants(width):
     source = marker_template()
-    face = cv2.imread(str(Path(__file__).parent / "assets" / "hunter_drop_face.png"), 0)
+    face = load_template(ASSETS / "hunter_drop_face.png", grayscale=True)
     scale = width / 1920
     variants = [
         cv2.GaussianBlur(cv2.resize(face, None, fx=scale * factor, fy=scale * factor), (3, 3), 0.5)
@@ -38,11 +36,11 @@ def marker_variants(width):
     # The distant Sea Prisoner marker has a 22x17 inner face at 1080p.
     variants.append(cv2.GaussianBlur(cv2.resize(face, (max(1, round(22 * scale)),
                                                        max(1, round(17 * scale)))), (3, 3), .5))
-    distant = cv2.imread(str(Path(__file__).parent / "assets" / "hunter_drop_distant_face.png"), 0)
+    distant = load_template(ASSETS / "hunter_drop_distant_face.png", grayscale=True)
     variants.append(cv2.GaussianBlur(cv2.resize(distant, None, fx=scale, fy=scale), (3, 3), .5))
-    near = cv2.imread(str(Path(__file__).parent / "assets" / "hunter_drop_near_face.png"), 0)
+    near = load_template(ASSETS / "hunter_drop_near_face.png", grayscale=True)
     variants.append(cv2.GaussianBlur(cv2.resize(near, None, fx=scale, fy=scale), (3, 3), .5))
-    side = cv2.imread(str(Path(__file__).parent / "assets" / "hunter_drop_side_face.png"), 0)
+    side = load_template(ASSETS / "hunter_drop_side_face.png", grayscale=True)
     side = cv2.GaussianBlur(cv2.resize(side, None, fx=scale, fy=scale), (3, 3), .5)
     variants.extend((side, cv2.resize(side, None, fx=.8, fy=.8)))
     for glyph in (source, source[3:24, 1:19]):

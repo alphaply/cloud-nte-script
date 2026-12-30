@@ -41,6 +41,7 @@ async def heal_party_at_tower(game) -> bool:
     """Try the known tower first; only a missing/unconfirmed route is optional."""
     from cloud_nte.game.modules.city.city import teleport_owner_tower
 
+    game.ctx.log("清体力开局恢复，打开一咖舍（卷叶榕大道店）详情定位附近的维特海默塔")
     try:
         await teleport_owner_tower(game)
     except TaskError as error:

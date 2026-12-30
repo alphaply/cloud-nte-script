@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 from cloud_nte.game.common.minimap import MINIMAP_BOTTOM, MINIMAP_RIGHT
-from cloud_nte.game.common.visual import TextHit
+from cloud_nte.game.common.visual import TextHit, load_template
 from cloud_nte.game.modules.stamina.reward_navigation import (
     REWARD_PROMPTS,
     approach_marker,
@@ -34,7 +34,8 @@ def detector():
 @lru_cache(maxsize=1)
 def _coal_faces():
     directory = Path(__file__).parent / "assets" / "weekly_reward"
-    faces = [cv2.imread(str(directory / name), 0) for name in ("coal_face.png", "coal_lower_face.png")]
+    faces = [load_template(directory / name, grayscale=True)
+             for name in ("coal_face.png", "coal_lower_face.png")]
     return [tuple(cv2.resize(face, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) for face in faces)
             for s in (.24, .29, .35, .42, .5, .60, .72, .86, 1.03)]
 
@@ -73,7 +74,8 @@ def _coal_candidate(frame):
 @lru_cache(maxsize=1)
 def _distant_coal():
     directory = Path(__file__).parent / "assets" / "weekly_reward"
-    images = [cv2.imread(str(directory / name), 0) for name in ("coal_stack.png", "coal_side.png")]
+    images = [load_template(directory / name, grayscale=True)
+              for name in ("coal_stack.png", "coal_side.png")]
     return [cv2.resize(image, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
             for s in (.35, .42, .50, .60, .72, .86, 1.03, 1.16, 1.35, 1.6) for image in images]
 
@@ -158,7 +160,7 @@ def locate_reward(frame):
 
 @lru_cache(maxsize=1)
 def _exit_icon():
-    return cv2.imread(str(Path(__file__).parent / "assets" / "weekly_exit_hud.png"), cv2.IMREAD_GRAYSCALE)
+    return load_template(Path(__file__).parent / "assets" / "weekly_exit_hud.png", grayscale=True)
 
 
 def in_weekly_arena(frame):

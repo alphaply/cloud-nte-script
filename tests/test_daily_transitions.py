@@ -14,6 +14,8 @@ from cloud_nte.game.common.visual import (
     TextHit,
     VisualGame,
 )
+from cloud_nte.game.modules.city import city
+from cloud_nte.game.modules.stamina import farming
 from cloud_nte.game.modules.stamina.budget import StaminaLedger
 from cloud_nte.game.modules.stamina.weekly import read_allowance
 from cloud_nte.game.modules.volleyball import task as volleyball
@@ -33,6 +35,8 @@ TABS = [ACTIVITY[0], hit("经验及甲硬币", .24, .15), hit("异象巡礼", .6
 TROPHY = [hit("获得冠军", .4634, .3678), hit("周赛奖励：", .4523, .5771),
           hit("世界积分：", .2882, .6019)]
 WORLD = [hit("ESC F1 F2 F3", .79, .08), hit("600/600", .50, .95)]
+SHOP = [hit("「一咖舍」", .84, .095), hit("（卷叶榕大道店）", .86, .247),
+        hit("追踪", .86, .89), hit("64(", .701, .054)]
 
 
 def replay(monkeypatch, scenes, *, stale=()):
@@ -93,6 +97,39 @@ async def test_guide_from_world_disregards_stale_activity_while_tabs_load(monkey
     await game.guide("domains")
     game.press.assert_awaited_once_with("F1", settle=.35)
     game.tap.assert_awaited_once_with(.055, .564, settle=.35)
+
+
+async def test_stale_shop_and_map_close_before_reading_guide_stamina(monkeypatch):
+    world_map = [hit("640/360", .77, .05)]
+    guide = [*TABS, hit("185/360", .81, .05)]
+    game = replay(monkeypatch, enumerate([
+        SHOP, SHOP, world_map, world_map, world_map, WORLD, ACTIVITY, TABS, guide,
+    ]))
+    await game.guide("domains")
+    assert await navigation.read_stamina(game) == (185, 360)
+    assert [c.args[0] for c in game.press.await_args_list] == ["Escape", "Escape", "F1"]
+    game.tap.assert_awaited_once_with(.055, .564, settle=.35)
+
+
+async def test_opening_heal_reads_guide_before_using_shop_as_tower_anchor(monkeypatch):
+    guide = [*TABS, hit("185/360", .81, .05)]
+    tower = [hit("维特海默塔", .84, .09), hit("传送", .79, .89)]
+    game = replay(monkeypatch, enumerate([
+        TABS, guide, [hit("都市闲趣", .32, .15)], [hit("店长特供", .74, .35)],
+        SHOP, SHOP, tower, tower, WORLD,
+    ]))
+    monkeypatch.setattr(city, "open_city", AsyncMock())
+    game.scroll = AsyncMock()
+    game.markers = AsyncMock(return_value=[hit("map_tower", .468, .509)])
+    ledger = StaminaLedger(160, 0)
+    target = FarmTarget(category="coins", target_name="硬币记")
+    assert await farming.try_opening_heal(game, target, RoutineConfig(), ledger, None)
+    assert ledger.current_stamina == 185 and not ledger.spent
+    game.markers.assert_awaited_once_with("map_tower", (.43, .46, .065, .085), fresh=True)
+    assert [c.args for c in game.tap.await_args_list] == [
+        (.527, .473), (.74, .35), (.468, .509), (.79, .89),
+    ]
+    game.press.assert_not_awaited()
 
 
 async def test_after_tower_reopens_correct_weekly_target_without_claiming(monkeypatch):

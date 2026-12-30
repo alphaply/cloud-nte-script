@@ -14,7 +14,7 @@ from cloud_nte.game.combat.combat_observer import CombatObserver, white_mask
 from cloud_nte.game.combat.encounter_state import EncounterState
 from cloud_nte.game.common.exit_dialog import ExitDialog
 from cloud_nte.game.common.movement import DirectionHold, hold_forward_until
-from cloud_nte.game.common.visual import TextHit, normalized_text
+from cloud_nte.game.common.visual import TextHit, load_template, normalized_text
 from cloud_nte.game.modules.stamina.catalog import target_labels
 from cloud_nte.game.modules.stamina.hunter_rewards import (
     HUNTER_RELAX_SECONDS,
@@ -30,7 +30,8 @@ HUNTER_REGIONS = {"hunter_header": (580, 20, 760, 85)}
 
 @lru_cache(maxsize=6)
 def arena_exit_template(width, variant="hunter_arena_exit"):
-    icon = cv2.imread(str(Path(__file__).parent / "assets" / f"{variant}.png"), 0)
+    icon = load_template(Path(__file__).parent / "assets" / f"{variant}.png",
+                         grayscale=True, optional=True)
     return cv2.resize(icon, None, fx=width / 1920, fy=width / 1920) if icon is not None else None
 
 

@@ -12,7 +12,7 @@ from pathlib import Path
 
 from cloud_nte.game.combat import automatic_combat, combat
 from cloud_nte.game.common import navigation
-from cloud_nte.game.common.visual import normalized_text
+from cloud_nte.game.common.visual import load_template, normalized_text
 from cloud_nte.game.modules.stamina import farming, weekly
 from cloud_nte.game.modules.stamina import reward_navigation as targets
 from cloud_nte.planning.routine import FarmTarget, RoutineConfig
@@ -642,7 +642,7 @@ async def close_unclaimed_panel(game, *, hunter=False):
         view = frame.pixels[top:round(frame.height * .40), left:round(frame.width * .86)]
         view = cv2.cvtColor(view, cv2.COLOR_BGR2GRAY)
         source = Path(__file__).parents[1] / "heist" / "routes" / "assets" / "close_button.png"
-        glyph = cv2.imread(str(source), 0)
+        glyph = load_template(source, grayscale=True, optional=True)
         point = None
         if glyph is not None:
             for factor in (.65, .72, .6):

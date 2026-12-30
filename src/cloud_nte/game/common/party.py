@@ -7,7 +7,13 @@ from pathlib import Path
 from typing import NamedTuple
 
 from cloud_nte.game.combat.automatic_combat import PARTY_COLUMNS, party_name_slots, party_names
-from cloud_nte.game.common.visual import TextHit, ensure_game_focus, focus_details, normalized_text
+from cloud_nte.game.common.visual import (
+    TextHit,
+    ensure_game_focus,
+    focus_details,
+    load_template,
+    normalized_text,
+)
 from cloud_nte.runtime.browser import TaskError
 
 SLOT_Y = tuple((277 + 90 * index) / 1080 for index in range(6))
@@ -22,10 +28,8 @@ class PartyPanel(NamedTuple):
 
 @lru_cache
 def button_template(name):
-    import cv2
-
-    return cv2.imread(str(Path(__file__).resolve().parents[1] / "assets" / f"party_button_{name}.png"),
-                      cv2.IMREAD_GRAYSCALE)
+    path = Path(__file__).resolve().parents[1] / "assets" / f"party_button_{name}.png"
+    return load_template(path, grayscale=True)
 
 
 def selected_slot(frame):
@@ -148,7 +152,7 @@ async def _read_party(game, *, require_active, require_full, require_slot, slot,
     import cv2
 
     frame = game.current
-    template = cv2.imread(str(Path(__file__).resolve().parents[1] / "assets" / "party_name_yi.png"))
+    template = load_template(Path(__file__).resolve().parents[1] / "assets" / "party_name_yi.png")
     scale = frame.height / 1080
     template = cv2.resize(template, None, fx=scale, fy=scale)
     left, top = round(.18 * frame.width), round(.62 * frame.height)

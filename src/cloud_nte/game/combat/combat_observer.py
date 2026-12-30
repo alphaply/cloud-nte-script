@@ -14,7 +14,7 @@ import numpy as np
 from cloud_nte.game.combat.combat_capture import TILES, VideoTileSource
 from cloud_nte.game.combat.combat_hud import observe_fast, parse_health
 from cloud_nte.game.combat.combat_signals import SignalWatch
-from cloud_nte.game.common.visual import TextHit, normalized_text
+from cloud_nte.game.common.visual import TextHit, load_template, normalized_text
 from cloud_nte.runtime.browser import TaskError
 
 
@@ -33,7 +33,7 @@ def heading_masks(pixels):
 @lru_cache(maxsize=1)
 def domain_heading_template():
     path = Path(__file__).resolve().parents[1] / "assets" / "domain_counter_heading.png"
-    icon, title = heading_masks(cv2.imread(str(path)))
+    icon, title = heading_masks(load_template(path))
     return icon[:, :39], title[:, 39:]
 
 
@@ -191,10 +191,9 @@ def counter_digit_templates():
     # different stroke widths. Keep the strict per-glyph match threshold.
     for sample in ("0", "0_surprise", "1", "1_white", "2", "2_dessert", "4", "6", "6_white", "7"):
         path = Path(__file__).resolve().parents[1] / "assets" / f"counter_digit_{sample}.png"
-        if path.is_file():
-            crop = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
-            if crop is not None and (normalized := normalized_digit_mask(crop)):
-                templates.append((sample.split("_")[0], *normalized))
+        crop = load_template(path, grayscale=True, optional=True)
+        if crop is not None and (normalized := normalized_digit_mask(crop)):
+            templates.append((sample.split("_")[0], *normalized))
     return templates
 
 

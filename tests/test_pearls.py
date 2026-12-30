@@ -94,12 +94,15 @@ async def test_reward_region_includes_centred_and_paired_pearls(monkeypatch, lef
     panel.tap.assert_awaited_once()
 
 
-@pytest.mark.parametrize("failure", ["absent", "duplicate", "unreadable", "wrong_number"])
+@pytest.mark.parametrize("failure", ["absent", "duplicate", "unreadable", "wrong_number",
+                                     "resource_missing", "resource_unreadable"])
 async def test_ambiguous_receipt_dismisses_then_confirms_real_wallet_and_reset(monkeypatch, failure):
     panel = game()
     readings = [5_167_476, 32_050]
     if failure in {"absent", "duplicate"}:
         panel.markers.return_value *= 0 if failure == "absent" else 2
+    elif failure.startswith("resource_"):
+        panel.markers.side_effect = TaskError(failure, "无法识别奖励图标")
     elif failure == "unreadable":
         readings.append(TaskError("pearl_amount_unreadable", "unreadable"))
     else:

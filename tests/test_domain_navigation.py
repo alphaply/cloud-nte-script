@@ -19,6 +19,16 @@ async def test_stamina_read_waits_for_the_resource_bar(panel_clock):
     assert all(call.kwargs["fresh"] for call in game.texts.await_args_list)
 
 
+async def test_obscured_counter_never_becomes_a_balance_or_a_missing_asset(panel_clock):
+    partial = TextHit("64(", .99, .79, .05, .03, .03)
+    game = SimpleNamespace(texts=AsyncMock(return_value=[partial]))
+    with pytest.raises(TaskError) as caught:
+        await navigation.read_stamina(game)
+    assert caught.value.code == "stamina_unreadable"
+    assert game.texts.await_count == 3
+    assert all(call.kwargs["fresh"] for call in game.texts.await_args_list)
+
+
 @pytest.mark.parametrize("row_y", [0.34, 0.432, 0.45])
 @pytest.mark.parametrize("amounts", [[40], [], [40, 60]])
 async def test_wrapped_map_description_keeps_cost_on_its_verified_row(monkeypatch, row_y, amounts):

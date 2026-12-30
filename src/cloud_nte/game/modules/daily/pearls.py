@@ -83,7 +83,7 @@ async def _reward_amount(game):
         icon = icons[0]
         return await amount(game, (icon.x - 0.036, icon.y + 0.029, 0.072, 0.035), fresh=False)
     except TaskError as error:
-        if error.code not in {"pearl_amount_unreadable", "resource_missing"}:
+        if error.code not in {"pearl_amount_unreadable", "resource_missing", "resource_unreadable"}:
             raise
         return None
 

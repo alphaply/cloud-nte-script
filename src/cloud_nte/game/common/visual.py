@@ -46,6 +46,32 @@ def normalized_text(text: str) -> str:
     return re.sub(r"\s+", "", unicodedata.normalize("NFKC", text))
 
 
+def load_template(path: Path, *, grayscale=False, optional=False):
+    """Let Python open Unicode paths even on Windows builds with narrow OpenCV file APIs."""
+    import cv2
+    import numpy as np
+
+    try:
+        data = path.read_bytes()
+        mode = cv2.IMREAD_GRAYSCALE if grayscale else cv2.IMREAD_COLOR
+        image = cv2.imdecode(np.frombuffer(data, np.uint8), mode)
+        if image is None:
+            raise ValueError("Invalid template image")
+        return image
+    except (OSError, ValueError, cv2.error) as exc:
+        if optional:
+            return None
+        if isinstance(exc, FileNotFoundError):
+            code, reason, message = "resource_missing", "missing", "找不到游戏识别素材"
+        elif isinstance(exc, OSError):
+            code, reason, message = "resource_unreadable", "read_failed", "无法读取游戏识别素材"
+        else:
+            code, reason, message = "resource_unreadable", "decode_failed", "无法解码游戏识别素材"
+        raise TaskError(
+            code, f"{message}：{path.name}", details={"resource": path.name, "reason": reason}
+        ) from exc
+
+
 @dataclass(frozen=True)
 class TextHit:
     text: str
@@ -377,9 +403,7 @@ class VisualGame:
             from cloud_nte.game.modules.stamina.treasure import waypoints
 
             return waypoints(frame, region)
-        template = cv2.imread(str(Path(__file__).resolve().parents[1] / "assets" / f"{name}.png"))
-        if template is None:
-            raise TaskError("resource_missing", "游戏识别素材缺失")
+        template = load_template(Path(__file__).resolve().parents[1] / "assets" / f"{name}.png")
         scale = frame.width / 1920
         native_template = template
         template = cv2.resize(template, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)

@@ -1,3 +1,4 @@
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -5,7 +6,60 @@ import cv2
 import numpy as np
 import pytest
 
+from cloud_nte.game.common import visual
 from cloud_nte.game.common.visual import TextHit, VisualGame, merge_marker_scales
+from cloud_nte.runtime.browser import TaskError
+from cloud_nte.runtime.vision import Vision
+
+
+@pytest.fixture
+def tower_assets(monkeypatch, tmp_path):
+    root = tmp_path / "云异环助手" / "game"
+    assets = root / "assets"
+    assets.mkdir(parents=True)
+    monkeypatch.setattr(visual, "__file__", str(root / "common" / "visual.py"))
+    return assets
+
+
+@pytest.mark.parametrize("name", ["map_tower", "map_tower_cap"])
+async def test_tower_template_uses_filesystem_bytes_under_unicode_paths(
+    tower_assets, monkeypatch, name
+):
+    data = Path(f"src/cloud_nte/game/assets/{name}.png").read_bytes()
+    (tower_assets / f"{name}.png").write_bytes(data)
+    # Emulate an OpenCV build whose filename API cannot open this directory.
+    monkeypatch.setattr(cv2, "imread", lambda *args: None)
+    pixels = np.zeros((1080, 1920, 3), np.uint8)
+    crop = Path("tests/fixtures/owner_tower_match_region.png")
+    pixels[496:589, 825:951] = Vision.decode(crop.read_bytes())
+    game = object.__new__(VisualGame)
+    game.frame = AsyncMock(return_value=SimpleNamespace(pixels=pixels, width=1920, height=1080))
+    (hit,) = await game.markers(name, (0.43, 0.46, 0.065, 0.085), fresh=True)
+    assert abs(hit.x * 1920 - 898) < 1
+
+
+@pytest.mark.parametrize("data,code,reason", [
+    (None, "resource_missing", "missing"),
+    ("directory", "resource_unreadable", "read_failed"),
+    (b"", "resource_unreadable", "decode_failed"),
+    (b"invalid", "resource_unreadable", "decode_failed"),
+])
+async def test_tower_file_error_names_only_the_asset(tower_assets, data, code, reason):
+    path = tower_assets / "map_tower.png"
+    if data == "directory":
+        path.mkdir()
+    elif data is not None:
+        path.write_bytes(data)
+    game = object.__new__(VisualGame)
+    game.frame = AsyncMock()
+    with pytest.raises(TaskError) as caught:
+        await game.markers("map_tower", (0.43, 0.46, 0.065, 0.085), fresh=True)
+    error = caught.value
+    assert error.code == code
+    assert error.details == {"resource": "map_tower.png", "reason": reason}
+    assert "map_tower.png" in error.message
+    assert str(tower_assets) not in str(error.details) + error.message
+    assert visual.load_template(path, optional=True) is None
 
 
 @pytest.mark.parametrize("kind", ["tower", "phone"])

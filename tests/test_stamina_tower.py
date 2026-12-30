@@ -139,7 +139,8 @@ async def test_missing_towers_only_warn(game, monkeypatch, code):
 @pytest.mark.parametrize("fallback", [False, True])
 @pytest.mark.parametrize(
     "code",
-    ["cancelled", "account_in_use", "video_stalled", "network_offline", "game_page_not_recognized"],
+    ["cancelled", "account_in_use", "video_stalled", "network_offline", "game_page_not_recognized",
+     "resource_missing", "resource_unreadable"],
 )
 async def test_fatal_tower_error_propagates_unchanged(game, monkeypatch, code, fallback):
     error = TaskError(

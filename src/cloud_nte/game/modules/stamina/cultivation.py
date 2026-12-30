@@ -5,7 +5,13 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from cloud_nte.game.common.visual import GameFrame, TextHit, VisualGame, normalized_text
+from cloud_nte.game.common.visual import (
+    GameFrame,
+    TextHit,
+    VisualGame,
+    load_template,
+    normalized_text,
+)
 from cloud_nte.game.modules.stamina.catalog import (
     ENTRANCES,
     TARGET_NAMES,
@@ -228,7 +234,8 @@ def _matches_yi(frame: GameFrame) -> bool:
     """The text detector can omit the single glyph 翳. Reuse its party label at card size."""
     import cv2
 
-    template = cv2.imread(str(Path(__file__).resolve().parents[2] / "assets" / "party_name_yi.png"))
+    path = Path(__file__).resolve().parents[2] / "assets" / "party_name_yi.png"
+    template = load_template(path, optional=True)
     if template is None:
         return False
     scale = frame.height / 720  # The 24px party template is 36px tall on the 1080p card.

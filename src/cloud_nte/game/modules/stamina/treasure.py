@@ -13,19 +13,22 @@ import cv2
 import numpy as np
 
 from cloud_nte.game.common.minimap import MINIMAP_BOTTOM
-from cloud_nte.game.common.visual import TextHit, merge_marker_scales, normalized_text
-from cloud_nte.runtime.browser import TaskError
+from cloud_nte.game.common.visual import (
+    TextHit,
+    load_template,
+    merge_marker_scales,
+    normalized_text,
+)
+
+ASSETS = Path(__file__).parent / "assets"
 
 
 @lru_cache(maxsize=1)
 def templates():
-    images = [
-        cv2.imread(str(Path(__file__).parent / "assets" / f"{name}.png"), 0)
+    return [
+        load_template(ASSETS / f"{name}.png", grayscale=True)
         for name in ("treasure", "treasure_far", "treasure_near", "treasure_compact_diamond")
     ]
-    if any(image is None for image in images):
-        raise TaskError("resource_missing", "副本宝箱标记素材缺失")
-    return images
 
 
 GLYPH_SCALES = (1, 0.95, 1.05, 0.9, 1.1, 1.15, 1.2)
@@ -449,7 +452,7 @@ async def waypoint_distance(game, frame, marker, tracker=None, *, enhance_small_
 
 @lru_cache(maxsize=8)
 def _prompt_template(width):
-    template = cv2.imread(str(Path(__file__).parent / "assets" / "interaction_bubble.png"), 0)
+    template = load_template(ASSETS / "interaction_bubble.png", grayscale=True)
     return cv2.resize(template, None, fx=width / 1920, fy=width / 1920)
 
 
@@ -470,7 +473,7 @@ def prompt_visible(frame):
 
 @lru_cache(maxsize=6)
 def _keycap_template(width):
-    image = cv2.imread(str(Path(__file__).parent / "assets" / "interaction_key.png"), 0)
+    image = load_template(ASSETS / "interaction_key.png", grayscale=True, optional=True)
     if image is None:
         return None
     return cv2.resize(image, None, fx=width / 1920, fy=width / 1920)
