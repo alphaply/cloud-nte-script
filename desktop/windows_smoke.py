@@ -132,8 +132,47 @@ def verify_offline_browser(data, assets):
         print("已验证登录任务调度、无头 Chrome、JPEG 画面、重连和取消")
 
 
+def verify_offline_vision(directory):
+    """Exercise shipped templates and both diagnostic video codecs under a Unicode path."""
+    import cv2
+    import numpy as np
+
+    from cloud_nte.game.common.visual import load_template
+    from cloud_nte.game.modules.auction import templates, warehouse
+    from cloud_nte.game.modules.heist.routes import vision
+    from cloud_nte.game.modules.overworld_v2.vision import yolo_vehicle_model_available
+    from cloud_nte.game.modules.stamina.weekly_reward import detector
+    from cloud_nte.runtime.vision import try_write_png, video_writer
+
+    assert templates.target_templates().keys() == templates.TARGETS.keys()
+    assert templates.keepsake_templates().keys() == warehouse._keepsake_templates().keys()
+    assert vision.templates()
+    assert yolo_vehicle_model_available(), "无法加载车辆识别 ONNX 模型"
+    assert detector().inputs, "无法加载每周奖励 OpenVINO 模型"
+    directory.mkdir(parents=True, exist_ok=True)
+    frame = np.full((90, 160, 3), (40, 100, 180), dtype=np.uint8)
+    shot = directory / "诊断截图.png"
+    assert try_write_png(shot, frame)
+    assert np.array_equal(load_template(shot), frame)
+    for filename, codec in (("预览.webm", "VP80"), ("分段.mp4", "mp4v")):
+        path = directory / filename
+        writer = video_writer(path, codec, 12, (160, 90))
+        try:
+            assert writer.isOpened(), codec
+            writer.write(frame)
+        finally:
+            writer.release()
+        assert path.stat().st_size > 0
+        capture = cv2.VideoCapture(str(path), cv2.CAP_FFMPEG)
+        try:
+            assert capture.read()[0], codec
+        finally:
+            capture.release()
+
+
 def smoke(installer, root):
-    install, home = root / DISPLAY_NAME, root / "用户数据"
+    install = root / DISPLAY_NAME
+    home = root / "中文 用户" / "AppData" / "Local" / "CloudNTE"
     # NSIS requires /D to be unquoted and last, including when a directory contains spaces.
     subprocess.run(f'"{installer}" /S /D={install}', check=True, timeout=360)
     host = install / HOST_EXE
@@ -280,6 +319,7 @@ if __name__ == "__main__":
         work = Path(sys.argv[2])
         sys.path.insert(0, str(work / "app" / "src"))
         verify_offline_browser(Path(sys.argv[3]), work / "assets")
+        verify_offline_vision(Path(sys.argv[3]) / "诊断 产物")
         raise SystemExit(0)
     (package,) = Path("desktop-output").glob("Cloud-NTE-*-windows-x64.exe")
     test_root = Path(tempfile.mkdtemp(prefix="桌面安装 验收 ", dir=os.environ["RUNNER_TEMP"]))

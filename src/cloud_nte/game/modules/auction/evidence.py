@@ -17,6 +17,7 @@ from cloud_nte.game.modules.auction.templates import (
 )
 from cloud_nte.game.modules.auction.vision import revealed_rivals
 from cloud_nte.runtime.browser import TaskError
+from cloud_nte.runtime.vision import try_write_png
 
 TARGET_PRICES = {name: spec[2] for name, spec in (TARGETS | KEEPSAKE_TARGETS).items()}
 
@@ -237,15 +238,13 @@ class AuctionLog:
             return
         if screen.phase == "settlement" and screen.sale_price is None:
             return
-        import cv2
-
         stem = f"{self.index:04d}-{screen.phase}-{screen.round_no or 0}-{pair[-1].video_frames}"
         try:
             directory.mkdir(mode=0o700, parents=True, exist_ok=True)
             for i, grid in enumerate(grids):
-                if not cv2.imwrite(str(directory / f"{stem}-{i}.png"), grid):
+                if not try_write_png(directory / f"{stem}-{i}.png", grid):
                     raise OSError("PNG encoding failed")
-        except (OSError, cv2.error):
+        except OSError:
             # A missing diagnostic must never interrupt a paid settlement.
             self.write("grid_capture_failed", phase=screen.phase, round_no=screen.round_no)
 

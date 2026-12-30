@@ -24,7 +24,7 @@ from cloud_nte.game.common.minimap import (
     vehicle_minimap_gray,
     wanted_minimap_pixels,
 )
-from cloud_nte.game.common.visual import Region, TextHit, normalized_text
+from cloud_nte.game.common.visual import Region, TextHit, load_template, normalized_text
 from cloud_nte.game.modules.overworld.overworld_navigation import reference
 
 from .routes import GATE, GATE_STRAIGHT_CENTERS
@@ -225,8 +225,7 @@ def _load_wanted_badge_template() -> np.ndarray | None:
         return _WANTED_BADGE_TEMPLATE
     _WANTED_BADGE_CHECKED = True
     path = Path(__file__).resolve().parents[2] / "assets" / "wanted_badge.png"
-    if path.is_file():
-        _WANTED_BADGE_TEMPLATE = cv2.imread(str(path))
+    _WANTED_BADGE_TEMPLATE = load_template(path, optional=True)
     return _WANTED_BADGE_TEMPLATE
 
 
@@ -250,7 +249,7 @@ def _damage_red_channel(bgr):
 @lru_cache(maxsize=1)
 def _driver_damage_template():
     path = Path(__file__).resolve().parents[2] / "assets" / "police_damage_digits.png"
-    return _damage_red_channel(cv2.imread(str(path)))
+    return _damage_red_channel(load_template(path))
 
 
 def _digit_edges(bgr):
@@ -261,7 +260,7 @@ def _digit_edges(bgr):
 @lru_cache(maxsize=1)
 def _large_damage_template():
     path = Path(__file__).resolve().parents[2] / "assets" / "police_damage_large.png"
-    return _digit_edges(cv2.imread(str(path)))
+    return _digit_edges(load_template(path))
 
 
 def large_cruiser_hit(pixels):
@@ -711,7 +710,7 @@ def detect_police_car_yolo(pixels: np.ndarray, *, candidates=None) -> PoliceCarD
 @lru_cache(maxsize=24)
 def _scene_template(name):
     path = Path(__file__).resolve().parents[2] / "assets" / name
-    return cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+    return load_template(path, grayscale=True)
 
 
 def stealth_ready(pixels):
@@ -1792,8 +1791,8 @@ def scenery_shift(before, after, side=0):
 
 @lru_cache(maxsize=1)
 def _bike_marker():
-    return cv2.imread(str(Path(__file__).resolve().parents[2] / "assets" / "police_minimap_bike.png"),
-                      cv2.IMREAD_GRAYSCALE)
+    path = Path(__file__).resolve().parents[2] / "assets" / "police_minimap_bike.png"
+    return load_template(path, grayscale=True, optional=True)
 
 
 def bike_offset(pixels):

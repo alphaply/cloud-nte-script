@@ -31,6 +31,7 @@ from cloud_nte.game.modules.overworld.overworld_field import (
 from cloud_nte.game.modules.overworld.overworld_navigation import template
 from cloud_nte.game.modules.overworld.overworld_progress import loot_rows
 from cloud_nte.runtime.browser import TaskError
+from cloud_nte.runtime.vision import try_write_png
 
 SCENE = (0, 74, 1920, 826, 960, 413)
 # The anchored "获得道具" label sits above the first reward (including coins).
@@ -371,7 +372,7 @@ class FieldObserver(CombatObserver):
                 evidence = None
                 if ctx.artifact_dir and (ctx.diagnostics is None or ctx.diagnostics.get("screenshots")):
                     candidate = f"{ctx.run_id}_overworld_loot_{time.time_ns()}.png"
-                    if cv2.imwrite(str(ctx.artifact_dir / candidate), crop):
+                    if try_write_png(ctx.artifact_dir / candidate, crop):
                         evidence = candidate
                 receipts = self.feed.current.setdefault("receipts", [])
                 for name, quantity in self.feed.added:

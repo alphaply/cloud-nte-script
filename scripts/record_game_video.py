@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager, nullcontext
 from urllib.request import Request, urlopen
 
 from cloud_nte.runtime.browser import game_session_failure
+from cloud_nte.runtime.vision import video_writer
 
 
 def record_heist_gallery(game, trace):
@@ -48,7 +49,7 @@ def _write_preview_video(viewer, path, origin, stop, ready):
                 raise RuntimeError("无法解码诊断台录像帧")
             if writer is None:
                 h, w = frame.shape[:2]
-                writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"VP80"), 12., (w, h))
+                writer = video_writer(path, "VP80", 12., (w, h))
                 if not writer.isOpened():
                     raise RuntimeError("无法打开诊断录像 WebM 编码器")
             while count < due - 1:

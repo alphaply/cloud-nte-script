@@ -296,6 +296,8 @@ async def test_capture_layout_then_timeout_retries_without_input(monkeypatch):
 async def test_step_failure_captures_required_screenshot_even_when_diagnostics_disabled(
     monkeypatch, tmp_path
 ):
+    tmp_path = tmp_path / "中文名" / "AppData" / "Local" / "CloudNTE" / "data" / "artifacts"
+    tmp_path.mkdir(parents=True)
     emitted = []
     game = object.__new__(VisualGame)
     game.ctx = SimpleNamespace(

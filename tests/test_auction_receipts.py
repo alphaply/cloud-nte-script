@@ -1,5 +1,6 @@
 """Regression tests for the CN keyboard, instrument kit and actual won-card flow."""
 
+import json
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -8,6 +9,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from cloud_nte.game.common.visual import load_template
 from cloud_nte.game.modules.auction import task
 from cloud_nte.game.modules.auction.analytics import analysis, closing_review, standalone_refills
 from cloud_nte.game.modules.auction.config import VERSION, AuctionConfig
@@ -29,6 +31,7 @@ from cloud_nte.game.modules.auction.session import run_session
 from cloud_nte.game.modules.auction.templates import descriptors, history_slashes, keypad_lines
 from cloud_nte.game.modules.auction.vision import Sample, Screen, classify, classify_pair
 from cloud_nte.runtime.browser import TaskError
+from cloud_nte.runtime.vision import try_write_png
 from scripts.replay_auction import enrich_turns, replay_receipts
 from tests.test_auction_live import (
     FREE,
@@ -59,8 +62,8 @@ def test_compressed_empty_prompt_needs_literal_prefix_and_two_identical_amounts(
     from cloud_nte.game.modules.auction.templates import empty_range
 
     f = frame()
-    f.pixels[376:402, 575:662] = cv2.imread(
-        str(Path(__file__).parent / "fixtures/auction/keypad-range.png")
+    f.pixels[376:402, 575:662] = load_template(
+        Path(__file__).parent / "fixtures/auction/keypad-range.png"
     )
     hits = [hit("可输入范围0~35.752724", 0.685, 0.72, 0.86)]
     vision = Mock()
@@ -492,7 +495,7 @@ def test_history_income_zero_needs_price_heading_and_single_zero_in_cell(score, 
         hit("收益", 818 / 960, 227 / 540),
         hit("0", 818 / 960, 245 / 540, score),
     ]
-    tile = cv2.imread(str(Path(__file__).parent / "fixtures/auction" / file))
+    tile = load_template(Path(__file__).parent / "fixtures/auction" / file)
     f.pixels[236:254, 777:859] = cv2.resize(tile, (82, 18), interpolation=cv2.INTER_AREA)
     assert history_numbers(f, Mock(), hits)[-1].score >= 0.94
     assert history_numbers(f, Mock(), hits[::2]) == hits[::2]
@@ -1460,7 +1463,7 @@ def test_joined_sevens_on_1080p_card_require_independent_price(animation, confli
     f = SimpleNamespace(width=1920, height=1080, pixels=np.zeros((1080, 1920, 3), np.uint8))
     if conflict != "missing":
         tile = Path(__file__).parent / "fixtures/auction/settlement-977999.png"
-        f.pixels[514:570, 96:404] = cv2.imread(str(tile))
+        f.pixels[514:570, 96:404] = load_template(tile)
     hits = final_card(assets=26286382, price=977999, value=630526)
     hits = [h for h in hits if h.text != "977,999"]
     if animation:
@@ -1900,7 +1903,7 @@ def test_ambiguous_amber_seat_digits_need_both_segmentations(monkeypatch):
     from cloud_nte.game.modules.auction import templates
 
     # Two adjacent slanted sevens touch at the normal threshold on this real reveal.
-    crop = cv2.imread(str(Path(__file__).parent / "fixtures/auction/seat-777779.png"))
+    crop = load_template(Path(__file__).parent / "fixtures/auction/seat-777779.png")
     f = frame()
     f.pixels[198:228, 89:222] = crop
     plane = cv2.cvtColor(f.pixels, cv2.COLOR_BGR2GRAY)
@@ -1947,15 +1950,14 @@ async def test_inspect_loss_scroll_is_bounded_to_same_live_card(
     session.controls.button.assert_not_called()
 
 
-def test_inspection_only_archives_paired_board_grids(tmp_path):
-    import cv2
-
+def test_inspection_only_archives_paired_board_grids(tmp_path, monkeypatch):
     from cloud_nte.game.modules.auction.evidence import AuctionLog, board_grid
 
+    monkeypatch.setattr(cv2, "imwrite", lambda *args: False)
     ctx = SimpleNamespace(expected_uid="a", run_id="auction_live_1", artifact_dir=tmp_path)
     log = AuctionLog(ctx, AuctionConfig())
     log.begin_match(3)
-    root = tmp_path / "grids"
+    root = tmp_path / "诊断 录像" / "grids"
     pair = samples([])
     grids = [board_grid(frame()), board_grid(frame())]
     board = Screen("bidding", "", round_no=2)
@@ -1966,7 +1968,9 @@ def test_inspection_only_archives_paired_board_grids(tmp_path):
     log.save_grids(root, board, pair, grids)
     paths = sorted(root.glob("0003-bidding-2-2-*.png"))
     assert len(paths) == 2
-    assert all(cv2.imread(str(path)).shape == (281, 282, 3) for path in paths)
+    assert all(load_template(path).shape == (281, 282, 3) for path in paths)
+    log.save_grids(root, board, pair, [None, None])
+    assert json.loads(log.path.read_text("utf-8").splitlines()[-1])["event"] == "grid_capture_failed"
 
 
 def test_diagnostic_timings_are_bounded_to_one_match(tmp_path):
@@ -2236,7 +2240,7 @@ def test_real_heart_hidden_in_round_five_then_revealed_on_lost_settlement():
 
     # Same cell on two bidding and two settlement frames of match 87.
     # It is red in all four. The diamond appears only after the auction.
-    strips = cv2.imread(str(Path(__file__).parent / "fixtures/auction/heart-reveal.png"))
+    strips = load_template(Path(__file__).parent / "fixtures/auction/heart-reveal.png")
     grids = []
     for strip in np.vsplit(strips, 4):
         grid = np.zeros((281, 282, 3), dtype=np.uint8)
@@ -2258,7 +2262,7 @@ def test_calibrated_heart_and_three_real_decoys_on_normalized_grid():
 
     # A fresh 960p-wide live preview plus three real auction cells, independent
     # of the original 1920p-wide source crop. No account labels or panel edges.
-    tiles = cv2.imread(str(Path(__file__).parent / "fixtures/auction/heart-and-decoys.png"))
+    tiles = load_template(Path(__file__).parent / "fixtures/auction/heart-and-decoys.png")
     assert tiles.shape == (28, 112, 3)
     grid = np.zeros((281, 282, 3), dtype=np.uint8)
     grid[113:141, 85:197] = tiles
@@ -2284,7 +2288,7 @@ def test_right_edge_heart_rechecks_softened_facets_without_relaxing_price_or_pai
 
     # At (9, 1) the live diamond scored 0.925 on both bidding and sale cards.
     # Shift an independent fixture by half a pixel to exercise the same soft peak.
-    tile = cv2.imread(str(Path(__file__).parent / "fixtures/auction/heart-and-decoys.png"))[:, :28]
+    tile = load_template(Path(__file__).parent / "fixtures/auction/heart-and-decoys.png")[:, :28]
     shift = np.float32([[1, 0, -0.5], [0, 1, 0.5]])
     grid = np.zeros((281, 282, 3), dtype=np.uint8)
     grid[28:56, 254:] = cv2.warpAffine(tile, shift, (28, 28), flags=cv2.INTER_CUBIC)
@@ -2309,6 +2313,9 @@ def test_targets_need_same_real_icon_and_estimate(tmp_path, monkeypatch, name, s
     from cloud_nte.game.modules.auction import templates
     from cloud_nte.game.modules.auction.evidence import confirmed_targets
 
+    tmp_path = tmp_path / "中文名" / "AppData" / "Local" / "CloudNTE" / "runtime" / "app"
+    tmp_path.mkdir(parents=True)
+    monkeypatch.setattr(cv2, "imread", lambda *args: None)
     monkeypatch.setattr(templates, "__file__", str(tmp_path / "templates.py"))
     templates.target_templates.cache_clear()
     try:
@@ -2317,7 +2324,7 @@ def test_targets_need_same_real_icon_and_estimate(tmp_path, monkeypatch, name, s
         assert templates.target_icons(grid) == ()
         path = tmp_path / templates.TARGETS[name][0]
         tile = np.random.default_rng(7).integers(0, 255, (side, side, 3), dtype=np.uint8)
-        assert cv2.imwrite(str(path), tile)
+        assert try_write_png(path, tile)
         templates.target_templates.cache_clear()
         assert templates.target_icons(grid) == ()
         grid[56 : 56 + side, 85 : 85 + side] = tile
@@ -2748,7 +2755,6 @@ def test_duplicate_comma_requires_a_full_clean_reread(first, second, expected):
 
 
 def test_joined_keypad_fours_need_two_complete_readings(monkeypatch):
-    import cv2
     import numpy as np
 
     from cloud_nte.game.modules.auction import templates
@@ -2756,7 +2762,7 @@ def test_joined_keypad_fours_need_two_complete_readings(monkeypatch):
     plane = np.zeros((540, 960), dtype=np.uint8)
     x, y, right, bottom = box = templates.BOXES_NUM["amount"]
     crop = Path(__file__).parent / "fixtures/auction/keypad-971440.png"
-    plane[y:bottom, x:right] = cv2.imread(str(crop), cv2.IMREAD_GRAYSCALE)
+    plane[y:bottom, x:right] = load_template(crop, grayscale=True)
     assert not templates.glyphs(plane, box, True)
     assert not templates.glyphs(plane, box, True, tilt=0.26, threshold=142)
     assert templates.read_digits(plane, "amount") == 971_440
@@ -2772,7 +2778,6 @@ def test_joined_keypad_fours_need_two_complete_readings(monkeypatch):
 
 @pytest.mark.parametrize("number", [480000, 961440, 677034, 449972, 1447550])
 def test_italic_keypad_digit_pairs_on_compressed_captures(number):
-    import cv2
     import numpy as np
 
     from cloud_nte.game.modules.auction import templates
@@ -2780,7 +2785,7 @@ def test_italic_keypad_digit_pairs_on_compressed_captures(number):
     plane = np.zeros((540, 960), dtype=np.uint8)
     x, y, right, bottom = templates.BOXES_NUM["amount"]
     crop = Path(__file__).parent / f"fixtures/auction/keypad-{number}.png"
-    plane[y:bottom, x:right] = cv2.imread(str(crop), cv2.IMREAD_GRAYSCALE)
+    plane[y:bottom, x:right] = load_template(crop, grayscale=True)
     assert templates.read_digits(plane, "amount") == number
 
 
@@ -2796,7 +2801,7 @@ def test_joined_keypad_amount_only_retries_two_missing_native_reads(monkeypatch,
     plane = np.zeros((540, 960), dtype=np.uint8)
     x, y, right, bottom = templates.BOXES_NUM["amount"]
     crop = Path(__file__).parent / "fixtures/auction/keypad-1447550.png"
-    plane[y:bottom, x:right] = cv2.imread(str(crop), cv2.IMREAD_GRAYSCALE)
+    plane[y:bottom, x:right] = load_template(crop, grayscale=True)
     f = SimpleNamespace(width=1920, height=1080)
     monkeypatch.setattr(templates, "_native_amount", lambda frame, name: native)
     assert templates.read_digits(plane, "amount", frame=f) == expected
@@ -2939,7 +2944,7 @@ def test_tilted_final_price_can_have_a_high_confidence_inverted_comma(fault, rea
 
     f = frame()
     x, y, r, b = templates.BOXES_NUM["price"]
-    tile = cv2.imread(str(Path(__file__).parent / "fixtures/auction/settlement-996000.png"))
+    tile = load_template(Path(__file__).parent / "fixtures/auction/settlement-996000.png")
     f.pixels[y:b, x:r] = tile
     if fault == "glyph":
         f.pixels[y:b, x:r] = 0
@@ -2970,8 +2975,8 @@ def test_full_resolution_keypad_keeps_touching_fours_separate(number):
     from cloud_nte.game.modules.auction import templates
 
     f = SimpleNamespace(width=1920, height=1080, pixels=np.zeros((1080, 1920, 3), np.uint8))
-    f.pixels[748:804, 1132:1506] = cv2.imread(
-        str(Path(__file__).parent / f"fixtures/auction/keypad-{number}.png")
+    f.pixels[748:804, 1132:1506] = load_template(
+        Path(__file__).parent / f"fixtures/auction/keypad-{number}.png"
     )
     plain = cv2.cvtColor(f.pixels, cv2.COLOR_BGR2GRAY)
     plane = cv2.resize(plain, (960, 540), interpolation=cv2.INTER_AREA)
@@ -2992,8 +2997,8 @@ def test_bad_keypad_line_never_trims_a_suspect_digit(bad):
     from cloud_nte.game.modules.auction import templates
 
     f = SimpleNamespace(width=1920, height=1080, pixels=np.zeros((1080, 1920, 3), np.uint8))
-    f.pixels[748:804, 1132:1506] = cv2.imread(
-        str(Path(__file__).parent / "fixtures/auction/keypad-996000.png")
+    f.pixels[748:804, 1132:1506] = load_template(
+        Path(__file__).parent / "fixtures/auction/keypad-996000.png"
     )
     ocr = Mock()
     ocr.text_line.return_value = (bad, 0.873)
@@ -3126,7 +3131,7 @@ def test_long_inverted_animation_needs_two_masks_and_upright_crops(issue):
     f = SimpleNamespace(width=1920, height=1080, pixels=np.zeros((1080, 1920, 3), np.uint8))
     if issue != "glyph":
         tile = Path(__file__).parent / "fixtures/auction/animation-long-price.png"
-        f.pixels[510:580, 92:408] = cv2.imread(str(tile))
+        f.pixels[510:580, 92:408] = load_template(tile)
     hits = [*final_card(price=8899999)[:-2], hit("跳过动画", 0.755, 0.928)]
     price = next(h for h in hits if h.text == "8,899,999")
     hits[hits.index(price)] = replace(price, text="666668'8", score=0.878)
@@ -3266,7 +3271,7 @@ def test_eight_digit_empty_range_keeps_the_last_group_and_checks_punctuation():
 
     f = SimpleNamespace(width=1920, height=1080, pixels=np.zeros((1080, 1920, 3), np.uint8))
     path = Path(__file__).parent / "fixtures/auction/keypad-compressed-range.png"
-    f.pixels[750:804, 1144:1490] = cv2.imread(str(path))
+    f.pixels[750:804, 1144:1490] = load_template(path)
     hits = [hit("可输入范围0~29，255275", 0.685, 0.72, 0.92757)]
     vision = Mock()
     vision.text_line.side_effect = [
@@ -3324,7 +3329,7 @@ def test_showcase_dual_target_grid_and_warehouse_veto():
     from cloud_nte.game.modules.auction.templates import target_icons
 
     # Anonymous 15x8 exhibit, source [392:757,166:851] resized to 28.2 px pitch.
-    grid = cv2.imread(str(Path(__file__).parent / "fixtures/auction/showcase.png"))
+    grid = load_template(Path(__file__).parent / "fixtures/auction/showcase.png")
     waves = {(7, 0), (5, 1), (7, 2), (7, 4), (5, 6), (7, 6), (9, 6)}
     covered = {(x + i, y + j) for x, y in waves for i in range(2) for j in range(2)}
     hearts = {(x, y) for x in range(15) for y in range(8)} - covered
@@ -3445,7 +3450,7 @@ async def test_missing_local_echo_only_rereads_one_fresh_glyph_pair(fault):
 def test_bundled_wave_template_retains_protected_identity():
     from cloud_nte.game.modules.auction import templates
 
-    wave = cv2.imread(str(Path(templates.__file__).with_name("wave.png")))
+    wave = load_template(Path(templates.__file__).with_name("wave.png"))
     assert wave.shape == (56, 56, 3)
     grid = np.zeros((281, 282, 3), np.uint8)
     grid[56:112, 85:141] = wave

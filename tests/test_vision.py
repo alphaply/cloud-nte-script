@@ -1,3 +1,4 @@
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -149,10 +150,13 @@ def test_empty_micro_crop_retries_only_once_with_bounded_scale(tmp_path, width, 
     assert (detector.limit_side_len, detector.limit_type) == (512, "min")
 
 
-def test_real_micro_crop_reads_distance_with_original_coordinates():
-    runtime = Path(".runtime")
-    if not (runtime / "ocr-config.yaml").is_file():
+def test_real_micro_crop_reads_distance_with_original_coordinates(tmp_path):
+    source = Path(".runtime")
+    if not (source / "ocr-config.yaml").is_file():
         pytest.skip("OCR runtime not prepared")
+    runtime = tmp_path / "中文 用户" / "AppData" / "Local" / "CloudNTE" / "runtime" / "assets"
+    shutil.copytree(source / "models", runtime / "models")
+    shutil.copyfile(source / "ocr-config.yaml", runtime / "ocr-config.yaml")
     vision = Vision(runtime, profile="low_cpu")
     fixture = Path(__file__).parent / "fixtures" / "treasure_chess_close.png"
     result = vision.text(vision.decode(fixture.read_bytes()), (1, 9, 111, 44))

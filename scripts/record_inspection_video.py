@@ -11,6 +11,8 @@ from urllib.request import urlopen
 import cv2
 import numpy as np
 
+from cloud_nte.runtime.vision import video_writer
+
 
 def record(url, directory, fps=12, *, stages=False, seconds=None):
     directory.mkdir(parents=True, exist_ok=True)
@@ -77,8 +79,7 @@ def record(url, directory, fps=12, *, stages=False, seconds=None):
                 segment_phase = phase
                 path = directory / (datetime.now().strftime("%Y%m%d-%H%M%S-%f") + (f"-{phase}" if stages else "") + ".mp4")
                 pending = path.with_suffix(".partial.mp4")
-                writer = cv2.VideoWriter(str(pending), cv2.VideoWriter_fourcc(*"mp4v"), fps,
-                                         (frame.shape[1], frame.shape[0]))
+                writer = video_writer(pending, "mp4v", fps, (frame.shape[1], frame.shape[0]))
                 if not writer.isOpened():
                     raise RuntimeError("无法打开 MP4 编码器")
                 start, count = now, 0

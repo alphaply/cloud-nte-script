@@ -1002,6 +1002,7 @@ async def overworld_checklist(game, command):
 
     from sqlalchemy import select
 
+    from cloud_nte.core.config import sqlite_url
     from cloud_nte.core.db import make_database
     from cloud_nte.core.models import Account
     from cloud_nte.game.runner import execute_steps
@@ -1021,8 +1022,7 @@ async def overworld_checklist(game, command):
         save_period,
     )
 
-    path = game.ctx.artifact_dir.parent / "cloud-nte.db"
-    engine, sessions = make_database(f"sqlite:///{path.as_posix()}")
+    engine, sessions = make_database(sqlite_url(game.ctx.artifact_dir.parent))
     old_persist = game.ctx.persist_state
     old_state = game.ctx.account_state
     acceptance = command.get("acceptance") is True

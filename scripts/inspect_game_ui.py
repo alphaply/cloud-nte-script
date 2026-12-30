@@ -91,9 +91,8 @@ async def inspect(args, *, hosted=None):
     # .controller.lock throughout the session, including browser shutdown.
     lock_name = ".inspection.lock" if hosted else ".controller.lock"
     with FileLock(str(args.data_dir / lock_name), timeout=0), ExitStack() as resources:
-        with sqlite3.connect(
-            f"file:{(args.data_dir / 'cloud-nte.db').as_posix()}?mode=ro", uri=True
-        ) as db:
+        database = (args.data_dir / "cloud-nte.db").resolve().as_uri() + "?mode=ro"
+        with sqlite3.connect(database, uri=True) as db:
             if getattr(args, "agent", None):
                 from cloud_nte.game.agent.providers import AgentError, AgentProfileStore
 
@@ -113,9 +112,7 @@ async def inspect(args, *, hosted=None):
         routine = json.loads(routine_config or "{}")
         routine["overworld_v2"] = {**common.get("overworld_v2", {}), **routine.get("overworld_v2", {})}
         command_file.write_text("", encoding="utf-8")
-        with sqlite3.connect(
-            f"file:{(args.data_dir / 'cloud-nte.db').as_posix()}?mode=ro", uri=True
-        ) as db:
+        with sqlite3.connect(database, uri=True) as db:
             pending = db.execute(
                 "SELECT recovery FROM account_automation WHERE account_id=?", (account_id,)
             ).fetchone()

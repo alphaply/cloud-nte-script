@@ -173,7 +173,7 @@ def read_settings_from_sqlite(data_dir: Path | None) -> UpdateSettingsInput:
         db_path = Path(data_dir) / "cloud-nte.db"
         if db_path.is_file():
             try:
-                conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.0)
+                conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1.0)
                 try:
                     row = conn.execute(
                         "SELECT value FROM app_preferences WHERE key = ?",

@@ -79,6 +79,7 @@ async def _heist_probe(game, command):
 
     from sqlalchemy import select
 
+    from cloud_nte.core.config import sqlite_url
     from cloud_nte.core.db import make_database
     from cloud_nte.core.models import Account, AccountAutomation
     from cloud_nte.runtime.browser import TaskError
@@ -90,7 +91,7 @@ async def _heist_probe(game, command):
         reload(import_module(f"{routes}.{name}"))
     module = reload(import_module("cloud_nte.game.modules.heist.task"))
     data_dir = game.ctx.artifact_dir.parent
-    engine, sessions = make_database(f"sqlite:///{(data_dir / 'cloud-nte.db').as_posix()}")
+    engine, sessions = make_database(sqlite_url(data_dir))
     old_persist = game.ctx.persist_state
     trace = []
     try:

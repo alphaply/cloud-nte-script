@@ -16,7 +16,8 @@ def make_database(url: str):
         connection.execute("PRAGMA busy_timeout=15000")
 
     config = Config()
-    config.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "migrations"))
+    migrations = Path(__file__).resolve().parents[1] / "migrations"
+    config.set_main_option("script_location", str(migrations).replace("%", "%%"))
     with engine.begin() as connection:
         config.attributes["connection"] = connection
         command.upgrade(config, "head")

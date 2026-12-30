@@ -44,6 +44,14 @@ def bundle_runtime() -> Path:
     return bundle_root() / ".runtime"
 
 
+def sqlite_url(data_dir: Path) -> str:
+    # Let the installed SQLAlchemy version escape literal URL characters in the path.
+    from sqlalchemy import URL
+
+    path = (data_dir / "cloud-nte.db").resolve().as_posix()
+    return str(URL.create("sqlite", database=path))
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="CLOUD_NTE_", extra="ignore", env_ignore_empty=True, hide_input_in_errors=True,
@@ -75,7 +83,7 @@ class Settings(BaseSettings):
 
     @property
     def database_url(self) -> str:
-        return "sqlite:///" + (self.data_dir / "cloud-nte.db").resolve().as_posix()
+        return sqlite_url(self.data_dir)
 
     @property
     def chrome_path(self) -> Path:

@@ -11,6 +11,7 @@ import numpy as np
 from cloud_nte.game.combat.combat_hud import portrait_tiles, reference_frame
 from cloud_nte.game.combat.combat_signals import switch_available
 from cloud_nte.game.common.minimap import HEIST_EXIT_BOUNDS, heist_minimap_box, minimap_tile
+from cloud_nte.game.common.visual import load_template
 
 ROOT = Path(__file__).with_name("assets")
 EXIT1_PROMPT_REGION = (1184, 463, 200, 248)
@@ -65,9 +66,7 @@ def templates():
     meta = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
     images = {}
     for name, position in meta.items():
-        image = cv2.imread(str(ROOT / f"{name}.png"))
-        if image is None:
-            raise ValueError(f"Missing OK-NTE template {name}")
+        image = load_template(ROOT / f"{name}.png")
         scale = 1920 / position["width"]
         interpolation = cv2.INTER_LINEAR if name == "heist_interac_lock_pick" else cv2.INTER_AREA
         images[name] = cv2.resize(image, None, fx=scale, fy=scale, interpolation=interpolation)
@@ -76,7 +75,7 @@ def templates():
 
 @lru_cache(maxsize=1)
 def closed_exit_pattern():
-    return cv2.imread(str(ROOT / "extraction_closed.png"), cv2.IMREAD_GRAYSCALE)
+    return load_template(ROOT / "extraction_closed.png", grayscale=True)
 
 
 def exit_closed(tile):
@@ -86,7 +85,7 @@ def exit_closed(tile):
 
 @lru_cache(maxsize=1)
 def exit1_prompt_pattern():
-    return cv2.imread(str(ROOT / "exit1_prompt.png"), cv2.IMREAD_GRAYSCALE)
+    return load_template(ROOT / "exit1_prompt.png", grayscale=True)
 
 
 def exit1_prompt_visible(tile):
@@ -97,7 +96,7 @@ def exit1_prompt_visible(tile):
 
 @lru_cache(maxsize=1)
 def exit1_map_marker():
-    return cv2.imread(str(ROOT / "exit1_map_marker.png"))
+    return load_template(ROOT / "exit1_map_marker.png")
 
 
 def nearby_exit1_marker(pixels):
@@ -117,7 +116,7 @@ def nearby_exit1_marker(pixels):
 @lru_cache(maxsize=2)
 def small_room_map_patch(stairs):
     name = "small_room_stairs_map.png" if stairs else "small_room_exit_map.png"
-    return cv2.imread(str(ROOT / name), cv2.IMREAD_GRAYSCALE)
+    return load_template(ROOT / name, grayscale=True)
 
 
 def small_room_map_offset(pixels, *, stairs=False):
@@ -174,7 +173,7 @@ def cankou_elevator_hud(team):
 
 @lru_cache(maxsize=1)
 def lobby_gate_lintel_patterns():
-    lintel = cv2.imread(str(ROOT / "lobby_gate_lintel.png"), cv2.IMREAD_GRAYSCALE)
+    lintel = load_template(ROOT / "lobby_gate_lintel.png", grayscale=True)
     return [(cv2.resize(lintel, None, fx=s, fy=s, interpolation=cv2.INTER_AREA), 54 * s)
             for s in (.80, .86, .90, .94, .97, 1., 1.04, 1.08, 1.13, 1.20)]
 
@@ -193,7 +192,7 @@ def lobby_gate_right_edge(pixels):
 
 @lru_cache(maxsize=1)
 def lobby_lift_fan():
-    return cv2.imread(str(ROOT / "lobby_lift_fan.png"), cv2.IMREAD_GRAYSCALE)
+    return load_template(ROOT / "lobby_lift_fan.png", grayscale=True)
 
 
 def lobby_lift_center(pixels):
@@ -218,7 +217,7 @@ def _red_lamp(pixels):
 
 @lru_cache(maxsize=1)
 def lobby_locked_fan_patterns():
-    fan = cv2.imread(str(ROOT / "lobby_locked_fan.png"))
+    fan = load_template(ROOT / "lobby_locked_fan.png")
     patterns = []
     for scale in (.17, .20, .24, .28, .33, .40, .48, .57, .68, .78, .86, .93, 1., 1.08, 1.17, 1.29, 1.4):
         patch = cv2.resize(fan, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
@@ -253,7 +252,7 @@ def _red_fan_components(scene):
 def lobby_fan_spokes():
     patterns = []
     for name in ("lobby_locked_fan", "lobby_locked_plaque", "lobby_locked_plaque_side"):
-        source = cv2.imread(str(ROOT / f"{name}.png"))
+        source = load_template(ROOT / f"{name}.png")
         for scale in (.57, 1.):
             patch = cv2.resize(source, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
             lamps, components = _red_fan_components(patch)
@@ -293,8 +292,8 @@ def locked_lobby_lift_center(pixels):
 
 @lru_cache(maxsize=1)
 def cleared_lobby_fan_patterns():
-    front = cv2.imread(str(ROOT / "lobby_cleared_fan.png"))
-    side = cv2.imread(str(ROOT / "lobby_cleared_fan_side.png"))
+    front = load_template(ROOT / "lobby_cleared_fan.png")
+    side = load_template(ROOT / "lobby_cleared_fan_side.png")
     distant = (.50, .60, .72, .85, 1., 1.18, 1.40, 1.65, 1.95, 2.30, 2.70)
     oblique = (.62, .75, .90, 1., 1.18, 1.40, 1.65, 1.95, 2.30)
     patterns = []
@@ -323,7 +322,7 @@ def _white_fan_components(scene):
 def cleared_fan_spokes():
     patterns = list(lobby_fan_spokes())
     for name in ("lobby_cleared_fan", "lobby_cleared_fan_side"):
-        source = cv2.imread(str(ROOT / f"{name}.png"))
+        source = load_template(ROOT / f"{name}.png")
         lamps, components = _white_fan_components(source)
         x, y, w, h, _ = max(components, key=lambda component: component[4])
         fan = cv2.resize(lamps[y:y + h, x:x + w], (42, 26), interpolation=cv2.INTER_AREA)
@@ -366,7 +365,7 @@ def cleared_lobby_lift_center(pixels):
 
 @lru_cache(maxsize=1)
 def lobby_office_label():
-    return cv2.imread(str(ROOT / "lobby_office_prompt.png"), cv2.IMREAD_GRAYSCALE)
+    return load_template(ROOT / "lobby_office_prompt.png", grayscale=True)
 
 
 def lobby_office_prompt(pixels):
@@ -381,7 +380,7 @@ def _lift_prompt(pixels, label, threshold):
 
 @lru_cache(maxsize=None)
 def _landmark(name, scale):
-    patch = cv2.imread(str(ROOT / f"{name}.png"))
+    patch = load_template(ROOT / f"{name}.png")
     return cv2.resize(patch, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
 
 
@@ -419,7 +418,7 @@ def collection_lift_prompt(pixels):
 
 @lru_cache(maxsize=None)
 def _lift_label(name):
-    return cv2.imread(str(ROOT / f"{name}.png"), cv2.IMREAD_GRAYSCALE)
+    return load_template(ROOT / f"{name}.png", grayscale=True)
 
 
 def lift_force_open(pixels):
@@ -447,7 +446,7 @@ def on_screen(pixels, name, threshold=.8):
 
 @lru_cache(maxsize=1)
 def xiaozhi_name_template():
-    return cv2.imread(str(ROOT / "xiaozhi_name.png"), cv2.IMREAD_GRAYSCALE)
+    return load_template(ROOT / "xiaozhi_name.png", grayscale=True)
 
 
 def xiaozhi_interaction(pixels):
@@ -486,7 +485,7 @@ def intro_skip_button(tile):
 @lru_cache(maxsize=1)
 def lock_orientations():
     # OK-NTE applies its white mask after resizing the feature to the game resolution.
-    raw = cv2.imread(str(ROOT / "heist_lock_pick.png"))
+    raw = load_template(ROOT / "heist_lock_pick.png")
     template = cv2.resize(raw, (50, 64), interpolation=cv2.INTER_LINEAR)
     white = cv2.inRange(template, (244, 244, 244), (255, 255, 255))
     x, y, w, h = cv2.boundingRect(white)
@@ -581,7 +580,7 @@ async def video_enemy_bar(game, min_width):
 
 @lru_cache(maxsize=1)
 def bank_steps_pattern():
-    return cv2.imread(str(ROOT / "bank_front_steps.png"), cv2.IMREAD_GRAYSCALE)
+    return load_template(ROOT / "bank_front_steps.png", grayscale=True)
 
 
 def at_bank_front_steps(pixels):
@@ -599,7 +598,7 @@ def at_bank_front_steps(pixels):
 
 @lru_cache(maxsize=1)
 def bank_statue_pattern():
-    return cv2.imread(str(ROOT / "bank_entrance_statue.png"), cv2.IMREAD_GRAYSCALE)
+    return load_template(ROOT / "bank_entrance_statue.png", grayscale=True)
 
 
 def bank_entrance_offset(pixels):

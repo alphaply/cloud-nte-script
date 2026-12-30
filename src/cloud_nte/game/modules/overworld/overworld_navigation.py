@@ -15,7 +15,7 @@ from cloud_nte.game.common.map_icons import (
     tap_landmark,
 )
 from cloud_nte.game.common.minimap import minimap_patch
-from cloud_nte.game.common.visual import normalized_text
+from cloud_nte.game.common.visual import load_template, normalized_text
 from cloud_nte.runtime.browser import TaskError
 
 PANEL = (.722, .04, .27, .16)
@@ -35,10 +35,7 @@ def reference(frame):
 @lru_cache(maxsize=12)
 def template(name):
     path = Path(__file__).resolve().parents[2] / "assets" / f"overworld_{name}.png"
-    result = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
-    if result is None:
-        raise TaskError("resource_missing", f"锄地识别素材缺失：{name}")
-    return result
+    return load_template(path, grayscale=True)
 
 
 def locate(pixels, name, bounds, *, minimum=.85):

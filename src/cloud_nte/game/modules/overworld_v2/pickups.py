@@ -4,8 +4,6 @@ import asyncio
 import time
 from contextlib import asynccontextmanager, suppress
 
-import cv2
-
 from cloud_nte.game.combat.combat_capture import VideoTileSource
 from cloud_nte.game.modules.overworld.overworld_combat import (
     PICKUPS,
@@ -13,6 +11,7 @@ from cloud_nte.game.modules.overworld.overworld_combat import (
     wanted_banner,
 )
 from cloud_nte.game.modules.overworld.overworld_progress import LootFeed
+from cloud_nte.runtime.vision import try_write_png
 
 
 class PatrolPickups:
@@ -81,7 +80,7 @@ async def collect_patrol_pickups(game, current):
                         evidence = None
                         if ctx.artifact_dir and (ctx.diagnostics is None or ctx.diagnostics.get("screenshots")):
                             filename = f"{ctx.run_id}_police_pickups_{time.time_ns()}.png"
-                            if cv2.imwrite(str(ctx.artifact_dir / filename), crop):
+                            if try_write_png(ctx.artifact_dir / filename, crop):
                                 evidence = filename
                         for name, quantity in added:
                             current.setdefault("receipts", []).append({

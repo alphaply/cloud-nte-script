@@ -124,7 +124,7 @@ def models(runtime: Path):
     import yaml
     from rapidocr.utils.download_models import download_models
 
-    config = yaml.safe_load((Path(rapidocr.__file__).parent / "config.yaml").read_text())
+    config = yaml.safe_load((Path(rapidocr.__file__).parent / "config.yaml").read_text("utf-8"))
     config["Global"]["model_root_dir"] = str((runtime / "models").resolve())
     config["Global"]["log_level"] = "warning"
     config["EngineConfig"]["onnxruntime"].update(
@@ -149,7 +149,7 @@ def main(*, browser_download=None):
     runtime = args.output.resolve()
     runtime.mkdir(parents=True, exist_ok=True)
     source = Path(__file__).resolve().parents[1] / "runtime-manifest.json"
-    manifest = json.loads(source.read_text())
+    manifest = json.loads(source.read_text("utf-8"))
     existing = runtime / "manifest.json"
     try:
         previous = json.loads(existing.read_text(encoding="utf-8"))

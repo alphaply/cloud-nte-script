@@ -7,6 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from cloud_nte.game.common.visual import load_template
 from cloud_nte.runtime.browser import TaskError
 
 
@@ -19,7 +20,7 @@ def landmark_template(kind):
         "occupied_phone": "overworld_occupied_phone",
         "phone": "overworld_phone_icon",
     }[kind]
-    return cv2.imread(str(assets / (filename + ".png")))
+    return load_template(assets / (filename + ".png"))
 
 
 def selected_camp_icon(pixels):

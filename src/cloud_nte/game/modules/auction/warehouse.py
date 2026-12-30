@@ -8,7 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from cloud_nte.game.common.account_guard import stop_if_account_in_use
-from cloud_nte.game.common.visual import normalized_text
+from cloud_nte.game.common.visual import load_template, normalized_text
 from cloud_nte.game.modules.auction.config import HALLS
 from cloud_nte.game.modules.auction.controls import fresh_pair, paired_button
 from cloud_nte.game.modules.auction.items import (
@@ -40,6 +40,7 @@ from cloud_nte.game.modules.auction.vision import (
 )
 from cloud_nte.game.modules.auction.vision import WAREHOUSE_LABELS as LABELS
 from cloud_nte.runtime.browser import TaskError
+from cloud_nte.runtime.vision import try_write_png
 
 # The adjacent toolbar sale is bulk. Never use it for residual non-red stock
 # without independent warehouse filter, preview and receipt verification.
@@ -748,15 +749,14 @@ async def _inventory(session, page, *, periodic=False, min_rows=0):
     layout = page.grids
     for step in range(MAX_PAGES):
         if directory := getattr(session, "grid_dir", None):
-            import cv2
-
             directory.mkdir(parents=True, exist_ok=True)
             for side, grid in enumerate(page.grids):
                 path = (
                     directory
                     / f"stock-{step:02d}-{session.controls.last_sample.video_frames}-{side}.png"
                 )
-                await asyncio.to_thread(cv2.imwrite, str(path), grid)
+                if not await asyncio.to_thread(try_write_png, path, grid):
+                    session.report("仓库截图保存失败")
         least, most = space_range(layout)
         if not periodic and least >= reserve:
             session.report(f"已核实至少 {least} 个空格，预留 {reserve} 格，无需出售")
@@ -988,11 +988,9 @@ def eligible(detail, size, threshold):
 
 @lru_cache(maxsize=1)
 def _keepsake_templates():
-    import cv2
-
     result = {}
     for name, (filename, width, height, _) in KEEPSAKES.items():
-        icon = cv2.imread(str(Path(__file__).with_name(filename)), cv2.IMREAD_GRAYSCALE)
+        icon = load_template(Path(__file__).with_name(filename), grayscale=True, optional=True)
         require(
             icon is not None
             and icon.shape == (height * 28 - 8, width * 28 - 8)

@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 from cloud_nte.game.common.results import complete, skip
-from cloud_nte.game.common.visual import TextHit, normalized_text, pixel_roi
+from cloud_nte.game.common.visual import TextHit, load_template, normalized_text, pixel_roi
 from cloud_nte.game.modules.daily.daily import open_city
 from cloud_nte.runtime.browser import TaskError
 
@@ -106,7 +106,7 @@ async def furniture_icons(game):
     import cv2
 
     path = Path(__file__).resolve().parents[2] / "assets" / "house_furniture.png"
-    template = cv2.imread(str(path))
+    template = load_template(path)
     scale = frame.width / 1920
     template = cv2.resize(template, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     h, w = template.shape[:2]

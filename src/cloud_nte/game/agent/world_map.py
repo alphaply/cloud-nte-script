@@ -7,7 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from cloud_nte.game.common.visual import normalized_text
+from cloud_nte.game.common.visual import load_template, normalized_text
 
 PIN_CANCEL = (0.365, 0.69)
 
@@ -58,7 +58,7 @@ def is_new_pin(vision, pixels):
 
 @lru_cache(maxsize=2)
 def _icon(name):
-    return cv2.imread(str(Path(__file__).resolve().parents[1] / "assets" / f"{name}.png"))
+    return load_template(Path(__file__).resolve().parents[1] / "assets" / f"{name}.png", optional=True)
 
 
 def _stations(image):

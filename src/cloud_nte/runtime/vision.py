@@ -27,6 +27,29 @@ def configure_vision_worker(profile):
     cv2.setNumThreads(1 if profile == "low_cpu" else min(2, _ocr_threads(profile)))
 
 
+def try_write_png(path: Path, pixels) -> bool:
+    """Save optional evidence using Python's Unicode file API."""
+    import cv2
+
+    try:
+        ok, encoded = cv2.imencode(".png", pixels)
+        if not ok:
+            return False
+        path.write_bytes(encoded.tobytes())
+        return True
+    except (OSError, cv2.error):
+        return False
+
+
+def video_writer(path: Path, codec: str, fps: float, size: tuple[int, int]):
+    """FFmpeg accepts UTF-8. Windows Media Foundation assumes the system code page."""
+    import cv2
+
+    filename = str(path)
+    backend = cv2.CAP_FFMPEG if os.name == "nt" and not filename.isascii() else cv2.CAP_ANY
+    return cv2.VideoWriter(filename, backend, cv2.VideoWriter_fourcc(*codec), fps, size)
+
+
 def release_unused_working_memory():
     """Return freed native OCR and frame buffers to Linux at an idle task boundary."""
     if sys.platform == "linux":

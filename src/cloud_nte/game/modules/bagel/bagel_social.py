@@ -12,7 +12,7 @@ from statistics import median
 import cv2
 import numpy as np
 
-from cloud_nte.game.common.visual import normalized_text
+from cloud_nte.game.common.visual import load_template, normalized_text
 from cloud_nte.game.modules.bagel.bagel import (
     AUTHOR,
     FOLLOW,
@@ -278,7 +278,8 @@ def invites_help(text):
 
 @lru_cache(maxsize=1)
 def heart_template():
-    return cv2.imread(str(Path(__file__).resolve().parents[2] / "assets" / "bagel_unliked.png"), 0)
+    path = Path(__file__).resolve().parents[2] / "assets" / "bagel_unliked.png"
+    return load_template(path, grayscale=True)
 
 
 def heart_state(pixels):

@@ -24,7 +24,9 @@
 
 ## 目录和环境变量
 
-安装目录的 Tauri 程序和 `engine/` 启动器随安装包更换，运行时不在安装目录写入。默认用户根目录如下。
+Windows 的 EXE 安装器使用 [Tauri 的 NSIS 目录选择页](https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.13.1/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi#L229-L231)。首次交互安装默认选中 `%LOCALAPPDATA%\云异环助手`，可以改到其他可写目录。这里存放桌面程序和 `engine/` 启动器。更改安装位置不会移动运行环境、浏览器或账号数据。
+
+桌面设置支持导入旧数据，暂时没有更改数据或运行目录的选项。要指定位置，请完全退出应用后设置下表中的环境变量，再重新启动。指定新目录不会自动搬迁原文件。默认用户根目录如下。
 
 | 平台 | 默认根目录 |
 | --- | --- |
@@ -42,6 +44,8 @@
 | `CLOUD_NTE_AUTO_UPDATE=0` | 禁用启动时的脚本更新检查，命令行参数 `--no-update` 同效。手动检查和应用更新仍可使用 |
 | `CLOUD_NTE_UPDATE_DOCS_URL`、`CLOUD_NTE_UPDATE_MIRROR` | 沿用原有 ZIP 更新源和镜像配置 |
 | `CLOUD_NTE_DESKTOP_SOURCE` | 仅调试构建可指定源码仓库根目录，默认取当前工作树 |
+
+例如，Windows 用户 `中文名` 的默认根目录通常是 `C:\Users\中文名\AppData\Local\CloudNTE`。浏览器位于 `runtime\assets\chrome-win64\chrome.exe`，模型位于 `runtime\assets\models`，初始数据库位于 `data\cloud-nte.db`，启动日志位于 `data\logs\desktop.log`。若只想把 Python、依赖、应用代码和浏览器缓存放到其他磁盘，可单独设置 `CLOUD_NTE_DESKTOP_RUNTIME`，例如 `D:\CloudNTE\runtime`，保留原有账号目录。首次使用新的运行目录时，应用会重新准备运行环境。
 
 目录覆写使用绝对路径。若旧版把账号数据直接放在 macOS 的 `~/Library/Application Support/CloudNTE`，并用 `CLOUD_NTE_DATA_DIR` 指向这里，桌面版会继续读写该目录，将默认运行环境改放在旁边的 `CloudNTE-runtime`。若旁边的目录也在账号数据内，会再尝试系统缓存目录。自动避让不移动数据库或登录资料。
 
@@ -129,7 +133,7 @@ Linux 保留 Tauri 的内部产品名以沿用 DEB 包名和资源路径。工�
 
 工作流核对宿主文件属性、桌面和开始菜单快捷方式、卸载列表和中英文 MSI 数据库中的产品名。WiX 沿用英文预览版的升级标识，英文安装向导也使用能保存中文名称的代码页。
 
-Windows 构建完成后，工作流在 [GitHub 托管的临时运行器](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)执行 [NSIS 静默安装](https://nsis.sourceforge.io/Docs/Chapter3.html)，选择带空格和中文的安装目录及用户目录。验收启用真实调度器，关闭脚本自动更新，检查 x64 GUI 宿主、首次启动、浏览器与 OCR、版本、预设、静默模式和单实例唤醒。通过不可用的模拟资料目录验证登录任务能出队并在访问网站前写回启动错误。随后关闭窗口，核对数据库仍在且端口已释放。第二次启动用模拟账号导入副本，核对缓存统计、清理预览和登录文件保护。最后使用已安装的解释器、应用和 Chrome 打开本地登录测试页，检查 JPEG 画面、断线重连和取消。测试不连接游戏账号。Actions 摘要列出安装包和各目录的逻辑字节数。
+Windows 构建完成后，工作流在 [GitHub 托管的临时运行器](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)执行 [NSIS 静默安装](https://nsis.sourceforge.io/Docs/Chapter3.html)，选择带空格和中文的安装目录及用户目录。验收启用真实调度器，关闭脚本自动更新，检查 x64 GUI 宿主、首次启动、浏览器与 OCR、版本、预设、静默模式和单实例唤醒。通过不可用的模拟资料目录验证登录任务能出队并在访问网站前写回启动错误。随后关闭窗口，核对数据库仍在且端口已释放。第二次启动用模拟账号导入副本，核对缓存统计、清理预览和登录文件保护。最后使用已安装的解释器、应用和 Chrome 打开本地登录测试页，检查 JPEG 画面、断线重连和取消。在中文路径下加载竞拍和劫案模板、车辆识别与每周奖励模型，回读 PNG 截图及 WebM、MP4 录像。测试不连接游戏账号。Actions 摘要列出安装包和各目录的逻辑字节数。
 
 用户验收时，先在 PowerShell 中运行 `Get-FileHash -Algorithm SHA256 .\Cloud-NTE-<壳版本>-windows-x64.exe`，用实际文件名替换示例名并比对同一 Release 的 `desktop-SHA256SUMS.txt`。安装后先不登录游戏，依次验证首次引导、再次双击唤醒、关窗后托盘仍在线、浏览器打开工作台、安全退出和第二次启动。可在有意开启「登录时静默启动」后注销再登录，核对没有黑框或主窗口弹出。反馈异常时请带上 Windows 和应用版本、最后一个启动步骤及删去个人信息的日志片段。
 

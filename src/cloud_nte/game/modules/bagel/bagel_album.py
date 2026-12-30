@@ -7,6 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from cloud_nte.game.common.visual import load_template
 from cloud_nte.game.modules.bagel.bagel import COMPOSE, crop, open_picker, stop
 from cloud_nte.runtime.browser import TaskError
 
@@ -16,7 +17,7 @@ CENTERS = (0.150, 0.382, 0.614, 0.846)
 
 @lru_cache(maxsize=1)
 def backdrop():
-    return cv2.imread(str(Path(__file__).resolve().parents[2] / "assets" / "bagel_picker_background.png"))
+    return load_template(Path(__file__).resolve().parents[2] / "assets" / "bagel_picker_background.png")
 
 
 def signature(image):

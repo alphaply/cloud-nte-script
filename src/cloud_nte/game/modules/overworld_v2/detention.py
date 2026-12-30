@@ -10,7 +10,7 @@ import cv2
 
 from cloud_nte.game.combat.combat_hud import portrait_state
 from cloud_nte.game.common.minimap import detention_minimap_slice
-from cloud_nte.game.common.visual import normalized_text
+from cloud_nte.game.common.visual import load_template, normalized_text
 from cloud_nte.game.modules.overworld.overworld_navigation import phone_gate, reference
 from cloud_nte.game.modules.overworld_v2.vehicle_control import safe_abort
 from cloud_nte.runtime.browser import TaskError
@@ -31,7 +31,7 @@ FINE_OPTION = ["我想交罚款", "我想交罚款。"]
 @lru_cache(maxsize=1)
 def minimap_stripes():
     path = Path(__file__).resolve().parents[2] / "assets" / "detention_minimap.png"
-    return cv2.imread(str(path))
+    return load_template(path)
 
 
 async def detention_portraits(game, *, allow_courtyard=False):
@@ -41,8 +41,6 @@ async def detention_portraits(game, *, allow_courtyard=False):
         return 0
     count = sum(value is True for value in usable)
     template = minimap_stripes()
-    if template is None:
-        raise TaskError("resource_missing", "缺少拘留所小地图识别素材")
     stripes = cv2.resize(pixels[detention_minimap_slice()], (144, 70), interpolation=cv2.INTER_AREA)
     score = cv2.matchTemplate(stripes, template, cv2.TM_CCOEFF_NORMED).max()
     if not (allow_courtyard and count >= 2) and score < .44:

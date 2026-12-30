@@ -5,7 +5,7 @@ from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 
-from cloud_nte.game.common.visual import TextHit, normalized_text
+from cloud_nte.game.common.visual import TextHit, load_template, normalized_text
 from cloud_nte.game.modules.auction.vision import MIN_SCORE, MONEY_SCORE
 
 # Optional calibrated full tiles from the normalized CN grid, never colour swatches.
@@ -31,14 +31,10 @@ def priced_targets(names, estimate, *, keepsakes=False):
 
 @lru_cache(maxsize=1)
 def target_templates():
-    import cv2
-
     result = {}
     for name, (filename, cells, _) in TARGETS.items():
         path = Path(__file__).with_name(filename)
-        if not path.is_file():
-            continue
-        tile = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+        tile = load_template(path, grayscale=True, optional=True)
         side = cells * 28
         if tile is not None and tile.shape == (side, side) and tile[4:-4, 4:-4].std() >= 18:
             result[name] = tile[4:-4, 4:-4]
@@ -47,12 +43,10 @@ def target_templates():
 
 @lru_cache(maxsize=1)
 def keepsake_templates():
-    import cv2
-
     result = {}
     for name, (filename, cells, _) in KEEPSAKE_TARGETS.items():
         path = Path(__file__).with_name(filename)
-        tile = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+        tile = load_template(path, grayscale=True, optional=True)
         width, height = cells if isinstance(cells, tuple) else (cells, cells)
         # These two files already exclude the 4 px border. Cropping twice
         # displaces the template from the grid origin used by _icons.

@@ -37,7 +37,7 @@ async def test_viewer_round_encodes_outside_the_game_renderer(tmp_path):
         rows = [json.loads(s) for s in (path/"timeline.jsonl").read_text().splitlines()]
         assert rows[0]["video_clock"] == "viewer_cfr_12"
         assert {"frame","keydown","keyup","recording_end"} <= {e["type"] for e in rows}
-        cap = cv2.VideoCapture(str(path/"drive.webm"))
+        cap = cv2.VideoCapture(str(path/"drive.webm"), cv2.CAP_FFMPEG)
         try:
             assert cap.get(cv2.CAP_PROP_FPS) == 12.
             assert cap.read()[0]

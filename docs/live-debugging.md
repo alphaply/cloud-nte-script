@@ -15,7 +15,7 @@
 
 优先使用项目 Compose 环境（`linux/amd64`），沿用账号数据卷，挂载当前仓库的 `src`、`scripts`。无桌面时指定 `CLOUD_NTE_CONTROL_PORT` 并且只向宿主回环地址映射端口，例如 `-e CLOUD_NTE_CONTROL_PORT=18769 -p 127.0.0.1:18769:18769`。容器内运行 `cloud-nte console --data-dir /data --no-open`。**指定端口后服务会在容器内监听所有接口，不要直接暴露到局域网或公网。**
 
-源码默认数据目录为 `.data`，正式安装通常是 `%LOCALAPPDATA%\CloudNTE`，请传实际目录。多账号加 `--account-id`。命令行默认不限时，传 `--seconds 1800` 可限制为 30 分钟，仍受云时长保护。首次运行 `uv sync --extra vision` 安装视觉依赖，之后任选其一：
+源码默认数据目录为 `.data`，Windows 桌面版初始目录为 `%LOCALAPPDATA%\CloudNTE\data`。导入旧数据或设置过环境变量时，请按[桌面版目录说明](desktop-shell.md#目录和环境变量)传入实际包含 `cloud-nte.db` 的目录。多账号加 `--account-id`。命令行默认不限时，传 `--seconds 1800` 可限制为 30 分钟，仍受云时长保护。首次运行 `uv sync --extra vision` 安装视觉依赖，之后任选其一：
 
 ```powershell
 uv run cloud-nte console --data-dir .data
