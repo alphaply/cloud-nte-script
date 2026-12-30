@@ -144,4 +144,4 @@ Windows 构建完成后，工作流在 [GitHub 托管的临时运行器](https:/
 Windows 正式安装包在 Windows 运行器生成。macOS 或 Linux 上可按 [Tauri 跨平台打包指南](https://v2.tauri.app/distribute/windows-installer/)用 `cargo-xwin` 和 NSIS 交叉验证 `.exe`，MSI 与安装运行验证保留在 Windows 上执行。
 
 
-独立测试版从 `main` 手动运行 `desktop-release.yml`，设置 `publish=false` 和 `preview_tag=desktop-v1.0.3-preview.1`（版本号与 `desktop/Cargo.toml` 一致）。下载合并后的 Actions 产物并核对 `desktop-SHA256SUMS.txt`，再从相同构建提交创建同名 GitHub 预发布，明确设置 `--prerelease --latest=false`。此标签以 `desktop-` 开头，避开稳定版的 `v*` 发布触发器。请勿把预发布设为最新稳定版本。
+独立测试版从 `main` 手动运行 `desktop-release.yml`，设置 `publish=false` 和 `preview_tag=desktop-v1.0.4-preview.1`（版本号与 `desktop/Cargo.toml` 一致）。下载合并后的 Actions 产物并核对 `desktop-SHA256SUMS.txt`，再从相同构建提交创建同名 GitHub 预发布，明确设置 `--prerelease --latest=false`。此标签以 `desktop-` 开头，避开稳定版的 `v*` 发布触发器。请勿把预发布设为最新稳定版本。

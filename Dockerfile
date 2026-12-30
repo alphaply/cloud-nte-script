@@ -49,7 +49,7 @@ ENV PLAYWRIGHT_NODEJS_PATH=/opt/playwright/bin/driver-node
 ENV MALLOC_ARENA_MAX=2 OPENBLAS_NUM_THREADS=1
 RUN .venv/bin/playwright --version
 ARG BUILD_SHA=development
-ARG APP_VERSION=1.0.3
+ARG APP_VERSION=1.0.4
 ENV CLOUD_NTE_APP_VERSION=${APP_VERSION} CLOUD_NTE_BUILD_SHA=${BUILD_SHA} PYTHONFAULTHANDLER=1 \
     PATH="/app/.venv/bin:${PATH}"
 LABEL org.opencontainers.image.title="Cloud NTE" \
