@@ -41,6 +41,7 @@ from .vision import (
     large_cruiser_hit,
     patrol_speed_kmh,
     police_driver_meter,
+    road_map_at_max_zoom,
     south_gate_map_fix,
     south_gate_marker_below_arrow,
     stopped_police_meter,
@@ -457,7 +458,11 @@ async def vehicle_map_fix(game):
         def initial_map_fix():
             return _world_map_vehicle_fix(first) if phase == "road" else centered_road_map_fix(first)
 
-        await game.tap(.05, .369, settle=.35)
+        # At 9.1 the saved view was already at maximum zoom. Tapping the
+        # thumb shrank the map and moved a stationary fix by .036. Still
+        # require two stable fresh frames before reading the arrow below.
+        if phase is not None or not (map_zoom_controls(first) and road_map_at_max_zoom(first)):
+            await game.tap(.05, .369, settle=.35)
         previous = None
         recentered = False
         remaining = 7

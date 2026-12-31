@@ -1316,6 +1316,11 @@ def _gate_and_flag_fix(pixels, heading, center=(960, 540)):
     return solutions[0] if len(solutions) == 1 else None
 
 
+def road_map_at_max_zoom(pixels):
+    """At the largest scale the slider thumb spans rows 400–421."""
+    return pixels[410, 95].min() > 200 and pixels[430, 95].max() < 80
+
+
 def centered_road_map_fix(pixels):
     """Register road geometry even when the gate is beyond the visible map."""
     from cloud_nte.game.modules.overworld.overworld_patrol import arrow, direction_marker
@@ -1340,7 +1345,7 @@ def centered_road_map_fix(pixels):
     if paired is not None:
         return paired
     # At maximum zoom the field spans 1033 map pixels. The race flag is at the junction.
-    if pixels[410,95].min() > 200 and pixels[430,95].max() < 80:
+    if road_map_at_max_zoom(pixels):
         hsv = cv2.cvtColor(pixels[75:1030,135:1770], cv2.COLOR_BGR2HSV)
         pink = cv2.inRange(hsv, (145,110,95), (178,255,255))
         pink = cv2.morphologyEx(pink, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))

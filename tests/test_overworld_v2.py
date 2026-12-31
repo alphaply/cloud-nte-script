@@ -6759,6 +6759,28 @@ async def test_patrol_reopens_clipped_map_only_after_a_fresh_zero_meter(monkeypa
     assert game.vehicle_map_opens == (2 if confirmed else 1) and not game.vehicle_map_visible
 
 
+async def test_patrol_keeps_the_saved_zoom_but_waits_for_a_stable_parked_map(monkeypatch):
+    game = _make_fake_game()
+    first = game.current
+    first.pixels[400:422, 95] = 245
+    moving = SimpleNamespace(pixels=first.pixels.copy())
+    moving.pixels[100:920, 220:1500] = 40
+    stable = SimpleNamespace(pixels=first.pixels.copy())
+    game.frame.side_effect = [first, moving, stable, stable]
+    monkeypatch.setattr(vehicle_control.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(vehicle_control, "map_zoom_controls", lambda pixels: True)
+    fix = Mock(return_value=((.813, .251), math.radians(99.)))
+    monkeypatch.setattr(vehicle_control, "_world_map_vehicle_fix", fix)
+
+    point, heading = await vehicle_control.vehicle_map_fix(game)
+    assert point == (.813, .251) and heading == pytest.approx(99.)
+    game.tap.assert_not_awaited()
+    fix.assert_called_once_with(stable.pixels)
+    assert game.frame.await_count == 4
+    assert game.last_parked_world_map[2] is stable
+    assert not game.vehicle_map_visible
+
+
 @pytest.mark.parametrize("zoomed_ok", [True, False])
 async def test_patrol_defers_wide_registration_until_zoom_fails(monkeypatch, zoomed_ok):
     game = _make_fake_game()

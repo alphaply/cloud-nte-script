@@ -426,14 +426,20 @@ async def test_all_camp_legs_release_inputs_on_late_feedback(monkeypatch, leg_in
 
 
 @pytest.mark.parametrize("late", [False, True])
-async def test_bridge_start_keeps_throttle_through_a_trim_only_with_fresh_feedback(monkeypatch, late):
+@pytest.mark.parametrize("number,index,point,heading,speed,aim,desired,key", [
+    (9, 3, (.86038, .30775), 155.4, 2., 163.6, 12., "d"),
+    (17, 14, (.54253, .63193), 19.9, 8., 5.2, 28., "a"),
+    (17, 15, (.54335, .62801), 8.7, 6., 3.5, 28., "a"),
+])
+async def test_climb_keeps_throttle_through_a_trim_only_with_fresh_feedback(
+        monkeypatch, late, number, index, point, heading, speed, aim, desired, key):
     ctl = _camp_controls()
     game = SimpleNamespace(browser=SimpleNamespace(input=ctl), ctx=SimpleNamespace(log=Mock()))
-    car = camp_drive.CampCar(game, None, (.86038, .30775), 155.4)
-    car.waypoint = routes.build_demo_route()[8], 3
-    car.speed = 2.
-    await car.keys(163.6, 12.)
-    assert ctl.held == {"d", "w"}
+    car = camp_drive.CampCar(game, None, point, heading)
+    car.waypoint = routes.build_demo_route()[number-1], index
+    car.speed = speed
+    await car.keys(aim, desired)
+    assert ctl.held == {key, "w"}
     car.turn_until = car.previous - .01
     if late:
         car.previous -= .30
@@ -458,9 +464,36 @@ async def test_bridge_start_keeps_throttle_through_a_trim_only_with_fresh_feedba
     ctl.release.side_effect = release
     monkeypatch.setattr(camp_drive, "driving_sample", sample)
     assert await car.driving_feedback() == ("fresh", False)
-    await car.keys(163.6, 12.)
+    await car.keys(aim, desired)
     assert ctl.held == (set() if late else {"w"})
     assert ctl.release.await_count == int(late)
+
+
+@pytest.mark.parametrize("yaw_rate,keep", [(-32.15, True), (32.15, False), (0., False)])
+async def test_slab_entry_only_keeps_power_as_the_wheels_straighten(yaw_rate, keep):
+    ctl = _camp_controls()
+    car = camp_drive.CampCar(SimpleNamespace(browser=SimpleNamespace(input=ctl)), None,
+                             (.539636, .634952), 33.39)
+    car.waypoint = routes.build_demo_route()[-1], 14
+    car.speed, car.yaw_rate, car.straight_until = 9., yaw_rate, car.previous + 1.
+    ctl.held.update(("a", "w"))
+    await car.keys(3., 12.)
+    assert ctl.held == ({"w"} if keep else set())
+
+
+@pytest.mark.parametrize("point,heading,speed", [
+    ((.543, .628), 25., 8.), ((.553, .621), 358., 9.),
+    ((.550, .626), 19., 7.), ((.541, .623), 0., 18.),
+    (routes.CAMP_SOUTH_RAMP_CREST, 2., 5.),
+])
+async def test_climb_releases_throttle_at_edges_speed_and_crest(point, heading, speed):
+    ctl = _camp_controls()
+    car = camp_drive.CampCar(SimpleNamespace(browser=SimpleNamespace(input=ctl)), None, point, heading)
+    car.waypoint = routes.build_demo_route()[-1], 15
+    car.speed, car.straight_until = speed, car.previous + 1.
+    ctl.held.update(("a", "w"))
+    await car.keys(0., 28.)
+    assert not ctl.held
 
 
 async def test_nas_310b_recheck_misaligned_apron_before_accelerating_and_reject_off_deck(monkeypatch):
@@ -930,6 +963,9 @@ async def test_south_ramp_turn_finishes_on_dirt_and_runs_straight_over_crest(mon
     (17, 9, (.510, .640), 95., 89., 91., 17.),
     (17, 9, (.514, .643), 97., 78., 94., 17.),
     (17, 10, (.516, .643), 53., 78., 94., 17.),
+    (17, 10, (.520, .652), 72., 75., 85., 15.),
+    (17, 13, (.533, .645), 47., 21., 27., 15.),
+    (17, 14, (.5406, .6367), 26., 5., 10., 15.),
     (17, 10, (.535, .619), 51., -1., 15., 23.),
 ])
 async def test_bay_approach_and_south_bend_prepare_before_outer_verge(
@@ -1040,6 +1076,40 @@ async def test_west_fence_avoids_cutting_across_the_dirt_track(monkeypatch, inde
     aim, speed = car.keys.await_args.args
     assert low <= aim <= high and speed <= 14.
     assert car.guarded_steering()
+
+
+async def test_warehouse_reanchors_before_the_bend(monkeypatch):
+    leg = routes.build_demo_route()[15]
+    car = camp_drive.CampCar(SimpleNamespace(), None, leg.points[3], 229.)
+    car.measure = AsyncMock(return_value="10-19")
+    car.relocalize = AsyncMock(side_effect=lambda: setattr(car, "position", (.411, .422)))
+    car.keys = AsyncMock(side_effect=RuntimeError("bend"))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    with pytest.raises(RuntimeError, match="bend"):
+        await camp_drive.drive_leg(car, leg, (), 3, False, 5)
+    car.relocalize.assert_awaited_once()
+    assert car.waypoint == (leg, 4)
+
+
+async def test_warehouse_crosses_16_7_without_chasing_a_guide_behind_the_car(monkeypatch):
+    leg = routes.build_demo_route()[15]
+    car = camp_drive.CampCar(None, None, (.38405, .49689), 167.)
+    car.waypoint = leg, 7
+    car.travel, car.speed, car.previous = .08, 16., 99.86
+    tiles = {key: np.zeros((h, w, 3), np.uint8)
+             for key, (_, _, w, h) in (("map", camp_drive.MINIMAP), ("speed", camp_drive.METER))}
+    car.driving_feedback = AsyncMock(return_value=(SimpleNamespace(tile=tiles.get), False))
+    monkeypatch.setattr(camp_drive, "time", SimpleNamespace(monotonic=lambda: 100.))
+    monkeypatch.setattr(camp_drive, "dashboard_kmh", lambda *_: 16)
+    monkeypatch.setattr(camp_drive, "arrow", lambda *a, **k: 167.)
+    # Consecutive measured samples. The match moved x west even as the
+    # vehicle was travelling southeast. Keep the original .008 radius.
+    guides = leg.points[6:9]
+    assert not camp_drive.passed_bend(car.position, *guides, .008)
+    assert not camp_drive.passed_bend((.38212, .50014), *guides, .008)
+    await car.measure()
+    assert car.position[0] > .38405
+    assert camp_drive.passed_bend(car.position, *guides, .008)
 
 
 @pytest.mark.parametrize("cleared", [False, True])
@@ -1469,8 +1539,11 @@ async def test_parked_approach_does_not_snap_the_vehicle_onto_the_road(monkeypat
 
 
 @pytest.mark.parametrize("number,index,travel,limit", [
+    (2, 5, .01, .22), (2, 8, .105, .22), (3, 1, .146, .22), (3, 2, .19, .22),
     (4, 13, .05, .22), (4, 15, .11, .22), (5, 1, .14, .22), (5, 2, .18, .22),
+    (6, 11, .02, .22), (6, 13, .10, .22), (7, 1, .139, .22), (7, 2, .16, .22),
     (7, 3, .04, .22), (7, 6, .18, .22), (10, 2, .01, .125), (10, 4, .075, .125),
+    (16, 4, .01, .22), (16, 7, .089, .22), (16, 11, .17, .22),
     *((17, i, .1167, .15) for i in (9, 10, 12, 13, 14, 15)),
 ])
 async def test_narrow_approaches_keep_their_stopped_map_anchors(monkeypatch, number, index, travel, limit):
@@ -1496,6 +1569,35 @@ async def test_narrow_approaches_keep_their_stopped_map_anchors(monkeypatch, num
     car.travel = limit
     await car.measure()
     road.assert_called_once()
+
+
+async def test_barracks_get_a_stopped_fix_before_entering_the_narrow_lane(monkeypatch):
+    leg = routes.build_demo_route()[1]
+    car = camp_drive.CampCar(SimpleNamespace(), None, leg.points[4], 275.)
+    car.measure = AsyncMock(return_value="10-19")
+    car.relocalize = AsyncMock(side_effect=lambda: setattr(car, "position", (.171, .857)))
+    car.keys = AsyncMock(side_effect=RuntimeError("west"))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    with pytest.raises(RuntimeError, match="west"):
+        await camp_drive.drive_leg(car, leg, (), 4, False, 5)
+    car.relocalize.assert_awaited_once()
+    assert car.waypoint == (leg, 5)
+
+
+@pytest.mark.parametrize("index,x,y,low,high", [
+    (7, .133, .818, 6., 12.), (8, .134, .795, 4., 10.),
+    (8, .137, .785, -50., -40.), (8, .126, .774, -50., -40.),
+])
+async def test_barracks_clear_the_lamp_then_turn_before_the_crates(monkeypatch, index, x, y, low, high):
+    leg, following = routes.build_demo_route()[1:3]
+    car = camp_drive.CampCar(SimpleNamespace(), None, (x, y), 358.)
+    car.measure = AsyncMock(return_value="10-19")
+    car.keys = AsyncMock(side_effect=RuntimeError("aim"))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    with pytest.raises(RuntimeError, match="aim"):
+        await camp_drive.drive_leg(car, leg, following.points[1:4], index, False, 5)
+    aim, speed = car.keys.await_args.args
+    assert low < aim < high and speed <= 15.
 
 
 async def test_west_fence_uses_one_new_map_before_the_treeline(monkeypatch):
@@ -1524,6 +1626,19 @@ async def test_northeast_approach_begins_left_steer_before_outer_guide(monkeypat
     with pytest.raises(RuntimeError, match="next frame"):
         await camp_drive.drive_leg(car, leg, (), 5, False, 5)
     assert held == {"a"}
+
+
+async def test_northeast_keeps_left_turn_until_the_gear_change(monkeypatch):
+    leg = routes.build_demo_route()[13]
+    car = camp_drive.CampCar(SimpleNamespace(), None, (.608, .440), 322.)
+    car.speed = 19.
+    car.measure = AsyncMock(return_value="10-19")
+    car.keys = AsyncMock(side_effect=RuntimeError("arc"))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    with pytest.raises(RuntimeError, match="arc"):
+        await camp_drive.drive_leg(car, leg, (), 6, False, 5)
+    aim, desired = car.keys.await_args.args
+    assert -52. <= aim <= -40. and desired <= 15.
 
 
 async def test_northeast_reverse_rolls_clear_of_the_rock_before_steering(monkeypatch):
@@ -2444,7 +2559,10 @@ async def test_east_bank_releases_motion_while_saving_bridge_photo(monkeypatch, 
 
 @pytest.mark.parametrize(("number", "index", "position", "heading", "limit"), [
     (6, 10, (.138, .432), 175., 19.),
-    (6, 11, (.142, .505), 146., 19.),
+    (6, 11, (.142, .505), 146., 15.),
+    (6, 12, (.166, .537), 153., 15.),
+    (7, 1, (.200, .585), 114., 15.),
+    (7, 2, (.222, .584), 95., 15.),
     (7, 3, (.242, .554), 44., 19.),
     (7, 5, (.274, .462), 9., 23.),
     (8, 2, (.628, .265), 70., 23.),
@@ -2459,6 +2577,35 @@ async def test_circuit_slows_before_the_fence_bank_and_rubble(monkeypatch, numbe
     with pytest.raises(RuntimeError, match="controlled"):
         await camp_drive.drive_leg(car, leg, (), index, False, 5)
     assert car.keys.await_args.args[1] <= limit
+
+
+async def test_fork_resets_downhill_drift_before_the_turn(monkeypatch):
+    leg = routes.build_demo_route()[5]
+    car = camp_drive.CampCar(SimpleNamespace(), None, leg.points[10], 152.)
+    car.measure = AsyncMock(return_value="10-19")
+    car.relocalize = AsyncMock(side_effect=lambda: setattr(car, "position", (.142, .504)))
+    car.keys = AsyncMock(side_effect=RuntimeError("bend"))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    with pytest.raises(RuntimeError, match="bend"):
+        await camp_drive.drive_leg(car, leg, (), 10, False, 5)
+    car.relocalize.assert_awaited_once()
+    assert car.waypoint == (leg, 11)
+
+
+@pytest.mark.parametrize("index,point,heading,low,high", [
+    (12, (.175, .553), 161., 137., 149.), (13, (.1916, .574), 113.7, 75., 100.),
+])
+async def test_fork_turns_away_from_island_before_handoff(monkeypatch, index, point, heading, low, high):
+    ridge, shallow = routes.build_demo_route()[5:7]
+    car = camp_drive.CampCar(SimpleNamespace(), None, point, heading)
+    car.speed = 21.
+    car.measure = AsyncMock(return_value="20+")
+    car.keys = AsyncMock(side_effect=RuntimeError("turn"))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    with pytest.raises(RuntimeError, match="turn"):
+        await camp_drive.drive_leg(car, ridge, shallow.points[1:4], index, False, 5)
+    aim, speed = car.keys.await_args.args
+    assert low < aim < high and speed <= 15.
 
 
 async def test_hairpin_hands_off_on_outgoing_road_instead_of_circling_back(monkeypatch):
@@ -3543,9 +3690,11 @@ async def test_south_ramp_two_collisions_do_not_count_four_reverse_attempts_as_i
         await camp_drive.drive_leg(car, leg, (), leg.points.index(routes.CAMP_SOUTH_RAMP_CREST), True, 5)
     assert 17. <= aims[0] <= 21. and 12. <= aims[1] <= 17.
     assert [call.kwargs["rock"] for call in retry.await_args_list] == [False, False, True, False]
-    assert [call.kwargs["seconds"] for call in retry.await_args_list] == [1.6, 2.5, 3.5, 2.5]
+    # The first three tries share a single goal on the flat dirt. Only
+    # the second impact increases the ordinary clearance to .017.
+    assert [call.kwargs["seconds"] for call in retry.await_args_list] == pytest.approx([2.7, 2.7, 3.5, 2.5])
     assert [call.kwargs["stop_at"] for call in retry.await_args_list] == pytest.approx(
-        [.630 + .010 * math.cos(math.radians(20.))] * 3 + [.633 + .017 * math.cos(math.radians(354.))])
+        [.645] * 3 + [.633 + .017 * math.cos(math.radians(354.))])
 
 
 @pytest.mark.parametrize(("index", "position", "heading", "low", "high"), [
@@ -3759,7 +3908,7 @@ async def test_south_ramp_steering_and_release_aim_between_broken_edges(monkeypa
     assert camp_drive.south_ramp_lane_x(.603) == routes.CAMP_SOUTH_RAMP_CREST[0]
 
 
-@pytest.mark.parametrize("last_y, passes", [(.633, True), (.630, False), (.623, False)])
+@pytest.mark.parametrize("last_y, passes", [(.646, True), (.642, False), (.633, False), (.623, False)])
 async def test_17_15_pinned_right_wheel_changes_gear_but_keeps_original_clearance(monkeypatch, last_y, passes):
     leg = routes.build_demo_route()[-1]
     car = stalled_car()
@@ -3791,10 +3940,40 @@ async def test_17_15_pinned_right_wheel_changes_gear_but_keeps_original_clearanc
         assert error.value.details["map_pose"]["position"] == car.position
     assert [row["recovery"] for row in car.game.camp_drive_trace] == [
         "直倒", "转向倒车", "摆轮倒车", "换向前移", "转向倒车"]
-    assert all(row["clearance"] == .010 for row in car.game.camp_drive_trace)
+    required = (.645 - .621287) / math.cos(math.radians(357.99))
+    assert all(row["clearance"] == pytest.approx(required) for row in car.game.camp_drive_trace)
     assert len({c.kwargs["stop_at"] for c in retreat.await_args_list}) == 1
     assert retreat.await_args_list[-1].args[1] > 357.99
     release.assert_awaited_once()
+
+
+@pytest.mark.parametrize("index,start,heading,partial,flat", [
+    (15, (.543, .618), 3., (.543, .6285), (.543, .645)),
+    (14, (.539773, .630324), 28.86, (.535886, .63809), (.532, .645)),
+])
+async def test_south_ramp_restarts_only_after_a_stopped_map_on_level_ground(
+        monkeypatch, index, start, heading, partial, flat):
+    leg = routes.build_demo_route()[-1]
+    car = stalled_car()
+    car.waypoint = leg, index
+    car.position, car.heading = start, heading
+    # The first real retreat met the ordinary .010 goal but W produced
+    # zero speed there. At .645 the car crossed in the same direction.
+    stops = iter([partial, flat])
+    retreat = AsyncMock(side_effect=lambda *a, **kw: setattr(car, "position", next(stops)))
+    monkeypatch.setattr(camp_drive, "back_to_clearance", retreat)
+    assert await camp_drive.reverse_past_obstacle(car, leg.points[index], 1, 5, 1) == (2, 2)
+    assert all(call.kwargs["stop_at"] == pytest.approx(.645) and call.args[1] == heading
+               for call in retreat.await_args_list)
+
+
+@pytest.mark.parametrize("point,heading", [
+    ((.543, .618), 22.), ((.533, .618), 14.), ((.553, .618), 346.),
+    ((.535, .630), 29.), ((.551, .630), 335.),
+    ((.543, .602), 0.), ((.543, .648), 0.),
+])
+def test_south_ramp_does_not_extend_a_reverse_towards_the_verge(point, heading):
+    assert camp_drive.south_ramp_retreat(point, heading) == 0.
 
 
 @pytest.mark.parametrize("number,index,point,heading", [
@@ -3870,22 +4049,28 @@ async def test_pinned_wheel_nudge_releases_immediately_on_interruption(code):
 def test_east_bank_does_not_straighten_onto_the_north_verge_early():
     axis = camp_drive.SOUTHEAST_BRIDGE_AXIS
     high = (.865, .692)
-    assert routes.angle_diff_deg(camp_drive.southeast_bridge_course(high), axis) == pytest.approx(-30.)
+    assert routes.angle_diff_deg(camp_drive.southeast_bridge_course(high), axis) == pytest.approx(-42.)
+    course = [camp_drive.southeast_bridge_course(p) % 360. for p in
+              ((.866, .686), (.857, .699), (.850, .705), (.842, .708))]
+    assert 225. < course[0] < 230. < course[1] < 238. < course[2] < 247. < course[3] < 252.
     assert routes.angle_diff_deg(camp_drive.southeast_bridge_course(high, reverse=True), axis) == pytest.approx(20.)
     assert routes.angle_diff_deg(camp_drive.southeast_bridge_course((.838, .700)), axis) == pytest.approx(-20.)
     assert camp_drive.unsafe_bridge_entry((.838, .700), 250.)
 
 
-async def test_north_crates_start_keeps_wheels_left_of_the_drums(monkeypatch):
+@pytest.mark.parametrize("x,y,low,high", [
+    (.105318, .181190, 0., 14.), (.101, .181, 18., 24.), (.104, .174, 10., 15.),
+])
+async def test_north_crates_start_keeps_wheels_left_of_the_drums(monkeypatch, x, y, low, high):
     leg = routes.build_demo_route()[3]
-    car = camp_drive.CampCar(SimpleNamespace(), None, (.105318, .181190), 8.)
+    car = camp_drive.CampCar(SimpleNamespace(), None, (x, y), 8.)
     car.measure = AsyncMock(return_value="zero")
     car.keys = AsyncMock(side_effect=RuntimeError("before the turn"))
     monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
     with pytest.raises(RuntimeError, match="before the turn"):
         await camp_drive.drive_leg(car, leg, (), 6, False, 5)
     aim, speed = car.keys.await_args.args
-    assert 0. < aim < 14. and speed <= 15.
+    assert low < aim < high and speed <= 15.
 
 
 async def test_short_first_reverse_does_not_mask_two_stationary_attempts(monkeypatch):
