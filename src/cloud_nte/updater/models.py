@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from pydantic import BaseModel, Field, HttpUrl, field_validator
 
@@ -95,6 +96,18 @@ class ReleaseInfo(BaseModel):
     notes: str = ""
     requires_python: str = ""
 
+    @property
+    def archive_name(self) -> str:
+        return self.asset_name or urlsplit(self.download_url).path.rsplit("/", 1)[-1]
+
+    def direct_archive_url(self, root: str) -> str:
+        # A release root stores files under <tag>/, never under a nested GitHub URL.
+        name = self.archive_name
+        if any(not part or part in {".", ".."} or "/" in part or "\\" in part
+               for part in (self.tag, name)):
+            return ""
+        return f"{root.rstrip('/')}/{quote(self.tag)}/{quote(name)}"
+
     @field_validator("version", mode="before")
     @classmethod
     def _clean_version(cls, value: str) -> str:
@@ -107,6 +120,17 @@ class ReleaseInfo(BaseModel):
         if text and not text.startswith("v"):
             return f"v{text}"
         return text
+
+
+@dataclass(frozen=True)
+class DownloadSource:
+    """Display metadata only. Custom URLs never go over the desktop pipe."""
+
+    name: str
+    index: int
+    count: int
+    file: str
+    retry_reason: str = ""
 
 
 class RollbackRecord(StrictModel):

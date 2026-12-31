@@ -25,6 +25,7 @@ from cloud_nte.updater.mirrors import (
 )
 from cloud_nte.updater.models import (
     DOCKER_UPDATE_COMMAND,
+    DownloadSource,
     ReleaseInfo,
     RollbackRecord,
     UpdateApplyResponse,
@@ -70,6 +71,7 @@ class UpdaterService:
         self._sync_deps_fn = sync_deps_fn
         self._self_check_fn = self_check_fn
         self.download_progress: Callable[[int, int, int], None] | None = None
+        self.transfer_progress: Callable[[DownloadSource, int, int], None] | None = None
 
     @property
     def mode(self):
@@ -183,8 +185,9 @@ class UpdaterService:
         )
         state = load_update_state(self.state_path)
         state["last_checked_at"] = time.time()
-        if discovery.dynamic_mirrors:
+        if discovery.dynamic_mirrors or discovery.direct_mirrors:
             state["dynamic_mirrors"] = discovery.dynamic_mirrors
+            state["direct_mirrors"] = discovery.direct_mirrors
         if discovery.ok and discovery.release is not None:
             state["last_release"] = discovery.release.model_dump(mode="json")
             state["last_check_error"] = None
@@ -203,9 +206,13 @@ class UpdaterService:
         settings: UpdateSettingsInput | None = None,
         allow_previously_failed: bool = True,
     ) -> UpdateApplyResponse:
+        return self._apply_update(self.load_settings(settings), allow_previously_failed)
+
+    def _apply_update(
+        self, cfg: UpdateSettingsInput, allow_previously_failed: bool, checked_state: dict | None = None,
+    ) -> UpdateApplyResponse:
         mode = self.mode
         current = self.current_version()
-        cfg = self.load_settings(settings)
 
         if mode == "docker":
             return UpdateApplyResponse(
@@ -238,7 +245,7 @@ class UpdaterService:
                         previous_version=current,
                         message=ws.detail or "开发者工作区不满足自动更新条件，已跳过。",
                     )
-                state = load_update_state(self.state_path)
+                state = checked_state if checked_state is not None else load_update_state(self.state_path)
                 dynamic_mirrors = list(state.get("dynamic_mirrors") or [])
                 try:
                     updated, msg, _ = apply_git_update(
@@ -277,7 +284,7 @@ class UpdaterService:
                 )
 
             # Zip track
-            state = self._check_state(cfg)
+            state = checked_state if checked_state is not None else self._check_state(cfg)
             raw_release = state.get("last_release")
             if state.get("last_check_error") or not isinstance(raw_release, dict):
                 return UpdateApplyResponse(
@@ -320,8 +327,10 @@ class UpdaterService:
                         archive_path,
                         custom_mirror=cfg.update_mirror_url,
                         dynamic_mirrors=dynamic_mirrors,
+                        direct_mirrors=state.get("direct_mirrors") or (),
                         client=self._http_client,
                         progress=self.download_progress,
+                        transfer_progress=self.transfer_progress,
                     )
                     apply_zip_archive(
                         self.app_root,
@@ -470,8 +479,9 @@ class UpdaterService:
                     current_version=current,
                 )
 
-        # 6. Check latest version first (fast short timeout).
-        status = self.check_for_update(settings=cfg)
+        # Reuse only this launch's successful discovery, never a cached offline release.
+        checked_state = self._check_state(cfg)
+        status = self._status(cfg, checked_state)
         if status.last_check_error:
             return StartupUpdateOutcome(
                 action="check_failed",
@@ -499,7 +509,7 @@ class UpdaterService:
             )
 
         # 7. Apply update (zip or clean git main).
-        applied = self.apply_update(settings=cfg, allow_previously_failed=False)
+        applied = self._apply_update(cfg, allow_previously_failed=False, checked_state=checked_state)
         if applied.ok and applied.action == "updated":
             return StartupUpdateOutcome(
                 action="updated",

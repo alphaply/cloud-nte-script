@@ -8,6 +8,8 @@ import json
 import sqlite3
 import subprocess
 import sys
+import threading
+import time
 import zipfile
 from pathlib import Path
 
@@ -246,25 +248,21 @@ def test_install_mode_detection_docker_git_zip(tmp_path, monkeypatch):
 
 def test_docs_candidates_default_order_overrides_and_deduplication():
     assert DEFAULT_DOCS_BASES == DOCS_BASES
-    assert _docs_candidate_bases("") == (MIRRORS_URLS, LATEST_URLS)
+    assert _docs_candidate_bases("") == (MIRRORS_URLS, [])
     custom = "https://custom.example/site"
     assert _docs_candidate_bases(custom) == (
         [custom + "/downloads/updater/mirrors.json", *MIRRORS_URLS],
-        [custom + "/downloads/updater/latest.json", *LATEST_URLS],
+        [custom + "/downloads/updater/latest.json"],
     )
     assert _docs_candidate_bases(custom + "/mirrors.json") == (
-        [custom + "/mirrors.json", *MIRRORS_URLS],
-        LATEST_URLS,
+        [custom + "/mirrors.json", *MIRRORS_URLS], [],
     )
-    assert _docs_candidate_bases(custom + "/latest.json") == (
-        MIRRORS_URLS,
-        [custom + "/latest.json", *LATEST_URLS],
-    )
-    assert _docs_candidate_bases(DOCS_BASES[0].rstrip("/")) == (MIRRORS_URLS, LATEST_URLS)
-    assert _docs_candidate_bases(" HTTPS://CLOUDNTE.NETLIFY.APP:443 ") == (MIRRORS_URLS, LATEST_URLS)
-    assert _docs_candidate_bases(DOCS_BASES[1]) == (MIRRORS_URLS[::-1], LATEST_URLS[::-1])
-    assert _docs_candidate_bases(MIRRORS_URLS[1]) == (MIRRORS_URLS[::-1], LATEST_URLS)
-    assert _docs_candidate_bases(LATEST_URLS[1]) == (MIRRORS_URLS, LATEST_URLS[::-1])
+    assert _docs_candidate_bases(custom + "/latest.json") == (MIRRORS_URLS, [custom + "/latest.json"])
+    assert _docs_candidate_bases(DOCS_BASES[0].rstrip("/")) == (MIRRORS_URLS, LATEST_URLS[:1])
+    assert _docs_candidate_bases(" HTTPS://CLOUDNTE.NETLIFY.APP:443 ") == (MIRRORS_URLS, LATEST_URLS[:1])
+    assert _docs_candidate_bases(DOCS_BASES[1]) == (MIRRORS_URLS[::-1], LATEST_URLS[1:])
+    assert _docs_candidate_bases(MIRRORS_URLS[1]) == (MIRRORS_URLS[::-1], [])
+    assert _docs_candidate_bases(LATEST_URLS[1]) == (MIRRORS_URLS, LATEST_URLS[1:])
 
 
 @pytest.mark.parametrize(
@@ -280,7 +278,7 @@ def test_retired_docs_override_falls_back_at_startup_and_in_webui(
     monkeypatch.setenv("CLOUD_NTE_RUNTIME", "docker")
     monkeypatch.setenv("CLOUD_NTE_UPDATE_DOCS_URL", retired)
     monkeypatch.setenv("CLOUD_NTE_UPDATE_MIRROR", "https://mirror.example")
-    assert _docs_candidate_bases(retired) == (MIRRORS_URLS, LATEST_URLS)
+    assert _docs_candidate_bases(retired) == (MIRRORS_URLS, [])
     startup = read_settings_from_sqlite(settings.data_dir)
     assert startup.docs_manifest_url == "" and not startup.auto_update_on_start
     assert startup.update_mirror_url == "https://mirror.example/"
@@ -310,7 +308,7 @@ def test_update_docs_custom_settings_take_precedence_over_environment(
         assert client.get(path).json()["docs_manifest_url"] == startup.docs_manifest_url
 
 
-def test_docs_primary_timeout_falls_back_to_pages_for_both_files():
+def test_docs_primary_timeout_falls_back_to_pages_then_advertised_mirror():
     calls = []
 
     def handler(request):
@@ -320,14 +318,14 @@ def test_docs_primary_timeout_falls_back_to_pages_for_both_files():
             raise httpx.ConnectTimeout("offline")
         if url == MIRRORS_URLS[1]:
             return httpx.Response(200, json={"mirrors": ["https://dynamic.example/"]})
-        if url == LATEST_URLS[1]:
+        if url == "https://dynamic.example/" + GITHUB_LATEST_JSON_URL:
             return httpx.Response(200, json={"version": "1.2.3"})
         pytest.fail(f"Unexpected URL {url}")
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         result = discover_latest_release(client=client)
-    assert calls == MIRRORS_URLS + LATEST_URLS
-    assert result.ok and result.source_url == LATEST_URLS[1]
+    assert calls == MIRRORS_URLS + ["https://dynamic.example/" + GITHUB_LATEST_JSON_URL]
+    assert result.ok and result.source_url == calls[-1]
     assert result.dynamic_mirrors == ["https://dynamic.example/"]
 
 
@@ -354,7 +352,7 @@ def test_both_docs_sites_down_try_github_proxies_then_direct(success):
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         result = discover_latest_release(client=client)
-    assert calls == MIRRORS_URLS + LATEST_URLS + candidates[: candidates.index(target) + 1]
+    assert calls == MIRRORS_URLS + candidates[: candidates.index(target) + 1]
     assert result.ok and result.source_url == target and result.release.version == "1.2.3"
     assert result.mirror_used == (DEFAULT_GITHUB_MIRRORS[0] if success == "mirror" else success)
 
@@ -413,7 +411,6 @@ def test_multi_mirror_failover_and_dynamic_docs_mirrors():
     assert calls == [
         "https://docs.example/downloads/updater/mirrors.json",
         "https://docs.example/downloads/updater/latest.json",
-        *LATEST_URLS,
         "https://dyn-mirror.example/" + GITHUB_LATEST_JSON_URL,
         "https://mirror-1.example/" + GITHUB_LATEST_JSON_URL,
         "https://mirror-2.example/" + GITHUB_LATEST_JSON_URL,
@@ -474,6 +471,165 @@ def test_apply_mirror_prefix_formats():
     assert apply_mirror_prefix("https://mirror.example/", gh) == f"https://mirror.example/{gh}"
     assert apply_mirror_prefix("https://mirror.example", gh) == f"https://mirror.example/{gh}"
     assert apply_mirror_prefix("https://p.example/?url={url}", gh) == f"https://p.example/?url={gh}"
+
+
+def test_startup_reuses_one_live_manifest_and_direct_root(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLOUD_NTE_RUNTIME", "zip")
+    monkeypatch.delenv("CLOUD_NTE_UPDATED_REEXEC", raising=False)
+    monkeypatch.delenv("CLOUD_NTE_APP_VERSION", raising=False)
+    install = _make_fake_project(tmp_path / "old", version="1.0.1")
+    new = _make_fake_project(tmp_path / "new", version="1.0.2")
+    bundle = _load_packager().build_release_bundle(new, tmp_path / "out", tag="v1.0.2")
+    root = "https://assets.example/releases/"
+    archive = root + "v1.0.2/" + bundle.asset_name
+    calls, reports = [], []
+
+    def handle(request):
+        url = str(request.url)
+        if request.headers.get("Range"):
+            return httpx.Response(206, content=b"PK") if url == archive else httpx.Response(416)
+        calls.append(url)
+        if url == MIRRORS_URLS[0]:
+            return httpx.Response(200, json={
+                "mirrors": ["https://proxy.example/"],
+                "direct_mirrors": [
+                    {"url": root, "enabled": False}, "file:///bad", "https://x@y.invalid/",
+                    "https://invalid.example/{url}", root.rstrip("/"), {"url": root},
+                ],
+            })
+        if url == root + "latest.json":
+            return httpx.Response(200, json=bundle.latest_manifest)
+        if url == archive:
+            return httpx.Response(200, content=bundle.zip_path.read_bytes())
+        pytest.fail(f"Unexpected request {url}")
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        service = UpdaterService(install, http_client=client, sync_deps_fn=lambda _: True,
+                                 self_check_fn=lambda _: (True, "ok"))
+        service.transfer_progress = lambda *args: reports.append(args)
+        outcome = service.run_startup_update()
+    assert outcome.action == "updated" and outcome.needs_reexec
+    assert calls == [MIRRORS_URLS[0], root + "latest.json", archive]
+    state = load_update_state(service.state_path)
+    assert state["direct_mirrors"] == [root] and state["dynamic_mirrors"] == ["https://proxy.example/"]
+    assert state["pending_version"] == "1.0.2"
+    source, received, size = reports[-1]
+    assert source.index == 1 and source.name == "直连源" and source.file == bundle.asset_name
+    assert received == size == bundle.zip_path.stat().st_size
+
+
+def archive_release(data, **kwargs):
+    fields = dict(version="2", tag="v2", download_url="https://github.com/org/repo/download/v2/x.zip",
+                  sha256=hashlib.sha256(data).hexdigest(), size=len(data))
+    return ReleaseInfo(**{**fields, **kwargs})
+
+
+def test_range_requests_overlap_and_rank_first_bytes_before_full_download(tmp_path):
+    archive = b"PK" * 20000
+    barrier = threading.Barrier(3, timeout=3)
+    full, probes = [], []
+
+    def handler(request):
+        host = request.url.host
+        if request.headers.get("Range"):
+            assert request.headers["Range"] == "bytes=0-16383"
+            probes.append(host)
+            barrier.wait()
+            if host == "github.com":
+                return httpx.Response(416)
+            if host == "slow.example":
+                time.sleep(.045)
+                return httpx.Response(200, content=archive)  # ignores Range
+            return httpx.Response(206, content=archive[:16384])
+        full.append(host)
+        return httpx.Response(200, content=archive)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        result = download_release_archive(
+            archive_release(archive), tmp_path / "ok.zip", client=client,
+            builtin_mirrors=["https://slow.example/", "https://fast.example/"],
+        )
+    assert set(probes) == {"slow.example", "fast.example", "github.com"}
+    assert full == ["fast.example"] and result.path.read_bytes() == archive
+
+
+@pytest.mark.parametrize("failure", ["none", "slow", "timeout", "corrupt", "range_unsupported"])
+def test_custom_mirror_first_and_failed_attempts_start_over(tmp_path, monkeypatch, failure):
+    from types import SimpleNamespace
+
+    from cloud_nte.updater import mirrors
+
+    now = 0.
+    full, reports, probes = [], [], []
+    data = b"PK" * 4096
+    monkeypatch.setattr(mirrors, "time", SimpleNamespace(monotonic=lambda: now))
+
+    class Trickle(httpx.SyncByteStream):
+        def __iter__(self):
+            nonlocal now
+            if failure == "timeout":
+                now += 5.1
+                yield data
+            else:
+                for _ in range(5):
+                    now += 1.
+                    yield b"x"
+            pytest.fail("the slow response must be abandoned")
+
+    def handler(request):
+        host = request.url.host
+        if request.headers.get("Range"):
+            probes.append(host)
+            assert host != "custom.example" and full == ["custom.example"]
+            if host == "github.com" or failure == "range_unsupported":
+                return httpx.Response(416)
+            return httpx.Response(206, content=b"PK")
+        full.append(host)
+        if host == "custom.example":
+            assert not probes
+            if failure in {"timeout", "slow"}:
+                assert request.extensions["timeout"]["read"] <= 5
+                return httpx.Response(200, stream=Trickle())
+            if failure in {"corrupt", "range_unsupported"}:
+                return httpx.Response(200, content=b"bad")
+        return httpx.Response(200, content=data)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        result = download_release_archive(
+            archive_release(data), tmp_path / "test.zip", client=client,
+            custom_mirror="https://custom.example/private/",
+            builtin_mirrors=["https://backup.example/", "https://custom.example/private/"],
+            transfer_progress=lambda *args: reports.append(args),
+        )
+    assert result.path.read_bytes() == data and not list(tmp_path.glob(".dl-*"))
+    assert reports[0][0].name == "自定义镜像" and "private" not in str(reports)
+    if failure == "none":
+        assert not probes and full == ["custom.example"]
+    else:
+        assert full == ["custom.example", "backup.example"]
+        source, done, size = reports[-1]
+        assert (source.index, source.count, done, size) == (2, 3, len(data), len(data))
+        assert source.retry_reason == {"slow": "速度过低", "timeout": "连接超时"}.get(failure, "校验失败")
+        assert (source, 0, size) in reports
+
+
+def test_direct_mirrors_keep_release_paths_separate_from_github_proxies(tmp_path):
+    root = "https://assets.example/root"
+    release = archive_release(b"zip", download_url="", asset_name="cloud file.zip")
+    assert release.direct_archive_url(root) == root + "/v2/cloud%20file.zip"
+    assert not archive_release(b"zip", asset_name="../outside").direct_archive_url(root)
+    calls = []
+
+    def handle(request):
+        calls.append(str(request.url))
+        return httpx.Response(200, content=b"zip")
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        download_release_archive(release, tmp_path / "test.zip", direct_mirrors=[root], client=client)
+        other = archive_release(b"zip", download_url="https://other.example/x.zip", size=0)
+        download_release_archive(other, tmp_path / "test.zip", custom_mirror="https://proxy.example/",
+                                 client=client)
+    assert calls == [root + "/v2/cloud%20file.zip", "https://other.example/x.zip"]
 
 
 # ---------------------------------------------------------------------------

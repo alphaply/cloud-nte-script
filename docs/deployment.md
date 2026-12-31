@@ -114,7 +114,19 @@ Windows 双击 `Start-CloudNTE.cmd`，macOS 双击 `Start.command`，Linux 双�
 
 默认先访问 [Netlify 主站](https://cloudnte.netlify.app/)，失败后尝试 [GitHub Pages 备用站](https://alphaply.github.io/cloud-nte-docs/)。在「系统设置 → 在线资源」可调整目录来源和顺序。升级时只移除已退役的分发地址，保留其他来源、代理和自动同步设置。移除后没有可用条目时恢复双站默认值。两站离线时仍保留上次同步的本地目录。
 
-自动更新分别按主备顺序读取 `downloads/updater/mirrors.json` 和 `downloads/updater/latest.json`。在「系统设置 → 自动更新」填写自定义清单地址可优先使用指定站点根地址或单个 JSON 文件。留空时读取 `CLOUD_NTE_UPDATE_DOCS_URL`，已退役的地址按留空处理。未取得版本清单时，更新器依次尝试可用的 GitHub 加速节点、GitHub Release 直连和 GitHub API。
+自动更新按主备顺序读取 `downloads/updater/mirrors.json`。两个默认文档站只提供镜像列表。「系统设置 → 自动更新」可指定自定义站点根地址或单个 JSON 文件。留空时读取 `CLOUD_NTE_UPDATE_DOCS_URL`，已退役的地址按留空处理。自定义站点仍可提供 `downloads/updater/latest.json`。其后依次尝试直连发布根目录的 `latest.json`、GitHub 加速节点、GitHub Release 和 GitHub API。启动时检查和安装共用当次有效清单，离线时只显示缓存版本。
+
+镜像列表保留 `mirrors` 中的 GitHub 反代前缀或 `{url}` 模板。可选的 `direct_mirrors` 只填发布根地址，例如单独的 R2 自定义域名。两组都支持字符串和带有 `url`、`enabled` 的对象。示例中的域名仅用于说明路径。
+
+```json
+{
+  "schema_version": 1,
+  "mirrors": ["https://proxy.example.org/"],
+  "direct_mirrors": ["https://assets.example.org/releases/"]
+}
+```
+
+直连源需提供 `/releases/latest.json` 和 `/releases/v1.0.4/cloud-nte-script-v1.0.4-prebuilt.zip` 这样的路径。清单沿用 Release 的文件名和 SHA-256。用户手动指定的 GitHub 镜像优先，自动源并发请求 ZIP 开头的小段数据并按响应速度排序。首字节超时或持续低于 64 KiB/s 时尝试下一来源，每次从头接收并校验完整 ZIP。直连源不参与 Git 拉取，在线目录的 `downloads/manifest.json` 无需改动。
 
 ## Docker Compose
 
