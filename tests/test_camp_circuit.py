@@ -177,6 +177,26 @@ def test_west_inner_low_entrance_stays_west_of_the_six_eight_rock():
         assert target[0] < point[0]
 
 
+@pytest.mark.parametrize("index,point,heading,can_nudge", [
+    (13, (.192997, .553376), 123.41, False),
+    (10, (.136, .452), 183., True),
+])
+async def test_ridge_does_not_repeat_a_failed_rock_off_the_road(
+        monkeypatch, index, point, heading, can_nudge):
+    leg = routes.build_demo_route()[5]
+    car = camp_drive.CampCar(SimpleNamespace(ctx=SimpleNamespace(log=Mock())), None, point, heading)
+    car.waypoint = leg, index
+    reverse, nudge = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(camp_drive, "back_to_clearance", reverse)
+    monkeypatch.setattr(camp_drive, "pull_forward_from_reverse", nudge)
+    monkeypatch.setattr(camp_drive, "fail_parked_leg", AsyncMock(side_effect=RuntimeError("parked")))
+    with pytest.raises(RuntimeError, match="parked"):
+        await camp_drive.reverse_past_obstacle(car, leg.points[index], 1, 5, 1)
+    assert [c.kwargs["rock"] for c in reverse.await_args_list] == (
+        [False, False, True, False] if can_nudge else [False, False, True])
+    assert nudge.await_count == int(can_nudge)
+
+
 @pytest.mark.parametrize("point", [(.259273324, .438230324)])
 def test_parked_map_jump_rejoins_only_the_recent_road_window(point):
     leg = routes.build_demo_route()[6]
@@ -1541,7 +1561,8 @@ async def test_parked_approach_does_not_snap_the_vehicle_onto_the_road(monkeypat
 @pytest.mark.parametrize("number,index,travel,limit", [
     (2, 5, .01, .22), (2, 8, .105, .22), (3, 1, .146, .22), (3, 2, .19, .22),
     (4, 13, .05, .22), (4, 15, .11, .22), (5, 1, .14, .22), (5, 2, .18, .22),
-    (6, 11, .02, .22), (6, 13, .10, .22), (7, 1, .139, .22), (7, 2, .16, .22),
+    (6, 9, .01, .26), (6, 10, .05, .26), (6, 11, .08, .26), (6, 13, .17, .26),
+    (7, 1, .19, .26), (7, 2, .24, .26),
     (7, 3, .04, .22), (7, 6, .18, .22), (10, 2, .01, .125), (10, 4, .075, .125),
     (16, 4, .01, .22), (16, 7, .089, .22), (16, 11, .17, .22),
     *((17, i, .1167, .15) for i in (9, 10, 12, 13, 14, 15)),
@@ -1586,7 +1607,7 @@ async def test_barracks_get_a_stopped_fix_before_entering_the_narrow_lane(monkey
 
 @pytest.mark.parametrize("index,x,y,low,high", [
     (7, .133, .818, 6., 12.), (8, .134, .795, 4., 10.),
-    (8, .137, .785, -50., -40.), (8, .126, .774, -50., -40.),
+    (8, .137, .785, -60., -52.), (8, .126, .774, -68., -62.),
 ])
 async def test_barracks_clear_the_lamp_then_turn_before_the_crates(monkeypatch, index, x, y, low, high):
     leg, following = routes.build_demo_route()[1:3]
@@ -1597,7 +1618,7 @@ async def test_barracks_clear_the_lamp_then_turn_before_the_crates(monkeypatch, 
     with pytest.raises(RuntimeError, match="aim"):
         await camp_drive.drive_leg(car, leg, following.points[1:4], index, False, 5)
     aim, speed = car.keys.await_args.args
-    assert low < aim < high and speed <= 15.
+    assert low < aim < high and speed <= 12.
 
 
 async def test_west_fence_uses_one_new_map_before_the_treeline(monkeypatch):
@@ -2558,7 +2579,7 @@ async def test_east_bank_releases_motion_while_saving_bridge_photo(monkeypatch, 
 
 
 @pytest.mark.parametrize(("number", "index", "position", "heading", "limit"), [
-    (6, 10, (.138, .432), 175., 19.),
+    (6, 10, (.138, .432), 175., 13.),
     (6, 11, (.142, .505), 146., 15.),
     (6, 12, (.166, .537), 153., 15.),
     (7, 1, (.200, .585), 114., 15.),
@@ -2579,17 +2600,40 @@ async def test_circuit_slows_before_the_fence_bank_and_rubble(monkeypatch, numbe
     assert car.keys.await_args.args[1] <= limit
 
 
-async def test_fork_resets_downhill_drift_before_the_turn(monkeypatch):
+async def test_fork_resets_downhill_drift_at_the_crates_before_the_bank(monkeypatch):
     leg = routes.build_demo_route()[5]
-    car = camp_drive.CampCar(SimpleNamespace(), None, leg.points[10], 152.)
+    car = camp_drive.CampCar(SimpleNamespace(), None, (.13437, .41034), 174.)
     car.measure = AsyncMock(return_value="10-19")
-    car.relocalize = AsyncMock(side_effect=lambda: setattr(car, "position", (.142, .504)))
+    car.relocalize = AsyncMock(side_effect=lambda: setattr(car, "position", (.141, .420)))
     car.keys = AsyncMock(side_effect=RuntimeError("bend"))
     monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
     with pytest.raises(RuntimeError, match="bend"):
-        await camp_drive.drive_leg(car, leg, (), 10, False, 5)
+        await camp_drive.drive_leg(car, leg, (), 8, False, 5)
     car.relocalize.assert_awaited_once()
-    assert car.waypoint == (leg, 11)
+    assert car.waypoint == (leg, 9)
+    assert 180. < car.keys.await_args.args[0] < 196.
+
+
+@pytest.mark.parametrize("index,point,low,high", [
+    (8, (.1411, .3946), 181., 190.),
+    (9, (.135, .4179), 179., 184.),
+    (10, (.144, .4451), 190., 197.),
+    (10, (.1378, .4683), 182., 192.),
+    (10, (.134, .481), 179., 183.),
+    (11, (.135, .495), 130., 155.),
+])
+async def test_west_ridge_drives_down_the_dirt_before_turning_east(monkeypatch, index, point, low, high):
+    leg = routes.build_demo_route()[5]
+    car = camp_drive.CampCar(SimpleNamespace(), None, point, 174.)
+    car.measure = AsyncMock(return_value="10-19")
+    car.relocalize = AsyncMock()
+    car.keys = AsyncMock(side_effect=RuntimeError("ridge"))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", AsyncMock())
+    with pytest.raises(RuntimeError, match="ridge"):
+        await camp_drive.drive_leg(car, leg, (), index, False, 5)
+    aim, speed = car.keys.await_args.args
+    assert low < aim % 360. < high and speed <= 15.
+    car.relocalize.assert_not_awaited()
 
 
 @pytest.mark.parametrize("index,point,heading,low,high", [

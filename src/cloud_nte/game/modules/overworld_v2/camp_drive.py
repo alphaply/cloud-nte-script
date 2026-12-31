@@ -98,8 +98,8 @@ ROAD_ANCHORS = {
     3: ((1, 2, .220), (6, 8, .105), (9, 9, .065)),
     4: ((6, 7, .090), (13, 15, .220)),
     5: ((1, 2, .220),),
-    6: ((1, 3, .060), (11, 13, .220)),
-    7: ((1, 6, .220),),
+    6: ((1, 3, .060), (9, 13, .260)),
+    7: ((1, 2, .260), (3, 6, .220)),
     10: ((2, 4, .125),),
     12: ((9, 11, .050),),
     14: ((3, 7, .095),),
@@ -1183,9 +1183,9 @@ async def reverse_past_obstacle(car, target, used, limit, strikes, *, south_rock
             stop_at = car.position[axis] - forward[axis] * min(clearance, clearance - backed)
         if (rock and stationary >= 3 and waypoint and waypoint[0].index == 6
                 and distance(origin, car.position) < .003
-                and abs(angle_diff_deg(nose, bearing_deg(origin, target))) > 75.):
-            # A car on its side stayed on the identical map pixel through
-            # straight, steered and rocking attempts. Preserve partial retreats.
+                and wheel_release_turn(*waypoint, car.position, car.heading) is None):
+            # A rolled car at 6.13 reported 123° on the map. With no
+            # movement and no safe line for a gear change, stop here.
             leg, index = car.waypoint
             await fail_parked_leg(car, leg, index, "连续倒车和左右摆动后，停车地图仍未确认位移")
         if used >= limit:
@@ -1715,7 +1715,7 @@ async def drive_leg(car, leg, following, first, final, retries):
                     await game.browser.input.release()
                     await _brake_to_rest(game, "Space")
                     car.reset_clock()
-            elif (leg.index, index) in ((2, 4), (6, 10), (7, 2), (16, 3)):
+            elif (leg.index, index) in ((2, 4), (6, 8), (7, 2), (16, 3)):
                 # Reset drift before the lamp, fork, trees and warehouse.
                 # At 16.7 the road match jumped left just as the car passed
                 # the guide, sending it back north into the opposite wall.
@@ -2197,7 +2197,7 @@ async def drive_leg(car, leg, following, first, final, retries):
             if point[1] - car.advance > .792:
                 aim = bearing_deg(point, (.137, point[1] - .024))
             elif point[1] > .754 and point[0] > .116:
-                aim = bearing_deg(point, (.104, .752))
+                aim = bearing_deg(point, (.105, .764))
         if west_fence and 6 <= index <= 9 and .442 <= point[1] <= .530:
             # Chasing 16.7 from x=.372 aimed at 137° and swung across
             # the dirt track into the fence rubble. Ease back along the
@@ -2225,6 +2225,12 @@ async def drive_leg(car, leg, following, first, final, retries):
             projected_x = point[0] - car.advance - min(.006, .28 * car.speed * CAMP_UNITS_PER_KMH_SECOND)
             west = 270. + max(0., min(7., 1000. * (point[1] - .210)))
             aim = min(west, max(218., 236. + (projected_x - .203) * 2400.))
+        if leg.index == 6 and 8 <= index <= 11 and .378 <= point[1] < .486 - car.advance:
+            # Two westward road matches at the crates steered the car
+            # east over the lip at 6.10. Stay on the dirt to the foot of
+            # the slope before looking ahead to the turn towards 6.11.
+            lane = bearing_deg(point, (leg.points[10][0], max(.470, point[1] + .030)))
+            aim = 180. + max(-16., min(16., angle_diff_deg(lane, 180.)))
         if stone_corner and index == 5:
             # The outer guide clears the rubble. If the nose already runs wide
             # of the approach, blend towards the next guide before the grass
@@ -2378,16 +2384,16 @@ async def drive_leg(car, leg, following, first, final, retries):
             desired = 19. if index <= 4 else 15.
         elif target == CAMP_NORTHWEST_EXIT:
             desired = 15.
+        elif leg.index == 6 and 8 <= index <= 10:
+            desired = 13.
         elif ridge_bend:
             # Keep the cap past the fallen trunks. Accelerating at 6.8
             # while still on the bank previously rolled the car.
             desired = 14. if index < 4 else 16.
         elif (leg.index == 6 and index >= 11) or (leg.index == 7 and index <= 2):
             desired = 15.
-        elif leg.index == 6 or (leg.index == 7 and index <= 8):
-            # The downhill continues into the fork by the fence. Accelerating
-            # at 6.10 carried the car across the bend and onto the east bank.
-            desired = 19. if leg.index == 6 or index <= 3 else 23.
+        elif leg.index == 7 and index <= 8:
+            desired = 19. if index == 3 else 23.
         elif leg.index == 8:
             desired = 23.
         elif west_fence:
@@ -2413,7 +2419,7 @@ async def drive_leg(car, leg, following, first, final, retries):
             # car ricocheted into the wall before it could finish the bend.
             desired = 24. if index == 1 else 18.
         elif southwest_exit:
-            desired = 15.
+            desired = 12. if leg.index == 2 else 15.
         elif southwest_barracks:
             desired = 22. if index == 4 else 17.
         elif southwest_fork:
