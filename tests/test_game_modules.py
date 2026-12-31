@@ -68,6 +68,30 @@ async def test_frame_roi_reuse_and_coordinates_return_to_full_video():
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize(("width", "height"), [(1920, 1080), (1280, 720)])
+async def test_phone_row_centers_are_absolute_and_from_one_capture(width, height):
+    from cloud_nte.game.modules.gifts import gifts
+
+    game = object.__new__(VisualGame)
+    frame = GameFrame(np.zeros((height, width, 3), np.uint8), b"", width, height, 0)
+    game.frame = AsyncMock(return_value=frame)
+    game.ctx = SimpleNamespace(emit=Mock())
+    game.browser = SimpleNamespace(frames=SimpleNamespace(last_latency_ms=1))
+
+    def read(_, roi):
+        x, y, w, h = roi
+        assert (w, h) == (int(width * .24), int(height * .05))
+        return {"texts": ["集市", "霸遇", "编队"], "scores": [.84, .78, .92], "latency_ms": 1,
+                "boxes": [[(width * cx - x + dx, height * .771 - y + dy)
+                           for dx, dy in [(-7, -4), (7, -4), (7, 4), (-7, 4)]]
+                          for cx in [.75, .813, .88]]}
+
+    game.vision = SimpleNamespace(text=read)
+    entry = await gifts.wait_phone_entry(game)
+    assert (entry.x, entry.y) == pytest.approx((.813, .771))
+    game.frame.assert_awaited_once_with(fresh=True)
+
+
 @pytest.mark.parametrize("name", ["map_phone", "minimap_bookshop"])
 async def test_fountain_route_can_reject_two_matching_landmarks(name):
     template = load_template(Path("src/cloud_nte/game/assets") / f"{name}.png")

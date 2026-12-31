@@ -14,6 +14,108 @@ from cloud_nte.planning.routine import GiftTarget, RoutineConfig
 from cloud_nte.runtime.browser import TaskError
 
 
+def label(text, x=.811, y=.771, score=.96):
+    return TextHit(text, score, x, y, .024, .02)
+
+
+def phone_game(*rows):
+    return SimpleNamespace(
+        phone=AsyncMock(), tap=AsyncMock(), find=AsyncMock(return_value=None),
+        texts=AsyncMock(side_effect=rows), wait_text=AsyncMock(), click_text=AsyncMock(),
+    )
+
+
+@pytest.mark.parametrize("entry", [label("羁 遇"), label("霸遇", .78, score=.75),
+                                   label("霸遇", .84, score=.75)])
+async def test_phone_gift_entry_uses_ocr_center_and_checks_destination(entry):
+    row = [label("编队", .88, entry.y+.015, .75), entry, label("集市", .747, entry.y-.015, .75)]
+    if "羁" in entry.text:
+        row = [label("霸遇"), entry]
+    game = phone_game(row)
+    await gifts.open_gifts(game)
+    game.phone.assert_awaited_once()
+    game.texts.assert_awaited_once_with((.72, .747, .24, .05), fresh=True)
+    game.tap.assert_awaited_once_with(entry.x, entry.y, settle=1.5)
+    assert [c.args[0] for c in game.wait_text.await_args_list] == ["好感度", "角色喜爱"]
+    game.click_text.assert_awaited_once_with("赠礼", (.74, .06, .12, .09))
+
+
+@pytest.mark.parametrize("case", [
+    "no_left", "no_right", "reversed", "wrong_left_row", "wrong_right_row", "outside_left",
+    "outside_right", "low_center", "low_left", "low_right", "duplicate", "duplicate_exact",
+    "exact_low", "one_character", "similar", "substring", "different_page", "intervening",
+])
+async def test_unconfirmed_phone_row_uses_one_deadline_and_never_taps(monkeypatch, case):
+    row = [label("集市", .75), label("霸遇"), label("编队", .88)]
+    if case == "no_left":
+        row.pop(0)
+    elif case == "no_right":
+        row.pop()
+    elif case == "reversed":
+        row = [label("集市", .87), row[1], label("编队", .75)]
+    elif case.startswith("wrong"):
+        i = 0 if "left" in case else 2
+        row[i] = label(row[i].text, row[i].x, .787)
+    elif case.startswith("outside"):
+        row[1] = label("霸遇", .779 if "left" in case else .841)
+    elif case.startswith("low"):
+        i = ["low_left", "low_center", "low_right"].index(case)
+        row[i] = label(row[i].text, row[i].x, score=.749)
+    elif case == "duplicate":
+        row.append(label("霸遇", .82))
+    elif case == "duplicate_exact":
+        row = [label("羁遇"), label("羁遇", .82)]
+    elif case == "exact_low":
+        row[1] = label("羁遇", score=.74)
+    elif case == "different_page":
+        row = [label("背包"), label("霸遇")]
+    elif case == "intervening":
+        row.append(label("活动", .795))
+    else:
+        row[1] = label({"one_character": "遇", "similar": "羁通", "substring": "霸遇入口"}[case])
+    now = 0
+
+    async def sleep(delay):
+        nonlocal now
+        now += delay
+
+    monkeypatch.setattr(gifts, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(gifts, "asyncio", SimpleNamespace(sleep=sleep))
+    game = phone_game()
+    game.ctx = SimpleNamespace(ocr_profile="low_cpu")
+    game.texts = AsyncMock(return_value=[*row, label("不应出现在详情中的无关文字", .93)])
+    with pytest.raises(TaskError) as error:
+        await gifts.open_gifts(game)
+    assert now == 35 and error.value.code == "game_page_not_recognized"
+    assert error.value.details["expected_text"] == "羁遇"
+    assert "不应出现" not in str(error.value.details)
+    assert error.value.details["entry_row"][0]["score"] == row[0].score
+    game.tap.assert_not_awaited()
+    game.click_text.assert_not_awaited()
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+async def test_gift_retry_requires_a_new_complete_row(monkeypatch, confirmed):
+    monkeypatch.setattr(gifts, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    second = [label("集市", .751), label("霸遇", .819)]
+    if confirmed:
+        second.append(label("编队", .881))
+    game = phone_game([label("霸遇")], [label("羁遇")], second)
+    timeout = TaskError("game_page_not_recognized", "好感度")
+    game.wait_text.side_effect = [timeout, True, True]
+    if confirmed:
+        await gifts.open_gifts(game)
+        assert [call.args[0] for call in game.tap.await_args_list] == [.811, .819]
+    else:
+        with pytest.raises(TaskError) as err:
+            await gifts.open_gifts(game)
+        assert err.value is timeout
+        assert [h["text"] for h in timeout.details["entry_row"]] == ["集市", "霸遇"]
+        game.tap.assert_awaited_once()
+        game.click_text.assert_not_awaited()
+    assert game.texts.await_count == 3
+
+
 @pytest.mark.parametrize("case", ["reuse", "reserve", "lost", "drift", "batch", "stock", "rare"])
 async def test_three_gifts_only_rescan_on_invalid_selection(monkeypatch, case):
     from cloud_nte.game.modules.gifts import gift_batch

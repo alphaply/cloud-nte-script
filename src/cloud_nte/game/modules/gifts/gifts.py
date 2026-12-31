@@ -20,8 +20,8 @@ from cloud_nte.game.common.visual import (
 from cloud_nte.runtime.browser import TaskError
 
 NAME = (0.51, 0.13, 0.27, 0.105)
-# Reading the whole phone row keeps OCR from misreading an isolated 羁 as 霸.
-ENTRY = (0.72, 0.73, 0.24, 0.09)
+# Keep the phone labels together, without the icons above them.
+ENTRY = (0.72, 0.747, 0.24, 0.05)
 SELECTED_INFO = (0.526, 0.669, 0.335, 0.04)
 SEND = (0.59, 0.762, 0.13, 0.06)
 LIKES = (0.6, 0.27, 0.25, 0.07)
@@ -157,19 +157,72 @@ async def read_portrait(game, wanted, previous=None):
     return None
 
 
+def phone_entry(hits):
+    """Read one label row after phone() has confirmed the menu."""
+    exact = [h for h in hits if normalized_text(h.text) == "羁遇" and h.score >= .75]
+    if exact:
+        return exact[0] if len(exact) == 1 else None
+
+    # On the NAS stream 羁 was read as 霸. Check both neighbours in this capture.
+    candidates = [h for h in hits if normalized_text(h.text) == "霸遇"]
+    if len(candidates) != 1:
+        return None
+    entry = candidates[0]
+    if not (.78 <= entry.x <= .84 and entry.score >= .75):
+        return None
+    row = [h for h in hits if entry.y - .015 <= h.y <= entry.y + .015]
+    left = max((h for h in row if h.x < entry.x), key=lambda h: h.x, default=None)
+    right = min((h for h in row if h.x > entry.x), key=lambda h: h.x, default=None)
+    if (left and right and min(left.score, right.score) >= .75
+            and normalized_text(left.text) == "集市" and normalized_text(right.text) == "编队"):
+        return entry
+    return None
+
+
+def entry_summary(hits):
+    return [
+        {"text": normalized_text(h.text), "score": round(h.score, 3),
+         "x": round(h.x, 4), "y": round(h.y, 4)}
+        for h in hits if normalized_text(h.text) in {"集市", "羁遇", "霸遇", "编队"}
+        or (.78 <= h.x <= .84 and len(h.text) <= 4)
+    ][:6]
+
+
+async def wait_phone_entry(game):
+    timeout = 35 if low_cpu(game) else 20
+    deadline = time.monotonic() + timeout
+    misses = 0
+    hits = []
+    while time.monotonic() < deadline:
+        hits = await game.texts(ENTRY, fresh=True)
+        if entry := phone_entry(hits):
+            return entry
+        misses += 1
+        await asyncio.sleep(min(.6, max(0, deadline - time.monotonic())))
+    raise TaskError(
+        "game_page_not_recognized", "未识别到手机页的羁遇入口，已停止该步骤",
+        details={"expected_text": "羁遇", "region": ENTRY, "timeout_seconds": timeout,
+                 "focus": await focus_details(game), "ocr_misses": misses,
+                 "entry_row": entry_summary(hits)},
+    )
+
+
 async def open_gifts(game):
     if not await game.find("好感度", (0.77, 0.13, 0.08, 0.04), fresh=True):
         await game.phone()
+        entry = await wait_phone_entry(game)
         for attempt in range(3):
-            entry = await game.wait_text("羁遇", ENTRY)
             await game.tap(entry.x, entry.y, settle=1.5)
             try:
                 await game.wait_text("好感度", (0.77, 0.13, 0.08, 0.04), timeout=5)
                 break
             except TaskError as exc:
-                if exc.code != "game_page_not_recognized" or attempt == 2:
+                if exc.code != "game_page_not_recognized":
                     raise
-                if not await game.find("羁遇", ENTRY, fresh=True):
+                hits = await game.texts(ENTRY, fresh=True)
+                entry = phone_entry(hits)
+                if not entry or attempt == 2:
+                    exc.details["entry_row"] = entry_summary(hits)
                     raise
     await game.click_text("赠礼", (0.74, 0.06, 0.12, 0.09))
     await game.wait_text("角色喜爱", LIKES)

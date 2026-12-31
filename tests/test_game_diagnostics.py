@@ -376,6 +376,44 @@ async def test_waiting_login_step_error_does_not_capture_screenshot(monkeypatch,
     assert list(tmp_path.glob("*.png")) == []
 
 
+async def test_zero_star_partial_patrol_continues_to_gifts_and_activity(monkeypatch):
+    from cloud_nte.game.common.results import StepResult, complete
+    from cloud_nte.game.common.visual import TextHit
+    from cloud_nte.game.modules.daily import adventures
+    from cloud_nte.game.modules.gifts import gifts
+    from cloud_nte.planning.routine import GiftTarget
+
+    events = []
+    game = SimpleNamespace(
+        ctx=SimpleNamespace(emit=events.append, ocr_profile="low_cpu"),
+        phone=AsyncMock(), find=AsyncMock(return_value=None), wait_text=AsyncMock(),
+        tap=AsyncMock(), click_text=AsyncMock(), capture_evidence=AsyncMock(),
+        texts=AsyncMock(return_value=[TextHit(t, .93, x, .77, .03, .02)
+                                     for t, x in [("集市", .75), ("霸遇", .811), ("编队", .88)]]),
+    )
+    partial = StepResult("partial", "已消星返场", details=dict(
+        stop_reason="time_limit", world_verified=True, wanted_stars=0))
+    monkeypatch.setattr(adventures, "run_adventure", AsyncMock(return_value=partial))
+    monkeypatch.setattr(gifts, "select_character", AsyncMock())
+    monkeypatch.setattr(gifts, "affection_level", AsyncMock(return_value=5))
+    monkeypatch.setattr(gifts, "reset_inventory", AsyncMock())
+    selection = (1, dict(daily=1, character=3, special=False), 9)
+    monkeypatch.setattr(gifts, "select_liked_normal", AsyncMock(return_value=selection))
+    send = AsyncMock(return_value=dict(count=1, daily_after=0, character_after=2))
+    monkeypatch.setattr(gifts, "give_once", send)
+    activity = AsyncMock(return_value=complete("活跃度已确认"))
+    monkeypatch.setattr(runner.daily, "activity_rewards", activity)
+    config = RoutineConfig(gifts=[GiftTarget(character="甲")], continue_on_step_failure=False)
+    steps = ["overworld_v2", "gifts", "activity_rewards"]
+    outcome = await runner.execute_steps(game, config, steps)
+    assert outcome["status"] == "partial"
+    assert [step["step"] for step in outcome["steps"]] == steps
+    assert [s["status"] for s in outcome["steps"]] == ["partial", "succeeded", "succeeded"]
+    game.tap.assert_awaited_once_with(.811, .77, settle=1.5)
+    send.assert_awaited_once()
+    activity.assert_awaited_once()
+
+
 async def test_failed_gift_records_unstarted_activity_without_claiming(monkeypatch):
     events = []
     game = SimpleNamespace(ctx=SimpleNamespace(emit=events.append), capture_evidence=AsyncMock(return_value=None))

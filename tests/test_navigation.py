@@ -8,6 +8,21 @@ from cloud_nte.orchestration import browser_tasks, tasks
 from cloud_nte.runtime.browser import TaskError
 
 
+async def test_gift_entry_is_not_read_until_phone_menu_is_confirmed():
+    from cloud_nte.game.common.visual import VisualGame
+    from cloud_nte.game.modules.gifts.gifts import open_gifts
+
+    game = object.__new__(VisualGame)
+    game.find = AsyncMock(return_value=None)
+    game.ensure_map, game.press, game.tap, game.texts = (AsyncMock() for _ in range(4))
+    game.wait_text = AsyncMock(side_effect=TaskError("game_page_not_recognized", "环期赏令"))
+    with pytest.raises(TaskError, match="环期赏令"):
+        await open_gifts(game)
+    game.press.assert_awaited_once_with("Escape")
+    game.texts.assert_not_awaited()
+    game.tap.assert_not_awaited()
+
+
 @pytest.fixture
 def navigation(monkeypatch):
     state = SimpleNamespace(
