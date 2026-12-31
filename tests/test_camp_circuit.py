@@ -62,16 +62,45 @@ def test_full_route_clears_bridge_drums_and_central_red_wall():
 def test_demo_drives_clear_of_measured_obstructions_and_straight_up_the_slab():
     legs = routes.build_demo_route()
     for number, point, margin in [
-        (2, (.132, .788), .006), (2, (.120, .751), .016),  # lamp, crates
-        (4, (.118, .166), .008), (5, (.572, .196), .022),
+        (2, (.132, .788), .006), (2, (.120, .751), .024), (3, (.120, .751), .024),  # lamp, crates
+        (3, (.110, .728), .040),  # rock between the two trees beyond the crates
+        (4, (.118, .166), .0095), (5, (.572, .196), .022),
         (6, (.214, .587), .018), (10, (.911, .508), .012),
         (13, (.5845, .6216), .016), (16, (.419, .529), .024),
+        (17, (.446, .647), .011),  # barrel at the first bend before the slab
     ]:
         assert routes.path_progress(point, legs[number-1].points)["deviation"] >= margin
     slab = legs[-1].points[13:16]
     assert slab == routes.CAMP_SOUTH_RAMP_STRAIGHT
     assert all(.542 <= x <= .545 for x, _ in slab)
     assert routes.bearing_deg(*slab[-2:]) == 0.
+
+
+def test_barracks_anchors_on_the_westbound_straight_before_the_car_swings_north():
+    lane = routes.build_demo_route()[1].points
+    # At 269° the car was still on the dirt. Continuing to (.176, .856)
+    # left it facing 223° at the map check and hit the far verge on restart.
+    assert camp_drive.passed_bend((.204, .865), *lane[3:6], .007)
+    assert not camp_drive.passed_bend((.217, .862), *lane[3:6], .007)
+    point = (.183, .849)
+    target = camp_drive.driving_target(point, lane, 5, .014)
+    assert 255. < routes.bearing_deg(point, target) % 360. < 280.
+
+
+def test_demo_rounds_crates_and_reaches_bridge_level_before_turning_west():
+    legs = routes.build_demo_route()
+    # Recorded poses before the old route ran between the crates and stopped
+    # north of the deck at y=.702. Check steering across the leg boundary.
+    point = (.1403, .7891)
+    lane = legs[1].points + legs[2].points[1:4]
+    target = camp_drive.driving_target(point, lane, 8, .029)
+    assert -75. < routes.bearing_deg(point, target) < -50.
+    east = legs[9].points
+    point = (.8806, .6677)
+    target = camp_drive.driving_target(point, east, 7, .031)
+    assert 200. < routes.bearing_deg(point, target) % 360. < 212.
+    assert east[-2][1] == east[-1][1] and east[-2][0] > east[-1][0]
+    assert routes.build_route()[5].points[-2] == routes.EAST_BANK_GUIDE
 
 
 async def test_delayed_frame_limits_a_small_correction_before_the_courtyard_fence():
@@ -617,6 +646,7 @@ def test_docker7_never_drive_across_rail_or_away_from_apron(point, heading):
 @pytest.mark.parametrize(("leg_number", "index", "position", "heading"), [
     (14, 3, (.604, .509), 322.),
     (17, 4, (.436, .649), 140.),
+    (17, 4, (.436, .653), 140.),
     (17, 5, (.448, .666), 103.),
     (17, 6, (.465, .663), 94.),
     (17, 7, (.471, .656), 45.),
@@ -636,9 +666,13 @@ async def test_circuit_turn_entries(monkeypatch, leg_number, index, position, he
         assert 0. < aim < 16.
         assert desired <= 21.
     else:
-        if index == 4:
-            car.relocalize.assert_awaited_once()
+        if index == 4 and position[1] < .650:
+            # Keep moving past the barrel before stopping on the outer arc.
+            car.relocalize.assert_not_awaited()
             assert 90. < aim < 135.
+        elif index == 4:
+            car.relocalize.assert_awaited_once()
+            assert 75. < aim < 85.
         elif index == 7:
             # Leave the brick corner, without cutting towards the left rubble.
             assert 67. <= aim < 70. and desired <= 15.
@@ -970,6 +1004,7 @@ async def test_south_ramp_turn_finishes_on_dirt_and_runs_straight_over_crest(mon
     (17, 9, (.510, .640), 95., 89., 91., 17.),
     (17, 9, (.514, .643), 97., 78., 94., 17.),
     (17, 10, (.516, .643), 53., 78., 94., 17.),
+    (17, 11, (.524, .644), 82., 60., 69., 17.),  # hold the dirt arc clear of the rubble at (.541,.631)
     (17, 10, (.535, .619), 51., -1., 15., 23.),
 ])
 async def test_bay_approach_and_south_bend_prepare_before_outer_verge(
@@ -1054,8 +1089,12 @@ async def test_north_road_clears_the_right_drums_before_turning(monkeypatch, ind
     aim, speed = car.keys.await_args.args
     if by_drums:
         assert -16. <= aim < 0. and speed <= 15.
+    elif index == 6:
+        # From the left crates the new arc points into the opening between
+        # the left tree and the right barrels, near x=.111 at y=.166.
+        assert 20. < aim < 23.
     else:
-        assert aim > 25.
+        assert 70. < aim < 90.
 
 
 def test_west_row_leaves_room_for_the_pole_before_returning_to_the_lane():
@@ -1251,15 +1290,42 @@ async def test_blocked_rock_lengthens_reverse_until_stopped_map_shows_clearance(
     samples = iter([(.453, .644), (.452, .644), (.428, .620)])
 
     async def reverse(_car, nose, axis, *, stop_at, seconds, rock):
-        assert not rock
-        assert axis == 0 and nose == 133. and stop_at < car.position[0]
+        assert axis == 0 and stop_at < car.position[0]
         car.position = next(samples)
 
     drive = AsyncMock(side_effect=reverse)
     monkeypatch.setattr(camp_drive, "back_to_clearance", drive)
     used, strikes = await camp_drive.reverse_past_obstacle(car, (.479, .654), 1, 5, 1, south_rock=True)
     assert (used, strikes) == (3, 3)
-    assert [call.kwargs["seconds"] for call in drive.await_args_list] == [1.6, 2.5, 3.5]
+    attempts = drive.await_args_list
+    assert [a.args[1] for a in attempts] == [133., 151., 133.]
+    assert [a.kwargs["rock"] for a in attempts] == [False, False, True]
+    assert [a.kwargs["seconds"] for a in attempts] == [2.5, 2.5, 3.5]
+
+
+@pytest.mark.parametrize("frees", [True, False])
+async def test_south_barrel_can_reverse_free_on_last_attempt_without_nudging_toward_the_rock(monkeypatch, frees):
+    leg = routes.build_demo_route()[-1]
+    game = SimpleNamespace(ctx=SimpleNamespace(log=Mock()))
+    car = camp_drive.CampCar(game, None, (.449, .648), 113.)
+    car.waypoint = leg, 5
+    # The stopped map barely changed for four attempts before a .021 retreat.
+    samples = iter([car.position] * 4 + [(.430, .639) if frees else car.position])
+    reverse = AsyncMock(side_effect=lambda *a, **kw: setattr(car, "position", next(samples)))
+    forward = AsyncMock()
+    monkeypatch.setattr(camp_drive, "back_to_clearance", reverse)
+    monkeypatch.setattr(camp_drive, "pull_forward_from_reverse", forward)
+    monkeypatch.setattr(camp_drive, "fail_parked_leg", AsyncMock(side_effect=RuntimeError("pinned")))
+    attempt = camp_drive.reverse_past_obstacle(car, leg.points[5], 1, 5, 1, south_rock=True)
+    if frees:
+        assert await attempt == (5, 5)
+    else:
+        with pytest.raises(RuntimeError, match="pinned"):
+            await attempt
+    assert [call.kwargs["rock"] for call in reverse.await_args_list] == [False, False, True, False, False]
+    turns = [call.args[1] - car.heading for call in reverse.await_args_list]
+    assert turns[0] == turns[2] == 0. and turns[1] == -turns[3] == turns[4] != 0.
+    forward.assert_not_awaited()
 
 
 @pytest.mark.parametrize(("position", "heading", "expected_target"), [
@@ -2932,8 +2998,8 @@ async def test_southeast_bridge_advances_past_offset_guide_to_west_bank(monkeypa
 @pytest.mark.parametrize("point, heading, index, low, high", [
     ((.884, .701), 197., 7, 245., 260.),   # NAS8 stopped south of the bend
     ((.884, .700), 194., 7, 245., 260.),   # NAS3 same overshoot
-    ((.882, .682), 203., 7, 230., 240.),   # NAS7 still needs the full turn
-    ((.881, .694), 197., 7, 248., 260.),   # Local28
+    ((.882, .682), 203., 7, 222., 230.),   # NAS7 approach south of the barrels
+    ((.881, .694), 197., 7, 238., 246.),   # Local28
 ])
 async def test_east_bank_uses_the_stopped_turn_fix_before_aiming_at_the_bridge(
         monkeypatch, point, heading, index, low, high):
@@ -3406,7 +3472,8 @@ async def test_first_fork_holds_left_until_clear_of_sign(monkeypatch):
 
 
 @pytest.mark.parametrize(("x", "advance", "max_aim"), [
-    (.517, 0., 81.), (.524, .002, 50.), (.530, .005, 18.), (.536, .003, 10.),
+    # Same distances into the turn after shifting the arc .002 east.
+    (.519, 0., 81.), (.526, .002, 50.), (.532, .005, 18.), (.538, .003, 10.),
 ])
 async def test_south_curve_consumes_passed_guides_before_next_frame(monkeypatch, x, advance, max_aim):
     leg = routes.build_demo_route()[-1]
@@ -3627,6 +3694,9 @@ def test_lane_projection_and_gradual_correction_after_post():
     assert aim == lane.axis
     assert lane.departure((.588, .433), lane.axis)[0] > aim
     south = camp_drive.BAY_LANES[routes.CAMP_SOUTHEAST_BAY]
+    assert (south.stop, south.mouth) == routes.build_demo_route()[13].points[:2]
+    # The old departure aimed due north here and hit the west lip at y=.569.
+    assert 6. < south.departure((.605, .590), 4.)[0] < 12.
     assert -16. < south.departure((.619, .627), 0.)[0] < -8.
     assert not camp_drive.south_ramp_runup_pose((.547, .635), 345.)
 
@@ -3930,7 +4000,9 @@ async def test_southeast_stop_reuses_six_seconds_for_one_stationary_map(monkeypa
     lookup.assert_awaited_once()
     stop, = game.camp_waits
     assert stop["map_pose"]["position"] == car.position == (.613, .654)
-    assert stop["exit"]["aim"] < stop["exit"]["axis"] == 0.
+    axis = routes.bearing_deg(routes.CAMP_SOUTHEAST_BAY, routes.CAMP_SOUTHEAST_EXIT)
+    assert stop["exit"]["aim"] < stop["exit"]["axis"] == axis
+    assert 0. < axis < 1.
     assert camp_drive.asyncio.sleep.await_args.args[0] == pytest.approx(6., abs=.1)
 
 

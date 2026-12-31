@@ -9,8 +9,9 @@ from typing import Literal, Sequence
 Point = tuple[float, float]
 Terrain = Literal["road", "water_crossing", "courtyard"]
 ROUTE_REVISION = "camp-red-20261130-13"
-DEMO_CIRCUIT_REVISION = "camp-doorstep-20261231-53"
+DEMO_CIRCUIT_REVISION = "camp-doorstep-20270101-54"
 CAMP_SOUTHEAST_BAY = (.609, .659)
+CAMP_SOUTHEAST_EXIT = (.610, .583)
 CAMP_NORTHEAST_BAY = (.661, .447)
 # The manual replay stopped on the approach at 05:45, selected R at the
 # wooden crates at 05:49 and backed past the bend sign to the fenced lane.
@@ -23,16 +24,18 @@ CAMP_RAMP_TURN = (.394, .577)
 CAMP_RAMP_CREST = (.477, .576)
 # Centre the entire climb between the west rubble and the east drum.
 CAMP_SOUTH_RAMP_CREST = (.543, .603)
-CAMP_SOUTH_ROCK_OUTSIDE = (.439, .654)
+CAMP_SOUTH_ROCK_OUTSIDE = (.439, .658)
 CAMP_SOUTH_ROCK_EXIT = (.458, .660)
 # The southern opening is visible on the left at 05:04 in the demonstration.
 # Follow the dirt lane around the raised platform and approach the opening facing north.
 # Follow the dirt past the brick corner at (.492,.661), then finish turning
 # before the slope. Further south, the building and utility pole obstruct the arc.
-CAMP_SOUTH_RAMP_BEND = ((.474,.653), (.493,.645), (.513,.643), (.523,.643),
-                        (.530,.642), (.534,.641), (.540,.640))
+# Clear the west rubble with the rear axle before turning onto the slab.
+CAMP_SOUTH_RAMP_TURN = (.516,.643)
+CAMP_SOUTH_RAMP_BEND = ((.474,.653), (.493,.645), CAMP_SOUTH_RAMP_TURN, (.525,.643),
+                        (.531,.642), (.534,.641), (.542,.640))
 CAMP_SOUTH_RAMP_STRAIGHT = ((.543,.635), (.543,.622), CAMP_SOUTH_RAMP_CREST)
-CAMP_SOUTH_RAMP = ((.391,.597), (.406,.623), (.426,.645), CAMP_SOUTH_ROCK_OUTSIDE, CAMP_SOUTH_ROCK_EXIT,
+CAMP_SOUTH_RAMP = ((.391,.597), (.406,.623), (.423,.650), CAMP_SOUTH_ROCK_OUTSIDE, CAMP_SOUTH_ROCK_EXIT,
                    *CAMP_SOUTH_RAMP_BEND, *CAMP_SOUTH_RAMP_STRAIGHT,
                    (.542,.582), (.532,.561), (.516,.540), (.503,.525))
 # Nose directions during the three intentional reverses at 05:10, 05:30 and 05:49.
@@ -190,6 +193,7 @@ EAST_BANK_BRIDGE_TURN = atlas(583, 459)
 CENTRAL_SOUTH_TURN = atlas(324, 527)
 EAST_BANK_GUIDE = atlas(572, 470)
 SOUTHEAST_APPROACH = {EAST_BANK_GUIDE, SOUTHEAST_BRIDGE_APPROACH}
+CAMP_EAST_BANK_GUIDE = atlas(570, 476)
 SHALLOW_WATER_EXIT = atlas(479, 188)
 
 
@@ -285,12 +289,13 @@ def build_demo_route(*, cruise_throttle_sec=.28, cruise_coast_sec=.22) -> list[R
 
     # Follow the centre of the left fork before the line of poles.
     add("西南岔口", [(.505, .935), (.468, .916), (.445, .892), *original[0].points[4:]])
-    # Pass east of the lamp, then turn west below the stack of crates.
-    road("西南营房外侧", ((148, 444), (140, 462), (125, 482), (99, 480), (87, 477),
-                        (80, 471), (81, 445), (71, 432)))
-    road("西侧外环路口", ((56, 428), (33, 419), (35, 395), (23, 378), (23, 370), (32, 361),
+    # Reanchor on the straight while still facing west. Pass east of the
+    # lamp, then turn west below the stack of crates.
+    road("西南营房外侧", ((148, 444), (140, 462), (125, 482), (113, 482), (89, 476),
+                        (80, 471), (79, 448), (77, 436)))
+    road("西侧外环路口", ((56, 436), (33, 419), (35, 395), (23, 378), (23, 370), (32, 361),
                         (30, 335), (38, 325), (37, 306), (31, 298), (34, 265), (38, 256), (58, 236)))
-    road("北侧外环顶端", ((40, 198), (37, 164), (44, 146), (59, 130), (60, 100), (63, 82),
+    road("北侧外环顶端", ((40, 198), (37, 164), (44, 146), (59, 130), (60, 100), (62, 81),
                         (98, 86), (124, 72), (167, 68), (198, 56), (241, 51), (282, 50),
                         (308, 50), (322, 56), (332, 66)))
     # Take the northern dirt lane around the mound at (.500, .207).
@@ -313,12 +318,16 @@ def build_demo_route(*, cruise_throttle_sec=.28, cruise_coast_sec=.22) -> list[R
     add("东北斜桥东岸", [(.830,.252), CAMP_NORTHEAST_BRIDGE_STOP, *original[4].points[3:]])
     # The platforms at (.911,.508) project into the west half of the road.
     east, bridge = original[5:7]
-    add(east.to_name, [east.points[1], (.924,.489), (.923,.532), *east.points[4:]], east.terrain)
+    # Turn west level with the bridge mouth, clear of the north rail.
+    add(east.to_name, [east.points[1], (.924,.489), (.923,.532), *east.points[4:7],
+                       CAMP_EAST_BANK_GUIDE, SOUTHEAST_BRIDGE_APPROACH], east.terrain)
     add(bridge.to_name, bridge.points[1:], bridge.terrain)
     # Both clear passes entered this gate facing 1–4° on the painted lane.
     # The old final eastward kink pointed the car 51° into the right fence.
     south = original[7]
-    add(south.to_name, [*south.points[1:9], (.457,.790), (.456,.777), (.459,.757)], south.terrain)
+    # Approach the stop along the outer dirt arc to leave room to turn north.
+    add(south.to_name, [*south.points[1:6], (.505,.787), *south.points[7:9],
+                        (.457,.790), (.456,.777), (.459,.757)], south.terrain)
     # Clear the projecting red wall before steering east. The player turned
     # from north through 25°, 38° and 66°, then used the straight at ~82°.
     add("中央东南排", [(.460,.745), (.461,.717), (.461,.694), (.463,.675), (.471,.659),
@@ -327,7 +336,7 @@ def build_demo_route(*, cruise_throttle_sec=.28, cruise_coast_sec=.22) -> list[R
                      CAMP_SOUTHEAST_BAY], "courtyard")
     # Pass the red building on the dirt between the left rubble (.604,.451)
     # and the right verge (.624,.460). Turn west only after clearing both.
-    add("中央东北角", [(.611,.609), (.610,.552), (.613,.498), (.6118,.472), (.6165,.443),
+    add("中央东北角", [CAMP_SOUTHEAST_EXIT, (.610,.552), (.613,.498), (.6118,.472), (.6165,.443),
                      (.612,.430), (.603,.430), CAMP_NORTHEAST_BAY], "courtyard")
     # Leaving the reverse bay, the demonstration stayed on the right half of
     # the westbound dirt lane until the rubble and wooden post were behind it.

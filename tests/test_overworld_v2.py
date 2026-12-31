@@ -6399,7 +6399,7 @@ async def test_south_gate_releases_throttle_and_reports_unconfirmed_crossing(mon
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("revision", [None, "camp-doorstep-20261222-52"])
+@pytest.mark.parametrize("revision", [None, "camp-doorstep-20261222-52", "camp-doorstep-20261231-53"])
 async def test_diagnostics_rejects_old_checkpoint_before_reading_position(monkeypatch, revision):
     game = _make_fake_game()
     locate = AsyncMock()
@@ -6411,7 +6411,7 @@ async def test_diagnostics_rejects_old_checkpoint_before_reading_position(monkey
     locate.assert_not_awaited()
 
 
-@pytest.mark.parametrize("revision", [None, "camp-doorstep-20261222-52"])
+@pytest.mark.parametrize("revision", [None, "camp-doorstep-20261222-52", "camp-doorstep-20261231-53"])
 def test_journal_restarts_only_legacy_unfinished_routes(revision):
     game = _make_fake_game()
     config = SimpleNamespace(timezone="Asia/Shanghai", refresh_hour=5)
