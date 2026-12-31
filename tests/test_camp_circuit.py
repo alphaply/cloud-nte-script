@@ -62,6 +62,7 @@ def test_full_route_clears_bridge_drums_and_central_red_wall():
 def test_demo_drives_clear_of_measured_obstructions_and_straight_up_the_slab():
     legs = routes.build_demo_route()
     for number, point, margin in [
+        (2, (.214, .863), .006),  # first lamppost before the westbound straight
         (2, (.132, .788), .006), (2, (.120, .751), .024), (3, (.120, .751), .024),  # lamp, crates
         (3, (.110, .728), .040),  # rock between the two trees beyond the crates
         (4, (.118, .166), .0095), (5, (.572, .196), .022),
@@ -3757,6 +3758,35 @@ async def test_stationary_reverses_use_one_existing_attempt_to_rock(monkeypatch)
     monkeypatch.setattr(camp_drive, "back_to_clearance", reverse)
     assert await camp_drive.reverse_past_obstacle(car, (.860, .307), 2, 5, 1) == (5, 4)
     assert [c.kwargs["rock"] for c in reverse.await_args_list] == [False, False, True, False]
+
+
+@pytest.mark.parametrize("landmark", [True, False])
+async def test_rebound_requires_a_parked_map_only_for_conflicting_landmarks(monkeypatch, landmark):
+    # First gear, 21 km/h, but the fallen lamp pushed the car back up the bank.
+    car = stalled_car()
+    car.position, car.heading = (.203, .886), 165.
+    car.waypoint = routes.build_demo_route()[1], 4
+    car.reset_clock()
+    car.travel = camp_drive.MAP_ANCHOR_DISTANCE
+    tiles = {key: np.zeros((h, w, 3), np.uint8)
+             for key, (_, _, w, h) in (("map", camp_drive.MINIMAP), ("speed", camp_drive.METER))}
+    car.driving_feedback = AsyncMock(return_value=(SimpleNamespace(tile=tiles.get), False))
+    fix = (.238, .840)
+    parked = AsyncMock(return_value=((.239, .834), 168.))
+    monkeypatch.setattr(camp_drive, "dashboard_kmh", lambda *_: 21)
+    monkeypatch.setattr(camp_drive, "_position_fix", lambda _: fix if landmark else None)
+    monkeypatch.setattr(camp_drive, "vehicle_minimap_fix", lambda *a, **kw: fix)
+    monkeypatch.setattr(camp_drive, "_brake_to_rest", AsyncMock())
+    monkeypatch.setattr(camp_drive, "vehicle_map_fix", parked)
+    result = await car.measure()
+    if landmark:
+        assert result is None and car.travel == 0.
+        car.game.browser.input.release.assert_awaited_once()
+        parked.assert_awaited_once_with(car.game)
+        assert (car.position, car.heading) == parked.return_value
+    else:
+        assert result is not None and car.position[1] >= .886
+        parked.assert_not_awaited()
 
 
 @pytest.mark.parametrize("reverse", [True, False])

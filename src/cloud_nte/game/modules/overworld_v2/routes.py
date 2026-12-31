@@ -9,7 +9,7 @@ from typing import Literal, Sequence
 Point = tuple[float, float]
 Terrain = Literal["road", "water_crossing", "courtyard"]
 ROUTE_REVISION = "camp-red-20261130-13"
-DEMO_CIRCUIT_REVISION = "camp-doorstep-20270101-54"
+DEMO_CIRCUIT_REVISION = "camp-doorstep-20270101-55"
 CAMP_SOUTHEAST_BAY = (.609, .659)
 CAMP_SOUTHEAST_EXIT = (.610, .583)
 CAMP_NORTHEAST_BAY = (.661, .447)
@@ -35,7 +35,7 @@ CAMP_SOUTH_RAMP_TURN = (.516,.643)
 CAMP_SOUTH_RAMP_BEND = ((.474,.653), (.493,.645), CAMP_SOUTH_RAMP_TURN, (.525,.643),
                         (.531,.642), (.534,.641), (.542,.640))
 CAMP_SOUTH_RAMP_STRAIGHT = ((.543,.635), (.543,.622), CAMP_SOUTH_RAMP_CREST)
-CAMP_SOUTH_RAMP = ((.391,.597), (.406,.623), (.423,.650), CAMP_SOUTH_ROCK_OUTSIDE, CAMP_SOUTH_ROCK_EXIT,
+CAMP_SOUTH_RAMP = ((.391,.597), (.406,.623), (.422,.653), CAMP_SOUTH_ROCK_OUTSIDE, CAMP_SOUTH_ROCK_EXIT,
                    *CAMP_SOUTH_RAMP_BEND, *CAMP_SOUTH_RAMP_STRAIGHT,
                    (.542,.582), (.532,.561), (.516,.540), (.503,.525))
 # Nose directions during the three intentional reverses at 05:10, 05:30 and 05:49.
@@ -288,12 +288,12 @@ def build_demo_route(*, cruise_throttle_sec=.28, cruise_coast_sec=.22) -> list[R
         add(label, [(x / 561., y / 561.) for x, y in pixels])
 
     # Follow the centre of the left fork before the line of poles.
-    add("西南岔口", [(.505, .935), (.468, .916), (.445, .892), *original[0].points[4:]])
-    # Reanchor on the straight while still facing west. Pass east of the
-    # lamp, then turn west below the stack of crates.
-    road("西南营房外侧", ((148, 444), (140, 462), (125, 482), (113, 482), (89, 476),
+    add("西南岔口", [(.505, .935), (.468, .916), (.445, .892), *original[0].points[4:-1], (.305, .747)])
+    # Round the first lamppost on its north side before the westbound straight.
+    # Pass east of the next lamp, then turn west below the stack of crates.
+    road("西南营房外侧", ((148, 444), (140, 462), (127, 479), (113, 482), (89, 476),
                         (80, 471), (79, 448), (77, 436)))
-    road("西侧外环路口", ((56, 436), (33, 419), (35, 395), (23, 378), (23, 370), (32, 361),
+    road("西侧外环路口", ((62, 436), (33, 419), (35, 395), (23, 378), (23, 370), (32, 361),
                         (30, 335), (38, 325), (37, 306), (31, 298), (34, 265), (38, 256), (58, 236)))
     road("北侧外环顶端", ((40, 198), (37, 164), (44, 146), (59, 130), (60, 100), (62, 81),
                         (98, 86), (124, 72), (167, 68), (198, 56), (241, 51), (282, 50),

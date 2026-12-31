@@ -725,6 +725,12 @@ class CampCar:
         if not anchored and not reverse and self.speed > 0. and now - self.last_road >= .8:
             self.last_road = now
             fix = _position_fix(self.pixels) if pos[1] > .76 else None
+            # A collision can push the car backwards while the meter still
+            # reads forward speed. Only a landmark warrants a stopped check.
+            if fix is not None and distance(fix, pos) >= .040:
+                self.game.ctx.log(f"营内地标与里程推算相差 {distance(fix, pos):.3f}，停车复核")
+                await self.relocalize()
+                return None
             if fix is None:
                 fix = vehicle_minimap_fix(self.pixels, pos, radius=.060, allow_low_contrast=True, camp=True)
             if fix is not None and distance(fix, pos) < .040:
