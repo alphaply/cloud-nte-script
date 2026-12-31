@@ -247,7 +247,8 @@ async def test_north_road_requires_measured_clearance_after_longer_reverses(monk
                     ((.367, .193), 260.) if clears_shoulder else ((.357, .240), 284.)]
     attempts = []
 
-    async def back(parked, heading, axis, *, stop_at, seconds):
+    async def back(parked, heading, axis, *, stop_at, seconds, rock):
+        assert not rock
         old = parked.position[axis]
         parked.position, parked.heading = parked_poses[len(attempts)]
         attempts.append((heading, seconds))
@@ -262,6 +263,23 @@ async def test_north_road_requires_measured_clearance_after_longer_reverses(monk
         assert rejoin == 8
     else:
         assert rejoin is None
+
+
+@pytest.mark.parametrize("heading,expected", [(353., [False, False]), (225., [False, False, True])])
+async def test_north_hairpin_stops_reversing_a_sideways_car(monkeypatch, heading, expected):
+    leg = routes.build_demo_route()[4]
+    car = stalled_car()
+    car.waypoint = leg, 2
+    car.position, car.heading = (.563, .197), heading
+    car.game.capture_evidence = AsyncMock(return_value="scene")
+    car.game.last_parked_world_map = (0, None, object())
+    reverse = AsyncMock()
+    monkeypatch.setattr(camp_drive, "back_to_clearance", reverse)
+    with pytest.raises(camp_drive.TaskError, match="北路连续倒车无位移") as error:
+        await camp_drive.back_onto_north_road(car, leg.points, 1, 2, 0, 5)
+    assert [call.kwargs["rock"] for call in reverse.await_args_list] == expected
+    assert error.value.details["map_pose"]["position"] == (.563, .197)
+    assert error.value.details["waypoint_index"] == 2
 
 
 async def test_west_row_braking_on_south_road_does_not_trigger_u_turn(monkeypatch):
@@ -742,7 +760,8 @@ async def test_stationary_progress_clock_excludes_only_completed_relocalization(
     ctl.key_down.assert_any_await("w")
 
 
-async def test_stationary_minimap_drift_does_not_extend_throttle_at_north_platform(monkeypatch):
+@pytest.mark.parametrize("prior_travel", [0., .220])
+async def test_stationary_minimap_drift_does_not_extend_throttle_at_north_platform(monkeypatch, prior_travel):
     # 573c8885, immediately after 4.12. The wheels were pinned at zero
     # while repeated minimap fixes pulled x from .496 towards .521.
     leg = routes.build_demo_route()[3]
@@ -757,6 +776,7 @@ async def test_stationary_minimap_drift_does_not_extend_throttle_at_north_platfo
     monkeypatch.setattr(camp_drive, "time", SimpleNamespace(monotonic=lambda: now))
     monkeypatch.setattr(camp_drive.asyncio, "sleep", advance)
     car.reset_clock()
+    car.travel = prior_travel
     ctl = car.game.browser.input
     ctl.held = set()
     ctl.key_down.side_effect = ctl.held.add
@@ -770,7 +790,11 @@ async def test_stationary_minimap_drift_does_not_extend_throttle_at_north_platfo
     with pytest.raises(RuntimeError, match="stopped"):
         await camp_drive.drive_leg(car, leg, (), 13, False, 5)
     ctl.key_down.assert_any_await("w")
-    assert car.travel == 0. and car.position[0] > .510
+    assert car.travel == prior_travel
+    if prior_travel:
+        assert car.position[0] > .510  # normal road matching has resumed
+    else:
+        assert car.position == (.496, .089)  # 4.12 now has a stopped fix
     assert 3.8 < now - 100. <= 3.8 + camp_drive.CONTROL_PERIOD
 
 
@@ -1445,6 +1469,7 @@ async def test_parked_approach_does_not_snap_the_vehicle_onto_the_road(monkeypat
 
 
 @pytest.mark.parametrize("number,index,travel,limit", [
+    (4, 13, .05, .22), (4, 15, .11, .22), (5, 1, .14, .22), (5, 2, .18, .22),
     (7, 3, .04, .22), (7, 6, .18, .22), (10, 2, .01, .125), (10, 4, .075, .125),
     *((17, i, .1167, .15) for i in (9, 10, 12, 13, 14, 15)),
 ])
@@ -3898,9 +3923,10 @@ async def test_rock_stops_steering_as_soon_as_car_moves(monkeypatch, motion):
 
 
 @pytest.mark.parametrize("number,index,position,heading", [
+    (4, 12, (.498, .093), 88.),
     (13, 14, (.613, .654), 355.), (10, 1, (.915, .475), 178.),
 ])
-async def test_southeast_stop_reuses_six_seconds_for_one_stationary_map(monkeypatch, number, index, position, heading):
+async def test_approach_stop_reuses_six_seconds_for_one_stationary_map(monkeypatch, number, index, position, heading):
     leg = routes.build_demo_route()[number-1]
     frame = np.zeros((1080, 1920, 3), np.uint8)
     game = SimpleNamespace(browser=SimpleNamespace(input=AsyncMock()), ctx=SimpleNamespace(log=lambda *_: None),

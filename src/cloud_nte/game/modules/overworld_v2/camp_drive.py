@@ -717,6 +717,10 @@ class CampCar:
             anchored = ((leg.index == 3 and 6 <= index <= 8 and self.travel < .105) or
                         (leg.index == 3 and index == 9 and self.travel < .065) or
                         (leg.index == 4 and index in (6, 7) and self.travel < .090) or
+                        # The hairpin crosses a leg boundary. Do not snap
+                        # back to the parallel road halfway down the slope.
+                        (leg.index == 4 and index >= 13 and self.travel < .220) or
+                        (leg.index == 5 and index <= 2 and self.travel < .220) or
                         (leg.index == 6 and index <= 3 and self.travel < .060) or
                         (leg.index == 7 and 3 <= index <= 6 and self.travel < .220) or
                         (leg.index == 10 and 2 <= index <= 4 and self.travel < .125) or
@@ -792,6 +796,9 @@ class CampCar:
             (4, 5): "camp_north_crates",
             # Check the position before the long run past the tower and raised platform.
             (4, 7): "camp_north_road",
+            # Waiting for 5.3 to correct a .025 lateral error left the
+            # car on the logs outside the downhill bend at (.572,.196).
+            (4, 12): "camp_north_hairpin",
             # Chained minimap estimates placed the car .012 east of
             # the lane at the fence, then south of the shallow crossing.
             (7, 6): "camp_west_fence", (7, 13): "camp_shallows",
@@ -1140,6 +1147,7 @@ async def back_onto_north_road(car, points, first, last, used, retries):
     road = points[first-1:last+1]
     start = car.position
     location = path_progress(start, road)
+    stationary = 0
     for attempt in range(used + 1, retries + 1):
         here = car.position
         a, b = road[location["segment_index"]:location["segment_index"]+2]
@@ -1158,14 +1166,21 @@ async def back_onto_north_road(car, points, first, last, used, retries):
         step = (retreat * math.sin(rear), -retreat * math.cos(rear))
         axis = 0 if abs(step[0]) > abs(step[1]) else 1
         seconds = NORTH_RETURN_REVERSE_SECONDS[min(attempt, len(NORTH_RETURN_REVERSE_SECONDS)) - 1]
+        rock = stationary == 2
         car.game.ctx.log(f"北路脱困 {attempt}/{retries}，低速倒车最多 {seconds:.1f} 秒")
-        await back_to_clearance(car, nose, axis, stop_at=here[axis] + step[axis], seconds=seconds)
+        await back_to_clearance(car, nose, axis, stop_at=here[axis] + step[axis], seconds=seconds, rock=rock)
 
         location = path_progress(car.position, road)
         moved = distance(here, car.position)
         car.game.ctx.log(f"北路脱困 {attempt}/{retries}，停车实测位移 {moved:.3f}，离路心 {location['deviation']:.3f}")
         if location["deviation"] <= NORTH_RETURN_LANE_RADIUS and distance(start, car.position) >= .015:
             return first + location["segment_index"], attempt
+        stationary = stationary + 1 if moved < .003 else 0
+        # A sideways car at (.563,.197) repeated S+D five times. With
+        # no measured movement, do not drive further across the shoulder.
+        if stationary >= 2 and distance(start, car.position) < .003:
+            if rock or abs(angle_diff_deg(car.heading, bearing_deg(a, b))) > 75.:
+                await fail_parked_leg(car, *car.waypoint, "北路连续倒车无位移，停车地图未确认可安全接回")
     return None, retries
 
 
