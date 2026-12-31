@@ -75,6 +75,7 @@ NORTHWEST_EAST_SHOULDER = (.4531, .3633)
 # The north road and northeast crossing in the demonstration independently
 # measured .00086–.00090 map units per km/h-second between stopped map fixes.
 CAMP_UNITS_PER_KMH_SECOND = .00087
+MAP_ANCHOR_DISTANCE = .260
 CONTROL_PERIOD = .13
 NORTH_RETURN_LANE_RADIUS = .027
 SOUTH_RAMP_DIRT_Y = .642
@@ -89,22 +90,6 @@ SOUTHEAST_ENTRY_YAW = 12.
 TURN_CHECK_RADIUS = .030
 NORTHEAST_BRIDGE_AXIS = bearing_deg(NORTHEAST_BRIDGE_ENTRY, NORTHEAST_BRIDGE_EXIT)
 NORTHEAST_BRIDGE_LENGTH = distance(NORTHEAST_BRIDGE_ENTRY, NORTHEAST_BRIDGE_EXIT)
-
-# First and last guide (inclusive), maximum travel since the stopped map.
-# The lamp, hairpin and fork span two legs. A photograph between them does
-# not reset travel or make the parallel road on the minimap a better fix.
-ROAD_ANCHORS = {
-    2: ((5, 8, .220),),
-    3: ((1, 2, .220), (6, 8, .105), (9, 9, .065)),
-    4: ((6, 7, .090), (13, 15, .220)),
-    5: ((1, 2, .220),),
-    6: ((1, 3, .060), (9, 13, .260)),
-    7: ((1, 2, .260), (3, 6, .220)),
-    10: ((2, 4, .125),),
-    12: ((9, 11, .050),),
-    14: ((3, 7, .095),),
-    16: ((4, 11, .220),),
-}
 
 
 @dataclass(frozen=True)
@@ -143,7 +128,7 @@ class BayLane:
 # The northwest marker is behind the sign. Use the open branch on its east
 # side for the manoeuvre, retaining the original demonstration as a reference.
 BAY_LANES = {
-    CAMP_SOUTHEAST_BAY: BayLane((.607, .659), (.607, .583), 2, .002, 19.),
+    CAMP_SOUTHEAST_BAY: BayLane((.607, .659), (.607, .583), 2, .002, 16.),
     CAMP_NORTHEAST_BAY: BayLane(CAMP_NORTHEAST_BAY, (.606, .432), 5, .006, 19.),
     CAMP_NORTHWEST_BAY: BayLane((.447, .363), CAMP_NORTHWEST_EXIT, 1, .003, 15.),
 }
@@ -162,37 +147,13 @@ def driving_target(position, points, index, lookahead):
     return points[-1]
 
 
-def south_ramp_lane_x(y):
-    # At the foot of the slab x=.540 rode the west rubble and .550
-    # tipped right beside the drum. Blend back to the recorded crest.
-    x, crest_y = CAMP_SOUTH_RAMP_CREST
-    return x + min(.006, max(0., (y - crest_y) * .28))
-
-
-def south_ramp_retreat(point, heading):
-    # A .011 retreat from y=.618 left the front wheels on the incline.
-    # At the foot of the slab we may still be turning in from the west.
-    # Extend a straight reverse only when the rear also stays in the gap.
-    x, y = point
-    yaw_limit = 35. if y >= CAMP_SOUTH_RAMP_STRAIGHT[1][1] else 15.
-    if abs(angle_diff_deg(heading, 0.)) > yaw_limit:
-        return 0.
-    yaw = math.radians(heading)
-    travel = (SOUTH_RAMP_DIRT_Y + .003 - y) / math.cos(yaw)
-    rear_x = x - travel * math.sin(yaw)
-    if (0. < travel <= CAMP_REVERSE_DISTANCES[-1] and
-            min(x, rear_x) >= .530 and max(x, rear_x) <= .555):
-        return travel
-    return 0.
-
-
 def south_ramp_runup_pose(point, heading):
     # In the apron, check the projected front wheels against the east fence.
     along, lateral, yaw, projected = _bridge_line(point, heading, CAMP_SOUTH_RAMP_STRAIGHT[0], CAMP_SOUTH_RAMP_CREST)
     # Farther east, reverse only on the exposed dirt, with the rear
     # pointing back into the lane. There is rubble beside the incline.
-    wide = .634 <= point[1] <= .647 and .028 < lateral <= .036 and 0. <= yaw <= 35.
-    return (-.022 <= along <= .007 and (.006 <= lateral <= .028 or wide)
+    wide = .634 <= point[1] <= .647 and .568 < point[0] <= .576 and 0. <= yaw <= 35.
+    return (-.022 <= along <= .007 and (lateral >= .006 and point[0] <= .568 or wide)
             and abs(yaw) <= 35. and projected > .016)
 
 
@@ -421,13 +382,7 @@ def southeast_bridge_course(point, *, reverse=False):
             # Pull away from the south kerb sooner than we steer towards it.
             return SOUTHEAST_BRIDGE_AXIS - max(-11., math.degrees(math.atan2(lateral, .025)))
     limit = 12. if along >= 0. else 20.
-    lead = .040
-    if not reverse and along < -.016 and lateral > 0.:
-        # Starting at (.866,.686), even 239° left the car on the north
-        # verge. Aim across the dirt, then unwind before the bridge lip.
-        lead = max(.025, -along - .020)
-        limit = min(42., 20. + 1000. * (-along - .016))
-    trim = max(-limit, min(limit, math.degrees(math.atan2(lateral, lead))))
+    trim = max(-limit, min(limit, math.degrees(math.atan2(lateral, .040))))
     return SOUTHEAST_BRIDGE_AXIS + (trim if reverse else -trim)
 
 
@@ -495,17 +450,6 @@ def unsafe_bridge_entry(point, heading):
             return True
         return False
     return abs(yaw) > 35. or abs(lateral) > .014
-
-
-def bridge_anchor(leg, index, travel):
-    # The camp road mask removes the central 18 px (about .158 world units),
-    # larger than either deck. Keep the stopped map as the anchor in both
-    # gears until the next stop, including short retreats from a kerb.
-    if leg.index == 9 and index >= 2:
-        return travel < (.090 if index == 2 else .145)
-    if leg.index == 10 and index >= 7:
-        return travel < .085
-    return leg.index == 11 and travel < (.115 if index <= 2 else .105)
 
 
 def at_west_tower(point, heading):
@@ -647,21 +591,15 @@ class CampCar:
     def keep_throttle_on_trim(self):
         if self.on_narrow_bridge():
             return self.speed < 8.
-        if not self.waypoint or self.waypoint[0].index != 17 or self.speed >= 16.:
+        if not self.waypoint or self.speed >= 16.:
             return False
-        # At 17.14 a steering timeout cut W for .42 s at 9 km/h. The
-        # car stalled on the slope. Keep only an already held throttle
-        # while the nose and axle are lined up below the crest.
+        # Cutting W to release a steering key can strand the car on the slab.
         leg, index = self.waypoint
         x, y = self.position
-        # Allow the tail of a measured turn towards north. At 33° with
-        # -32°/s of yaw the next trim was already unwinding on the slab.
-        yaw = angle_diff_deg(self.heading, 0.)
-        closing = abs(yaw + .22 * self.yaw_rate) < abs(yaw)
-        front = x + .020 * math.sin(math.radians(yaw))
+        front = x + .020 * math.sin(math.radians(self.heading))
         return (leg.points[index] in CAMP_SOUTH_RAMP_STRAIGHT
                 and CAMP_SOUTH_RAMP_CREST[1] < y <= SOUTH_RAMP_DIRT_Y
-                and abs(yaw) <= (35. if closing else 20.)
+                and abs(angle_diff_deg(self.heading, 0.)) <= 20.
                 and min(x, front) >= .535 and max(x, front) <= .552)
 
     async def driving_feedback(self):
@@ -704,7 +642,7 @@ class CampCar:
                 read.cancel()
                 await asyncio.gather(read, return_exceptions=True)
 
-    async def measure(self, *, reverse=False, relative_only=False):
+    async def measure(self, *, reverse=False):
         sample, resumed = await self.driving_feedback()
         if resumed:
             await self.relocalize()
@@ -763,20 +701,9 @@ class CampCar:
                               f"实际采样间隔 {now - self.previous:.2f} 秒，按键 {sorted(self.game.browser.input.held)}")
         self.yaw_rate = .5 * self.yaw_rate + .5 * change / max(.08, dt)
         radians = math.radians(self.heading - .5 * change + (180. if reverse else 0.))
-        # At these narrow turns a biased road match concealed up to .012
-        # of drift. Limit dead reckoning to the short approaches immediately
-        # after the stopped map checks, then resume normal road matching.
-        anchored = bool(self.waypoint and bridge_anchor(*self.waypoint, self.travel))
-        if not anchored and not reverse and self.waypoint:
-            leg, index = self.waypoint
-            if leg.index == 17:
-                # The two inclines use different guides. On the south slab
-                # a westward snap of .010 hid the wheels riding the edge.
-                anchored = self.travel < .150 and leg.points[index] in (
-                    CAMP_SOUTH_ROCK_EXIT, *CAMP_SOUTH_RAMP_BEND, *CAMP_SOUTH_RAMP_STRAIGHT)
-            else:
-                anchored = any(start <= index <= end and self.travel < limit
-                               for start, end, limit in ROAD_ANCHORS.get(leg.index, ()))
+        # Short runs from a stopped map are more accurate on the meter than
+        # on a parallel road match. Keep this distance across leg photographs.
+        anchored = self.waypoint is not None and self.travel < MAP_ANCHOR_DISTANCE
         speed = .5 * (previous_speed + self.speed) if anchored else self.speed
         forward = speed * CAMP_UNITS_PER_KMH_SECOND * dt
         dx, dy = forward * math.sin(radians), -forward * math.cos(radians)
@@ -792,10 +719,8 @@ class CampCar:
         self.previous = now
         pos = float(self.position[0] + dx), float(self.position[1] + dy)
         self.travel += math.hypot(dx, dy)
-        # A road match can move the estimate by .011 even at zero speed.
-        # Reverses start and finish on stopped maps. Count only relative
-        # motion between them, including in bays and on unmapped shoulders.
-        if not anchored and not reverse and not relative_only and now - self.last_road >= .8:
+        # Never treat a stationary road snap as movement or reverse clearance.
+        if not anchored and not reverse and self.speed > 0. and now - self.last_road >= .8:
             self.last_road = now
             fix = _position_fix(self.pixels) if pos[1] > .76 else None
             if fix is None:
@@ -820,15 +745,11 @@ class CampCar:
 
     async def wait_at_stop(self, leg, index, *, allow_reverse_correction=True):
         await self.game.browser.input.release()
-        parked = await _brake_to_rest(self.game, "Space")
+        await _brake_to_rest(self.game, "Space")
         started = time.monotonic()
         stop = {"leg": leg.index, "waypoint": index, "stopped_utc_epoch": time.time()}
         if leg.points[index] in CAMP_REVERSE_BAYS:
             stop["maneuver"] = "reverse"
-        gray = vehicle_minimap_gray(parked)
-        step = vehicle_minimap_step(self.gray, gray, patrol=True, allow_sparse=True, camp=True) if self.gray is not None else None
-        if step is not None and math.hypot(*step) < .026:
-            self.position = tuple(float(a + b) for a, b in zip(self.position, step))
         stop_labels = {CAMP_SOUTHEAST_BAY: "camp_southeast_reverse",
                        CAMP_NORTHEAST_BAY: "camp_northeast_reverse", CAMP_NORTHWEST_BAY: "camp_northwest_reverse",
                        CAMP_RAMP_CREST: "camp_ramp_crest",
@@ -841,77 +762,62 @@ class CampCar:
             (4, 5): "camp_north_crates",
             # Check the position before the long run past the tower and raised platform.
             (4, 7): "camp_north_road",
-            # Waiting for 5.3 to correct a .025 lateral error left the
-            # car on the logs outside the downhill bend at (.572,.196).
-            (4, 12): "camp_north_hairpin",
             # Chained minimap estimates placed the car .012 east of
             # the lane at the fence, then south of the shallow crossing.
             (7, 6): "camp_west_fence", (7, 13): "camp_shallows",
             (9, 2): "camp_bridge_stop", (11, 2): "camp_bridge_stop",
-            (10, 1): "camp_east_drums",
             # At the south entrance, a .009 underestimate of easting
             # placed the nose against the low barrier beside the right fence.
             (12, 8): "camp_south_turn",
             (13, 2): "camp_south_entrance",
             (14, 2): "camp_northbound_lane",
-        }.get((leg.index, index))
-        if prefix:
-            # Read the map during the stationary pause already visible in the demonstration.
-            label = f"{prefix}_{leg.index}_{time.time_ns()}"
-            stop["evidence"] = await self.game.capture_evidence(label, fresh=False)
-            self.position, self.heading = await vehicle_map_fix(self.game)
-            self.game.patrol_map_relocalizations += 1
-            stop["map_evidence"] = await self.game.capture_evidence(label+"_map", frame=self.game.last_parked_world_map[2])
-            stop["map_pose"] = {"position": self.position, "heading": self.heading}
-            if leg.points[index] == CAMP_NORTHEAST_BRIDGE_STOP:
-                if not northeast_parked_on_lane(self.position, self.heading):
-                    if allow_reverse_correction and bridge_adjustment(self.position, self.heading, entrance=True):
-                        self.reset_clock()
-                        return False
-                    await fail_parked_leg(self, leg, index, "东北斜桥入口停车复核未对正桥面",
-                                          code="overworld_v2_bridge_off_deck")
-            if leg.points[index] in BAY_LANES:
-                lane = BAY_LANES[leg.points[index]]
-                aim, remaining, lateral, yaw, projected = lane.departure(self.position, self.heading)
-                stop["exit"] = dict(axis=lane.axis, aim=aim, remaining=remaining, lateral=lateral,
-                                    yaw=yaw, projected=projected)
-                self.game.ctx.log(f"倒车区 {leg.index}.{index}，车位 {self.position[0]:.4f},{self.position[1]:.4f}，"
-                                  f"车头 {self.heading:.1f}°，路轴 {lane.axis:.1f}°，横偏 {lateral:.4f}，"
-                                  f"出口投影 {projected:.4f}，目标 {aim:.1f}°")
-                if (remaining <= 0. or abs(lateral) > .025 or abs(yaw) > 65.
-                        or (leg.points[index] == CAMP_NORTHEAST_BAY and northeast_reverse_needs_runup(self.position, self.heading))):
-                    if allow_reverse_correction:
-                        self.reset_clock()
-                        return False
-                    await fail_parked_leg(self, leg, index, "倒车区停车复核未确认出库空间")
-                error = distance(self.position, leg.points[index])
-                stop["position_error"] = error
-                stop["nearby_stop"] = error > REVERSE_STOP_RADIUS
-                if error > REVERSE_STOP_TOLERANCE:
-                    self.game.ctx.log(f"倒车停点 {leg.index}.{index} 偏差 {error:.3f}，按实测车位继续")
-            if leg.index == 11:
-                deck = segment_progress(self.position, SOUTHEAST_BRIDGE_ENTRY, SOUTHEAST_BRIDGE_EXIT)
-                if not 0. < deck["t_raw"] < 1. or deck["deviation"] > .011:
-                    raise TaskError("overworld_v2_bridge_off_deck", "东南横桥停点的实测车位在桥面之外",
-                                    details={**stop, "position": self.position, "leg_index": leg.index,
-                                             "waypoint_index": index})
-        else:
-            fix = vehicle_minimap_fix(parked, self.position, radius=.06, allow_low_contrast=True, camp=True)
-            if fix is not None and distance(self.position, fix) <= .020:
-                self.position = tuple(.5 * (a+b) for a, b in zip(self.position, fix))
-            elif self.travel > .46:
-                self.position, self.heading = await vehicle_map_fix(self.game)
-                self.game.patrol_map_relocalizations += 1
+        }.get((leg.index, index), "camp_wait")
+        # Read the map during the stationary pause already visible in the demonstration.
+        label = f"{prefix}_{leg.index}_{time.time_ns()}"
+        stop["evidence"] = await self.game.capture_evidence(label, fresh=False)
+        self.position, self.heading = await vehicle_map_fix(self.game)
+        self.game.patrol_map_relocalizations += 1
+        stop["map_evidence"] = await self.game.capture_evidence(label+"_map", frame=self.game.last_parked_world_map[2])
+        stop["map_pose"] = {"position": self.position, "heading": self.heading}
+        if leg.points[index] == CAMP_NORTHEAST_BRIDGE_STOP:
+            if not northeast_parked_on_lane(self.position, self.heading):
+                if allow_reverse_correction and bridge_adjustment(self.position, self.heading, entrance=True):
+                    self.reset_clock()
+                    return False
+                await fail_parked_leg(self, leg, index, "东北斜桥入口停车复核未对正桥面",
+                                      code="overworld_v2_bridge_off_deck")
+        if leg.points[index] in BAY_LANES:
+            lane = BAY_LANES[leg.points[index]]
+            aim, remaining, lateral, yaw, projected = lane.departure(self.position, self.heading)
+            stop["exit"] = dict(axis=lane.axis, aim=aim, remaining=remaining, lateral=lateral,
+                                yaw=yaw, projected=projected)
+            self.game.ctx.log(f"倒车区 {leg.index}.{index}，车位 {self.position[0]:.4f},{self.position[1]:.4f}，"
+                              f"车头 {self.heading:.1f}°，路轴 {lane.axis:.1f}°，横偏 {lateral:.4f}，"
+                              f"出口投影 {projected:.4f}，目标 {aim:.1f}°")
+            if (remaining <= 0. or abs(lateral) > .025 or abs(yaw) > 65.
+                    or (leg.points[index] == CAMP_NORTHEAST_BAY and northeast_reverse_needs_runup(self.position, self.heading))):
+                if allow_reverse_correction:
+                    self.reset_clock()
+                    return False
+                await fail_parked_leg(self, leg, index, "倒车区停车复核未确认出库空间")
+            error = distance(self.position, leg.points[index])
+            stop["position_error"] = error
+            stop["nearby_stop"] = error > REVERSE_STOP_RADIUS
+            if error > REVERSE_STOP_TOLERANCE:
+                self.game.ctx.log(f"倒车停点 {leg.index}.{index} 偏差 {error:.3f}，按实测车位继续")
+        if leg.index == 11:
+            deck = segment_progress(self.position, SOUTHEAST_BRIDGE_ENTRY, SOUTHEAST_BRIDGE_EXIT)
+            if not 0. < deck["t_raw"] < 1. or deck["deviation"] > .011:
+                raise TaskError("overworld_v2_bridge_off_deck", "东南横桥停点的实测车位在桥面之外",
+                                details={**stop, "position": self.position, "leg_index": leg.index,
+                                         "waypoint_index": index})
         site = "倒车点附近停留" if stop.get("nearby_stop") else "示范停点"
         self.game.ctx.log(f"{site} {leg.index}.{index}，停稳等 {WAIT_SECONDS:.0f} 秒")
         await asyncio.sleep(max(0., WAIT_SECONDS - (time.monotonic() - started)))
         self.game.camp_waits.append({**stop, "position": self.position,
                                      "stationary_seconds": round(time.monotonic() - started, 2)})
         self.reset_clock()
-        if (leg.index, index) in ((4, 5), (7, 6), (7, 13), (13, 2), (14, 2)):
-            # Use the measured stop for the first steering correction. The
-            # stationary minimap can still show the same biased road match.
-            self.last_road = self.previous
+        self.last_road = self.previous
 
     async def keys(self, aim, desired, *, reverse=False):
         ctl = self.game.browser.input
@@ -925,7 +831,7 @@ class CampCar:
         on_se_bridge = bool(self.waypoint and self.waypoint[0].index == 11)
         on_narrow_bridge = self.on_narrow_bridge()
         apron = bool(self.waypoint and self.waypoint[0].index == 9 and self.waypoint[1] == 2)
-        precision = not reverse and (apron or on_narrow_bridge or slow)
+        precision = not reverse and (apron or on_narrow_bridge or slow or self.frame_age >= CONTROL_PERIOD)
         lag = min(.55, .22 + self.frame_age + self.period / 2) if precision else .19
         error = angle_diff_deg(aim, self.heading + min(14., max(-14., lag * self.yaw_rate)))
         guarded = self.guarded_steering() and (self.waypoint[0].index != 10 or self.waypoint[1] >= 2)
@@ -1074,22 +980,31 @@ async def back_to_east_apron(car, used, limit):
                              "evidence": scene, "map_evidence": map_scene})
 
 
+def south_ramp_retreat(point, heading):
+    """Return to level dirt only if the rear will stay inside the opening."""
+    x, y = point
+    if abs(angle_diff_deg(heading, 0.)) > (35. if y >= CAMP_SOUTH_RAMP_STRAIGHT[1][1] else 15.):
+        return 0.
+    angle = math.radians(heading)
+    travel = (SOUTH_RAMP_DIRT_Y + .003 - y) / math.cos(angle)
+    rear = x - travel * math.sin(angle)
+    if .530 <= min(x, rear) and max(x, rear) <= .555 and 0. < travel <= CAMP_REVERSE_DISTANCES[-1]:
+        return travel
+    return 0.
+
+
 def wheel_release_turn(leg, index, point, heading):
-    """One short forward turn towards a verified straight, never onto a bridge or bay."""
+    """Turn the nose inwards only if a short forward move stays on this straight."""
     start, end = leg.points[index-1:index+1]
-    if (leg.terrain == "water_crossing" or leg.index in (9, 11)
-            or start in BRIDGE_POINTS or end in BRIDGE_POINTS or start in BAY_LANES or end in BAY_LANES
-            or end in (EAST_BANK_BRIDGE_TURN, EAST_BANK_GUIDE, SOUTHEAST_BRIDGE_APPROACH)):
+    if (leg.terrain == "water_crossing" or leg.index in (9, 10, 11)
+            or any(p in BRIDGE_POINTS or p in BAY_LANES for p in (start, end))):
         return None
     if end == CAMP_SOUTH_RAMP_CREST:
         start = CAMP_SOUTH_RAMP_STRAIGHT[0]
     along, offset, yaw, _ = _bridge_line(point, heading, start, end)
-    # Allow room for the nudge and braking before the next corner.
     front = offset + .010 * math.sin(math.radians(yaw))
     if (0. <= along <= distance(start, end) - .010 and abs(yaw) <= 25.
-            and max(abs(offset), abs(front)) <= .015):
-        if end == CAMP_SOUTH_RAMP_CREST:
-            front = point[0] + .010 * math.sin(math.radians(heading)) - south_ramp_lane_x(point[1])
+            and max(abs(offset), abs(front)) <= .012):
         return -math.copysign(20., front)
     return None
 
@@ -1103,56 +1018,46 @@ async def reverse_past_obstacle(car, target, used, limit, strikes, *, south_rock
     axis = 0 if abs(forward[0]) >= abs(forward[1]) else 1
     first_attempt = used
     stationary = 0
-    rocked = False
-    release_turn = None
     waypoint = getattr(car, "waypoint", None)
+    turn = angle_diff_deg(nose, bearing_deg(origin, target))
+    steer = math.copysign(min(18., max(10., abs(turn))), turn)
+    release = None
     # Increase the clearance only on a new collision. A short reverse can
     # need more time, but it must not move the goalposts while backing up.
     level = min(strikes - 1 + int(south_rock), len(CAMP_REVERSE_DISTANCES) - 1)
-    clearance = max(minimum_clearance, CAMP_REVERSE_DISTANCES[level])
     runup = south_ramp_retreat(origin, nose) if target in CAMP_SOUTH_RAMP_STRAIGHT else 0.
-    extend = runup > clearance
-    clearance = max(clearance, runup)
+    clearance = max(minimum_clearance, CAMP_REVERSE_DISTANCES[level], runup)
     stop_at = origin[axis] - forward[axis] * clearance
     while True:
         attempt = strikes + used - first_attempt
         seconds = CAMP_REVERSE_SECONDS[min(attempt - 1, len(CAMP_REVERSE_SECONDS) - 1)]
-        if extend:
+        if runup > CAMP_REVERSE_DISTANCES[level]:
             seconds = max(seconds, min(3.5, 1.5 + 80. * abs(stop_at - car.position[axis])))
-        aim = nose
-        if release_turn is not None:
-            # Guide the rear back into the lane after swinging the nose in.
-            aim -= release_turn
-        elif not south_rock and ((used == first_attempt + 1 and (not extend or stationary))
-                                 or (rocked and stationary)):
-            turn = angle_diff_deg(nose, bearing_deg(origin, target))
-            steer = math.copysign(min(18., max(10., abs(turn))), turn)
-            aim += -steer if rocked and stationary % 2 else steer
         # A short initial retreat can be followed by two stationary attempts.
         # Compare adjacent stops, keeping the original clearance target.
-        rock = stationary == 2 and not rocked and not south_rock
-        if rock:
-            is_northeast_turn = (waypoint and getattr(waypoint[0], "index", None) == 14
-                                 and waypoint[1] >= 5)
-            if is_northeast_turn:
-                if await rejoin_northeast_staging_after_stall(car):
-                    return used, attempt
-                leg, index = waypoint
-                await fail_parked_leg(car, leg, index, "中央东北角零速调位未确认回到安全路段")
-            rocked = True
-            car.game.ctx.log("连续两次倒车无位移，本次倒挡短摆左右方向，移动后回正")
+        rock = stationary == 2 and not south_rock
+        if rock and waypoint and waypoint[0].index == 14 and waypoint[1] >= 5:
+            if await rejoin_northeast_staging_after_stall(car):
+                return used, attempt
+            await fail_parked_leg(car, *waypoint, "中央东北角零速调位未确认回到安全路段")
         previous = car.position
-        # Spend an existing attempt on a change of gear only if one more
-        # reverse remains. Never count the nudge itself as clearance.
+        # Spend one attempt on unloading a pinned wheel, leaving room to
+        # reverse again. Every attempt is measured from the first contact.
         nudge = None
-        if rocked and stationary == 3 and used < limit and waypoint and (clearance <= .017 or extend):
-            nudge = wheel_release_turn(*waypoint, car.position, car.heading)
-        if nudge is not None:
-            release_turn = nudge
+        if stationary == 3 and waypoint and not (south_rock or release) and used < limit:
+            nudge = wheel_release_turn(*waypoint, previous, car.heading)
+            if nudge is None and distance(origin, previous) < .003:
+                await fail_parked_leg(car, *waypoint, "连续倒车和左右摆动后，停车地图仍未确认位移")
+        if nudge:
+            release = nudge
             aim = car.heading + nudge
             mode = "换向前移"
-            await pull_forward_from_reverse(car, aim, travel=.004, seconds=1., nudge=True)
+            await pull_forward_from_reverse(car, aim, travel=.004, seconds=1., speed=6.)
         else:
+            aim = nose - (release or 0.)
+            if stationary and not (rock or south_rock or release):
+                aim += steer
+                steer = -steer
             mode = "摆轮倒车" if rock else "转向倒车" if aim != nose else "直倒"
             await back_to_clearance(car, aim, axis, stop_at=stop_at, seconds=seconds, rock=rock)
         moved = distance(previous, car.position)
@@ -1164,30 +1069,20 @@ async def reverse_past_obstacle(car, target, used, limit, strikes, *, south_rock
             trace.append(dict(at=time.time(), leg=waypoint[0].index, waypoint=waypoint[1], recovery=mode,
                               attempt=used, start=previous, aim=aim, position=car.position, heading=car.heading,
                               backed=backed, clearance=clearance))
-        if release_turn is not None:
+        if release:
             leg, index = waypoint
-            road = leg.points[max(0, index - 2):index+1]
-            if ((nudge is not None and moved > .010) or path_progress(car.position, road)["deviation"] > .016
+            road = leg.points[max(0, index-2):index+1]
+            if ((nudge and moved > .010) or path_progress(car.position, road)["deviation"] > .012
                     or abs(angle_diff_deg(car.heading, nose)) > 35.):
                 await fail_parked_leg(car, leg, index, "换向脱困后停车地图未确认仍在原车道")
-        # After a forward move require the full net clearance from the
-        # original contact. Only a normal retreat uses map quantization slack.
-        required = clearance if release_turn is not None else clearance - .003
-        on_dirt = not extend or car.position[1] >= SOUTH_RAMP_DIRT_Y
-        if nudge is None and backed >= required and on_dirt:
+        required = clearance if release else clearance - .003
+        if not nudge and backed >= required and (not runup or car.position[1] >= SOUTH_RAMP_DIRT_Y):
             return used, attempt
         # A diagonal skid can cross the single-axis stop without clearing
         # the obstacle along the original nose. Only the steering guide
         # moves. The parked-map projection and clearance above stay fixed.
         if (stop_at - car.position[axis]) * forward[axis] >= 0.:
             stop_at = car.position[axis] - forward[axis] * min(clearance, clearance - backed)
-        if (rock and stationary >= 3 and waypoint and waypoint[0].index == 6
-                and distance(origin, car.position) < .003
-                and wheel_release_turn(*waypoint, car.position, car.heading) is None):
-            # A rolled car at 6.13 reported 123° on the map. With no
-            # movement and no safe line for a gear change, stop here.
-            leg, index = car.waypoint
-            await fail_parked_leg(car, leg, index, "连续倒车和左右摆动后，停车地图仍未确认位移")
         if used >= limit:
             leg, index = car.waypoint
             await fail_parked_leg(car, leg, index, "停车地图未确认退够转向距离")
@@ -1218,9 +1113,8 @@ async def back_onto_north_road(car, points, first, last, used, retries):
         step = (retreat * math.sin(rear), -retreat * math.cos(rear))
         axis = 0 if abs(step[0]) > abs(step[1]) else 1
         seconds = NORTH_RETURN_REVERSE_SECONDS[min(attempt, len(NORTH_RETURN_REVERSE_SECONDS)) - 1]
-        rock = stationary == 2
         car.game.ctx.log(f"北路脱困 {attempt}/{retries}，低速倒车最多 {seconds:.1f} 秒")
-        await back_to_clearance(car, nose, axis, stop_at=here[axis] + step[axis], seconds=seconds, rock=rock)
+        await back_to_clearance(car, nose, axis, stop_at=here[axis] + step[axis], seconds=seconds, rock=stationary == 2)
 
         location = path_progress(car.position, road)
         moved = distance(here, car.position)
@@ -1228,24 +1122,19 @@ async def back_onto_north_road(car, points, first, last, used, retries):
         if location["deviation"] <= NORTH_RETURN_LANE_RADIUS and distance(start, car.position) >= .015:
             return first + location["segment_index"], attempt
         stationary = stationary + 1 if moved < .003 else 0
-        # A sideways car at (.563,.197) repeated S+D five times. With
-        # no measured movement, do not drive further across the shoulder.
-        if stationary >= 2 and distance(start, car.position) < .003:
-            if rock or abs(angle_diff_deg(car.heading, bearing_deg(a, b))) > 75.:
-                await fail_parked_leg(car, *car.waypoint, "北路连续倒车无位移，停车地图未确认可安全接回")
+        if stationary >= 3 and distance(start, car.position) < .003:
+            await fail_parked_leg(car, *car.waypoint, "北路连续倒车无位移，停车地图未确认可安全接回")
     return None, retries
 
 
-async def pull_forward_from_reverse(car, aim, *, travel, seconds, nudge=False):
+async def pull_forward_from_reverse(car, aim, *, travel, seconds, speed=13.):
     start = car.position
     deadline = time.monotonic() + seconds
     try:
         while time.monotonic() < deadline and distance(car.position, start) < travel:
-            await car.keys(aim, 6. if nudge else 13.)
+            await car.keys(aim, speed)
             await asyncio.sleep(CONTROL_PERIOD)
-            if not nudge:
-                await car.measure()
-            elif await car.measure(relative_only=True) in (None, "unknown"):
+            if await car.measure() in (None, "unknown"):
                 break
     finally:
         await car.game.browser.input.release()
@@ -1715,10 +1604,9 @@ async def drive_leg(car, leg, following, first, final, retries):
                     await game.browser.input.release()
                     await _brake_to_rest(game, "Space")
                     car.reset_clock()
-            elif (leg.index, index) in ((2, 4), (6, 8), (7, 2), (16, 3)):
-                # Reset drift before the lamp, fork, trees and warehouse.
-                # At 16.7 the road match jumped left just as the car passed
-                # the guide, sending it back north into the opposite wall.
+            elif (leg.index, index) in ((2, 4), (6, 8)):
+                # The two longest uninterrupted runs exceed .65 before
+                # the next stop. Reanchor before the lamp and the bank.
                 await car.relocalize()
                 point = car.position
             elif northeast_apron:
@@ -1903,7 +1791,7 @@ async def drive_leg(car, leg, following, first, final, retries):
                 if south_ramp_runup_pose(point, car.heading):
                     # The wide entry needs room to reach the centreline
                     # before the front wheels meet the rubble at y=.624.
-                    wide = point[0] > CAMP_SOUTH_RAMP_STRAIGHT[0][0] + .028
+                    wide = point[0] > .568
                     stop_at = .663 if wide else point[1] + .015
                     while car.position[1] < stop_at - .005:
                         if recoveries >= retries:
@@ -2175,10 +2063,6 @@ async def drive_leg(car, leg, following, first, final, retries):
             lead = .029
         elif southwest_rock or southwest_barracks:
             lead = .014
-        elif leg.index == 6 and index >= len(leg.points)-2 and following:
-            # Start the left turn before the drum at 6.12. Waiting until
-            # the leg-end photo sent the car into the crates at (.214,.587).
-            lead = .065
         elif north_bend:
             lead = .021
         elif southwest_exit or southwest_fork or west_fence or ridge_bend:
@@ -2190,31 +2074,18 @@ async def drive_leg(car, leg, following, first, final, retries):
             ahead = leg.points[:-1]
         horizon = lead + car.advance
         aim = bearing_deg(point, driving_target(point, ahead, index, horizon))
-        if leg.index == 2 and index in (7, 8):
-            # The lamp is on the west shoulder at (.132,.788). Clear it
-            # before crossing the fork, then turn left ahead of the crates
-            # so the checkpoint photo is taken with the wheels already west.
-            if point[1] - car.advance > .792:
-                aim = bearing_deg(point, (.137, point[1] - .024))
-            elif point[1] > .754 and point[0] > .116:
-                aim = bearing_deg(point, (.105, .764))
         if west_fence and 6 <= index <= 9 and .442 <= point[1] <= .530:
-            # Chasing 16.7 from x=.372 aimed at 137° and swung across
-            # the dirt track into the fence rubble. Ease back along the
-            # west half of the lane instead of cutting diagonally across.
-            lane = bearing_deg(point, (.390, point[1] + .033)) % 360.
-            aim = max(163., min(202., lane))
+            aim = max(163., min(202., aim % 360.))
         if leg.index == 3 and 6 <= index <= 9 and point[0] < .065 and .580 <= point[1] <= .685:
             # Aiming all the way to 3.9 re-hit the tower even after .027
             # of confirmed reverse. Pass its eastern side before heading north.
             aim = min(48., bearing_deg(point, (.070, min(.580, point[1] - .014))))
         clear_north_drums = (leg.index == 4 and index in (6, 7) and not recoveries
-                             and .098 <= point[0] <= .13 and .166 < point[1] - car.advance <= .205
-                             and (point[0] >= .104 or point[1] <= .184)
+                             and .110 <= point[0] <= .13 and .166 < point[1] - car.advance <= .205
                              and abs(angle_diff_deg(car.heading, 0.)) <= 35.)
         if clear_north_drums:
-            # Once past the left crates, even a start at (.101,.181)
-            # struck the right drums at (.122,.171) with full right lock.
+            # The right shoulder ends at the drums near (.118,.166).
+            # Return to the center of the straight before steering east.
             aim = max(-16., bearing_deg(point, (.109, point[1] - .020)))
         if ridge_bend and index <= 3 and point[0] > .203 and .203 <= point[1] <= .224:
             # Starting at (.219,.212) with left lock strands the car on
@@ -2225,12 +2096,6 @@ async def drive_leg(car, leg, following, first, final, retries):
             projected_x = point[0] - car.advance - min(.006, .28 * car.speed * CAMP_UNITS_PER_KMH_SECOND)
             west = 270. + max(0., min(7., 1000. * (point[1] - .210)))
             aim = min(west, max(218., 236. + (projected_x - .203) * 2400.))
-        if leg.index == 6 and 8 <= index <= 11 and .378 <= point[1] < .486 - car.advance:
-            # Two westward road matches at the crates steered the car
-            # east over the lip at 6.10. Stay on the dirt to the foot of
-            # the slope before looking ahead to the turn towards 6.11.
-            lane = bearing_deg(point, (leg.points[10][0], max(.470, point[1] + .030)))
-            aim = 180. + max(-16., min(16., angle_diff_deg(lane, 180.)))
         if stone_corner and index == 5:
             # The outer guide clears the rubble. If the nose already runs wide
             # of the approach, blend towards the next guide before the grass
@@ -2246,11 +2111,6 @@ async def drive_leg(car, leg, following, first, final, retries):
             lead_in = .460 - point[1] + car.advance
             if lead_in >= 0.:
                 aim = min(aim, -min(52., 6. + 2200. * lead_in))
-        if stone_corner and index == 6 and point[0] < .612 and point[1] < .448:
-            # The last guide is almost underneath the car. Countersteering
-            # to face it left the nose at 333° and reversed into the post.
-            # Finish the arc towards the dirt before braking to change gear.
-            aim = min(aim, -40.)
         # The approach is westbound. At 12.8 a car still facing 265° has
         # enough steering lock but too little road to carry speed to the west.
         # Aim at the north edge of the stop, then follow the painted lane.
@@ -2289,12 +2149,8 @@ async def drive_leg(car, leg, following, first, final, retries):
         elif south_bend and point[0] + car.advance >= SOUTH_RAMP_TURN_X:
             # Turn progressively from east to north. Aiming at the next
             # dot alone sent the steering back to the right at x=.517.
-            # On a deeper line at y=.652 the same arc met the west
-            # rubble. Keep the early turn on the tight line at y=.637.
-            extra = min(.003, max(0., point[1] - SOUTH_RAMP_DIRT_Y))
-            width = CAMP_SOUTH_RAMP_STRAIGHT[0][0] - SOUTH_RAMP_TURN_X
-            through = max(0., point[0] + car.advance - SOUTH_RAMP_TURN_X - extra)
-            aim = 90. * max(0., 1. - through / width)
+            width = CAMP_SOUTH_RAMP_BEND[-1][0] - SOUTH_RAMP_TURN_X
+            aim = 90. * max(0., 1. - (point[0] + car.advance - SOUTH_RAMP_TURN_X) / width)
         elif south_bend:
             # Stay parallel on the flat dirt (y=.641–.645). Steering back
             # south for a few pixels of error hit the pole on the right.
@@ -2304,32 +2160,21 @@ async def drive_leg(car, leg, following, first, final, retries):
         if south_climb and abs(point[0] - CAMP_SOUTH_RAMP_CREST[0]) <= .038:
             # Keep the nose on the lane centre as the front wheels crest. Aiming
             # at the nearly coincident waypoint swung the car across the incline.
-            lane_x = south_ramp_lane_x(point[1])
+            lane_x = CAMP_SOUTH_RAMP_CREST[0]
             after_rubble = (last_generic_block and .529 <= last_generic_block[0] <= .545
                             and .623 <= last_generic_block[1] <= .638)
-            if point[1] > CAMP_SOUTH_RAMP_STRAIGHT[0][1]:
-                # The axle stopped at y=.637 before the old .635 trigger.
-                # Aim into the gap on the dirt. Unwind early if the front
-                # wheels already project east of the slab's centre line.
-                front = point[0] + (.012 + car.advance) * math.sin(math.radians(car.heading))
-                lane_x = max(CAMP_SOUTH_RAMP_CREST[0], lane_x - max(0., front - lane_x))
-            lane = bearing_deg(point, (lane_x, point[1] - .027))
+            front = point[0] + car.advance * math.sin(math.radians(car.heading))
+            lane = math.degrees(math.atan2(lane_x - front, .023 + car.advance))
             limit = 30. if point[1] > CAMP_SOUTH_RAMP_STRAIGHT[0][1] or point[0] > .551 else 14.
             if ramp_runup_used and point[0] > .558 and point[1] >= .640:
                 limit = 44.
             aim = max(-limit, min(limit, angle_diff_deg(lane, 0.)))
-            if after_rubble and .512 <= point[0] < .536 and .630 <= point[1] <= .660:
+            if after_rubble and .512 <= point[0] <= .536 and .630 <= point[1] <= .660:
                 # A long retreat put the car back on dirt at (.522,.647),
                 # facing 59°. Clamping immediately to 30° hit the same rock
                 # at x=.530. Restore the eastward arc before aiming north.
                 remaining = .536 - point[0] - car.advance
                 aim = max(aim, min(60., 17. + 3000. * remaining))
-        if leg.index == 10 and 2 <= index <= 4 and point[1] < .550:
-            # The original chord through (.911,.508) clips the raised
-            # platform and drums. Stay on the dirt east of them, then
-            # blend onto the original southbound line before the fork.
-            lane_x = points[4][0] + .007 * min(1., (.550 - point[1]) / .025)
-            aim = 180. - max(-18., min(18., math.degrees(math.atan2(lane_x - point[0], .027))))
         if east_apron or (east_turn and turn_checked and point[1] >= target[1]):
             # A late turn already level with the apron must align with the
             # deck. Aiming at the nearby guide can swing the nose past north.
@@ -2384,14 +2229,10 @@ async def drive_leg(car, leg, following, first, final, retries):
             desired = 19. if index <= 4 else 15.
         elif target == CAMP_NORTHWEST_EXIT:
             desired = 15.
-        elif leg.index == 6 and 8 <= index <= 10:
-            desired = 13.
-        elif ridge_bend:
+        elif leg.index == 6 or (leg.index == 7 and index <= 2):
             # Keep the cap past the fallen trunks. Accelerating at 6.8
             # while still on the bank previously rolled the car.
             desired = 14. if index < 4 else 16.
-        elif (leg.index == 6 and index >= 11) or (leg.index == 7 and index <= 2):
-            desired = 15.
         elif leg.index == 7 and index <= 8:
             desired = 19. if index == 3 else 23.
         elif leg.index == 8:
@@ -2419,14 +2260,14 @@ async def drive_leg(car, leg, following, first, final, retries):
             # car ricocheted into the wall before it could finish the bend.
             desired = 24. if index == 1 else 18.
         elif southwest_exit:
-            desired = 12. if leg.index == 2 else 15.
+            desired = 15.
         elif southwest_barracks:
             desired = 22. if index == 4 else 17.
         elif southwest_fork:
             desired = 23.
         elif north_bend:
             desired = 16. if index <= 5 or (index == 10 and point[0] < .286) else 22.
-        if not backing and leg.end in BAY_LANES and distance(point, leg.points[-2]) < .060:
+        if not backing and leg.end in BAY_LANES and distance(point, leg.points[-2]) < .080:
             # The approach to the bays is shorter than a normal road bend.
             # Settle before turning across the verge beside the crates.
             desired = min(desired, BAY_LANES[leg.end].speed)

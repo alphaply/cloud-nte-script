@@ -6399,17 +6399,20 @@ async def test_south_gate_releases_throttle_and_reports_unconfirmed_crossing(mon
 
 
 @pytest.mark.asyncio
-async def test_diagnostics_rejects_old_checkpoint_before_reading_position(monkeypatch):
+@pytest.mark.parametrize("revision", [None, "camp-doorstep-20261222-52"])
+async def test_diagnostics_rejects_old_checkpoint_before_reading_position(monkeypatch, revision):
     game = _make_fake_game()
     locate = AsyncMock()
     monkeypatch.setattr(workflow, "vehicle_map_fix", locate)
     with pytest.raises(ValueError, match="路线预览"):
         await workflow.survey(game, {"stage": "driving", "execute": True, "start": "patrol_checkpoint",
+                                     "route_revision": revision,
                                      "leg_index": 8, "waypoint_index": 2, "back_out": True})
     locate.assert_not_awaited()
 
 
-def test_journal_restarts_only_legacy_unfinished_routes():
+@pytest.mark.parametrize("revision", [None, "camp-doorstep-20261222-52"])
+def test_journal_restarts_only_legacy_unfinished_routes(revision):
     game = _make_fake_game()
     config = SimpleNamespace(timezone="Asia/Shanghai", refresh_hour=5)
     journal = workflow.OverworldV2Journal(game, config)
@@ -6418,9 +6421,12 @@ def test_journal_restarts_only_legacy_unfinished_routes():
     assert journal.current_round(1) is None
     assert workflow.report(journal, workflow.OverworldV2Defaults(), "already_done")["completed_legs"] == 0
     journal.daily["rounds"] = [complete, {"finished": False, "stage": "driving", "position": [0., 0.],
+                                           "route_revision": revision, "patrol_photos": ["old"], "telemetry": {"leg": 17},
+                                           "materials": {"甲硬币": 48},
                                            "visited_legs": ["旧线"], "stuck_recoveries": 3}]
     reopened = journal.current_round(2)
     assert reopened == {"finished": False, "stage": "init", "visited_legs": [], "stuck_recoveries": 0,
+                        "materials": {"甲硬币": 48},
                         "route_revision": routes.DEMO_CIRCUIT_REVISION}
     assert journal.daily["rounds"][0] == complete
 
