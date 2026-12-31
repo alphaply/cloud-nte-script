@@ -231,6 +231,16 @@ def at_east_bank_rocks(point, heading):
     return .853 <= x <= .871 and .527 <= y <= .550 and 5. <= heading % 360. <= 48.
 
 
+def east_bank_reverse_rejoin(point, heading, points):
+    """A 10.5 retreat can end one segment behind the usual P3–P6 window."""
+    if (segment_progress(point, points[4], points[5])["deviation"] <= .075
+            or path_progress(point, points[3:7])["deviation"] <= .023):
+        return False
+    lane = segment_progress(point, points[2], points[3])
+    return (0. <= lane["t_raw"] <= 1. and lane["deviation"] <= .023
+            and abs(angle_diff_deg(bearing_deg(points[2], points[3]), heading)) <= 80.)
+
+
 async def back_around_east_bank_rocks(car):
     """Turn the rear south, then east along the short spur to the main lane."""
     origin, nose = car.position, math.radians(car.heading)
@@ -1252,6 +1262,7 @@ async def drive_leg(car, leg, following, first, final, retries):
     west_tower_checked = False
     ridge_checked = False
     east_lane_checked = False
+    east_reverse_rejoined = False
     bridge_checked = False
     last_northeast_bridge_fix = None
     last_deck_point = None
@@ -1983,6 +1994,12 @@ async def drive_leg(car, leg, following, first, final, retries):
                     recoveries += getattr(car, "_camp_route_rejoin_attempts", 1)
                     car._camp_route_rejoin_index = None
                     car.game.ctx.log(f"中央东北角脱困后接回第 {leg.index} 段折点 {index}")
+                elif (leg.index == 10 and index == 5 and resume_floor <= 3 and not east_reverse_rejoined
+                      and east_bank_reverse_rejoin(car.position, car.heading, leg.points)):
+                    # back_to_clearance just released the keys and read the stopped map.
+                    east_reverse_rejoined = True
+                    index = 3
+                    game.ctx.log("东岸倒车后停车地图确认仍在南行道路上，接回 10.3")
                 if at_south_rock and car.position[0] < .451:
                     outside_point = CAMP_SOUTH_ROCK_OUTSIDE if car.position[0] < .444 else CAMP_SOUTH_ROCK_EXIT
                     if outside_point in leg.points:

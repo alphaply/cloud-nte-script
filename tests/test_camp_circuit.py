@@ -2582,6 +2582,115 @@ async def test_east_bank_slows_before_the_fork_and_brakes_without_steering(monke
     assert car.keys.await_args.args[1] <= 18.
 
 
+@pytest.mark.parametrize(("point", "heading", "expected"), [
+    ((.908262, .491871), 183.01, True),
+    ((.908262, .491871), 3., False),    # turned back north
+    ((.862, .538), 29., False),         # inner fork
+    ((.880, .492), 183., False),        # outside the lane
+    ((.828, .710), 265., False),        # bridge mouth
+    ((.907, .506), 184., False),        # still within .075 of P4–P5
+    ((.912, .487), 184., False),        # behind P2, clamped projection misleading
+    ((.917, .534), 184., False),        # already on the usual P3–P6 window
+])
+def test_east_bank_reverse_uses_only_the_previous_southbound_segment(point, heading, expected):
+    points = routes.build_demo_route()[9].points
+    assert camp_drive.east_bank_reverse_rejoin(point, heading, points) is expected
+
+
+def test_east_bank_reverse_projection_boundaries():
+    # An axis-aligned lane separates the cutoffs from map rounding and neighbouring bends.
+    points = (None, None, (0., 0.), (0., .1), (0., .2), (0., .3), (0., .4))
+    rejoin = camp_drive.east_bank_reverse_rejoin
+    assert rejoin((.023, 0.), 100., points)
+    assert rejoin((-.023, .05), 260., points)
+    assert not rejoin((.023001, .05), 180., points)
+    assert not rejoin((0., .05), 260.001, points)
+    assert not rejoin((0., .05), 99.999, points)
+    assert not rejoin((0., -.000001), 180., points)
+    assert not rejoin((0., .100001), 180., points)
+    assert not rejoin((0., .078), 180., points)  # existing window takes priority
+
+
+@pytest.mark.parametrize(("first", "repeat"), [(1, False), (3, False), (4, False), (1, True)])
+async def test_east_bank_stalled_10_5_reuses_reverse_map_once(monkeypatch, first, repeat):
+    leg = routes.build_demo_route()[9]
+    now = 0.
+    log, orders, map_reads = [], [], []
+    ctl = SimpleNamespace(held=set(), release=AsyncMock())
+    game = SimpleNamespace(ctx=SimpleNamespace(log=log.append), browser=SimpleNamespace(input=ctl),
+                           patrol_map_relocalizations=0, capture_evidence=AsyncMock(return_value="stop.png"))
+    before = ((.907, .506), 184.)
+    after = ((.908262, .491871), 183.01)
+    expected = first <= 3
+
+    async def sleep(delay):
+        nonlocal now
+        now += delay
+
+    monkeypatch.setattr(camp_drive, "time", SimpleNamespace(
+        monotonic=lambda: now, time=lambda: now, time_ns=lambda: int(now * 1e9)))
+    monkeypatch.setattr(camp_drive.asyncio, "sleep", sleep)
+    car = camp_drive.CampCar(game, None, leg.points[first], 184.)
+    car.wait_at_stop = AsyncMock()
+    # Follow the real reverse, braking and relocalization paths. On returning
+    # from the stopped map the next measurement retains its exact position.
+    attempts = 2 if repeat else 1
+    samples = [(i, leg.points[i]) for i in range(first, 5)]
+    for attempt in range(attempts):
+        samples.extend([(5, (.916, .580)), (5, "reverse")])
+        if expected and attempt == 0:
+            samples.extend([(3, None), (3, leg.points[3]), (4, leg.points[4])])
+    success = expected and not repeat
+    if success:
+        samples.extend((i, leg.points[i]) for i in (5, 6, 6, 7, 8))
+    else:
+        samples.append((5, None))
+
+    async def measure(*, reverse=False):
+        index, sample = samples.pop(0)
+        assert car.waypoint == (leg, index)
+        assert reverse == (sample == "reverse")
+        if reverse:
+            car.position = (.908, .485)  # rolling estimate is not the stopped fix
+        elif sample is not None:
+            car.position = sample
+            if sample == (.916, .580):
+                await sleep(4.)
+        return "zero"
+
+    async def keys(aim, speed, *, reverse=False):
+        orders.append((car.waypoint[1], reverse, len(map_reads)))
+        if not reverse:
+            assert car.position == after[0] and 155. < aim % 360. < 195.
+        return 1
+
+    fixes = iter([before, after] * attempts + ([(leg.points[6], 213.)] if success else [after]))
+
+    async def read_map(game):
+        map_reads.append(car.waypoint[1])
+        game.last_parked_world_map = (now, None, "map")
+        return next(fixes)
+
+    monkeypatch.setattr(camp_drive, "_brake_to_rest", AsyncMock())
+    monkeypatch.setattr(camp_drive, "vehicle_map_fix", read_map)
+    car.measure, car.keys = measure, keys
+    run = camp_drive.drive_leg(car, leg, (), first, False, 5)
+    if success:
+        result = await run
+        assert result.completed and result.stuck_recoveries == 1
+        assert map_reads == [5, 5, 6]  # only the normal bridge turn after the two fixes
+    else:
+        with pytest.raises(camp_drive.TaskError, match="南行道路"):
+            await run
+        assert game.capture_evidence.await_count == 2
+    assert not samples
+    assert car.wait_at_stop.await_count == int(first == 1)
+    assert sum("接回 10.3" in line for line in log) == int(expected)
+    assert sum("实退 0.014" in line for line in log) == attempts
+    assert orders == [(5, True, 1)] + ([(3, False, 2)] if expected else []) + (
+        [(5, True, 3)] if repeat else [])
+
+
 @pytest.mark.parametrize("on_road", [True, False])
 async def test_east_bank_rechecks_reversed_heading_before_throttle(monkeypatch, on_road):
     leg = routes.build_demo_route()[9]
