@@ -613,6 +613,23 @@ def test_custom_mirror_first_and_failed_attempts_start_over(tmp_path, monkeypatc
         assert (source, 0, size) in reports
 
 
+def test_malformed_direct_root_does_not_block_a_range_averse_origin(tmp_path):
+    release = archive_release(b"zip", download_url="https://origin.example/test.zip")
+
+    def handle(request):
+        if "range" in request.headers:
+            return httpx.Response(416)
+        return httpx.Response(200, content=b"zip")
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        result = download_release_archive(
+            release, tmp_path / "test.zip", client=client,
+            direct_mirrors=["https://bad.example:invalid/releases"],
+        )
+    assert result.path.read_bytes() == b"zip" and result.url_used == release.download_url
+    assert not list(tmp_path.glob(".dl-*"))
+
+
 def test_direct_mirrors_keep_release_paths_separate_from_github_proxies(tmp_path):
     root = "https://assets.example/root"
     release = archive_release(b"zip", download_url="", asset_name="cloud file.zip")

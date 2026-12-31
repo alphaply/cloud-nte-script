@@ -379,7 +379,7 @@ def _rank_sources(http, sources, timeout):
             with http.stream("GET", source.url, headers=headers, timeout=timeout) as response:
                 if response.status_code in (200, 206) and next(response.iter_bytes(), b""):
                     return time.monotonic() - start
-        except (httpx.HTTPError, ValueError, OSError):
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError, OSError):
             pass
         return float("inf")
 
@@ -516,7 +516,7 @@ def download_release_archive(
                     url_used=source.url,
                     mirror_used=source.label,
                 )
-            except (httpx.HTTPError, ValueError, OSError) as exc:
+            except (httpx.HTTPError, httpx.InvalidURL, ValueError, OSError) as exc:
                 retry_reason = ("速度过低" if isinstance(exc, TimeoutError) else
                                 "连接超时" if isinstance(exc, httpx.TimeoutException) else "下载失败")
                 errors.append(f"{source.name}: {type(exc).__name__}")
