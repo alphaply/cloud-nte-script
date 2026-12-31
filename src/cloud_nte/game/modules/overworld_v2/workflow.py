@@ -2257,7 +2257,7 @@ async def stage_drive_to_gate_and_patrol(
             photos.append({"leg": result.to_name, "file": photo, "position": list(result.position),
                            "reached_utc_epoch": time.time() - (time.monotonic() - reached),
                            "elapsed_seconds": round(reached - patrol_started, 1), "leg_seconds": leg_seconds,
-                           "map_relocalizations": map_checks})
+                           "map_relocalizations": map_checks, "stuck_recoveries": result.stuck_recoveries})
             if current_round is not None:
                 current_round["patrol_photos"] = list(photos)
         label = f"{result.from_name}->{result.to_name}"
