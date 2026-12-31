@@ -9,7 +9,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-from launcher import ENGINE, emit, file_sha, progress
+from launcher import ENGINE, DownloadProgress, emit, file_sha, progress
 
 RELEASES = "https://github.com/alphaply/cloud-nte-script/releases/"
 
@@ -50,29 +50,26 @@ def upgrade_from_installer(runtime, updater):
         return False
     if file_sha(archive) != archive.with_suffix(".sha256").read_text("ascii").strip():
         raise ValueError("安装包中的应用文件校验失败，请重新下载安装包。")
-    emit("updating", message=f"正在从安装包更新至 v{version}", percent=46)
+    emit("updating", message=f"正在从安装包更新至 v{version}", percent=31)
     apply_zip_archive(
         runtime.app, archive, state_path=updater.state_path, target_version=version,
-        sync_deps_fn=lambda _: runtime.sync(),
+        sync_deps_fn=lambda _: runtime.sync(updating=True),
     )
     return True
 
 
 def download_progress(start, end):
-    """Show source retries and bytes without disclosing a custom mirror URL."""
-    previous = None
+    meter = DownloadProgress("release", "正在下载轻量更新", start, end)
 
-    def report(attempt, received, size):
-        nonlocal previous
-        current = (attempt, received // 1048576)
-        if current == previous and received != size:
-            return
-        previous = current
-        percent = start + min(end - start, (end - start) * received // size) if size > 0 else start
-        amount = f"{received / 1048576:.1f}"
-        if size > 0:
-            amount += f" / {size / 1048576:.1f}"
-        progress(percent, f"正在下载轻量更新 · 来源 {attempt} · {amount} MiB")
+    def report(source, received, size):
+        if not received:
+            if isinstance(source, int):  # Older cores only report the attempt number.
+                meter.begin("application.zip", "下载源", source, 0, total=size)
+            else:
+                meter.begin(source.file, source.name, source.index, source.count,
+                            reason=source.retry_reason, total=size)
+        else:
+            meter.report(received, size, done=received == size)
 
     return report
 
@@ -98,13 +95,16 @@ def update(runtime, mode):
         runtime.app,
         Path(os.environ["CLOUD_NTE_DATA_DIR"]),
         check_timeout=1.8 if mode == "auto" else 4,
-        sync_deps_fn=lambda _: runtime.sync(),
+        sync_deps_fn=lambda _: runtime.sync(updating=True),
         self_check_fn=runtime.verify,
     )
     if updater.mode != "zip":
         raise ValueError("桌面托管服务只允许更新独立应用目录")
-    # Older installed cores still accept the normal constructor during a repair.
-    updater.download_progress = download_progress(46, 48) if mode == "auto" else download_progress(16, 25)
+    report = download_progress(31 if mode == "auto" else 16, 55)
+    if hasattr(updater, "transfer_progress"):
+        updater.transfer_progress = report
+    else:
+        updater.download_progress = report
     try:
         if mode == "auto":
             if not updater.effective_auto_update():
@@ -112,19 +112,19 @@ def update(runtime, mode):
             if upgrade_from_installer(runtime, updater):
                 # Keep pending_version armed until the real service passes its health check.
                 return
-            emit("updating", message="正在检查轻量更新，离线时继续使用本地版本", percent=46)
+            emit("updating", message="正在检查轻量更新，离线时继续使用本地版本", percent=31)
             outcome = updater.run_startup_update()
             if outcome.action in {"rolled_back", "failed"}:
                 emit("problem", message=outcome.message)
             elif outcome.needs_reexec:
-                progress(51, "轻量更新已安装，正在验证新版本")
+                progress(63, "轻量更新已安装，正在验证新版本")
         else:
             progress(16, "正在获取轻量更新清单")
             result = updater.apply_update()
             if not result.ok:
                 emit("problem", message=result.message[:260])
             else:
-                progress(51, result.message[:260])
+                progress(63, result.message[:260])
     except Exception:
         traceback.print_exc()
         emit("problem", message="轻量更新失败，正在恢复本地服务。")

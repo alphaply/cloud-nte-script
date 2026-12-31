@@ -13,7 +13,7 @@ use std::{
 };
 use tauri::{AppHandle, Manager};
 
-use crate::{handle_event, show_failure, show_progress, shutdown, Action, Event};
+use crate::{handle_event, show_failure, show_progress, shutdown, Action, Event, Shell, Transfer};
 
 // Use direct CPython mirrors first. GitHub proxies still require connectivity to a relay.
 const PYTHON_MIRRORS: [(&str, &str); 5] = [
@@ -275,11 +275,22 @@ fn python(app: &AppHandle, paths: &Paths, actions: &Receiver<Action>) -> io::Res
         .chain([("uv 默认源", None)]);
     let total = PYTHON_MIRRORS.len() + 1 + usize::from(custom.is_some());
     for (index, (label, mirror)) in sources.enumerate() {
-        let message = format!(
-            "正在准备便携 Python 3.12 · {label}（{}/{total}）",
-            index + 1
-        );
-        show_progress(app, 10, &message);
+        let heartbeat = |elapsed| {
+            app.state::<Shell>().state.lock().unwrap().record(
+                10,
+                "正在准备便携 Python 3.12",
+                Some(Transfer {
+                    stage: "python".into(),
+                    source: label.into(),
+                    index: index + 1,
+                    count: total,
+                    retry: index > 0,
+                    elapsed,
+                    ..Transfer::default()
+                }),
+            );
+        };
+        heartbeat(0);
         let mut child = spawn(python_install(paths, mirror)?)?;
         let started = Instant::now();
         let mut last_update = 0;
@@ -295,8 +306,8 @@ fn python(app: &AppHandle, paths: &Paths, actions: &Receiver<Action>) -> io::Res
                 child.kill()?;
                 break;
             }
-            if elapsed >= last_update + 5 {
-                show_progress(app, 10, &format!("{message} · 已等待 {elapsed} 秒"));
+            if elapsed > last_update {
+                heartbeat(elapsed);
                 last_update = elapsed;
             }
             if let Ok(Action::Quit) = actions.recv_timeout(Duration::from_millis(120)) {
@@ -434,7 +445,7 @@ pub fn supervise(app: AppHandle, paths: Paths, actions: Receiver<Action>) {
     let mut repair = false;
     loop {
         let shell = app.state::<crate::Shell>();
-        shell.state.lock().unwrap().phase = "starting";
+        shell.state.lock().unwrap().begin("starting");
         shell.tray.status("启动中", false);
         show_progress(&app, 4, "正在检查本地环境");
         match launch(&app, &paths, &actions, repair) {

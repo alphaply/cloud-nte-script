@@ -34,6 +34,22 @@ enum Action {
     ForceQuit,
 }
 
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Transfer {
+    stage: String,
+    file: String,
+    source: String,
+    index: usize,
+    count: usize,
+    elapsed: u64,
+    retry: bool,
+    reason: String,
+    received: Option<u64>,
+    total: Option<u64>,
+    bytes_per_second: Option<u64>,
+}
+
 #[derive(Clone, Default, Serialize)]
 struct Snapshot {
     percent: u8,
@@ -42,6 +58,8 @@ struct Snapshot {
     phase: &'static str,
     failed: bool,
     log: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transfer: Option<Transfer>,
     #[serde(skip)]
     port: Option<u16>,
 }
@@ -56,6 +74,52 @@ struct Event {
     #[serde(default)]
     imported: bool,
     port: Option<u16>,
+    transfer: Option<Transfer>,
+}
+
+impl Snapshot {
+    fn begin(&mut self, phase: &'static str) {
+        // A manual update after ready or an explicit retry starts a new run.
+        // Automatic updates and their dependency sync share startup's high-water mark.
+        if self.phase == "ready" || self.failed {
+            self.percent = 0;
+            self.log.clear();
+        }
+        self.phase = phase;
+        self.transfer = None;
+    }
+
+    fn record(&mut self, percent: u8, message: &str, transfer: Option<Transfer>) {
+        self.failed = false;
+        self.percent = self.percent.max(percent.min(100));
+        self.message = message.to_owned();
+        let mut line = self.message.clone();
+        if let Some(t) = &transfer {
+            if !t.file.is_empty() {
+                line.push_str(&format!(" · {}", t.file));
+            }
+            if t.retry {
+                if !t.reason.is_empty() {
+                    line.push_str(&format!(" · {}", t.reason));
+                }
+                line.push_str(" · 换源重试");
+            }
+            line.push_str(&format!(" · {}", t.source));
+            if t.count > 0 {
+                line.push_str(&format!(" {}/{}", t.index, t.count));
+            } else if t.index > 0 {
+                line.push_str(&format!(" {}", t.index));
+            }
+        }
+        self.transfer = transfer;
+        // Byte samples and one-second heartbeats do not evict earlier steps.
+        if self.log.last() != Some(&line) {
+            if self.log.len() >= 64 {
+                self.log.remove(0);
+            }
+            self.log.push(line);
+        }
+    }
 }
 
 struct Shell {
@@ -168,17 +232,11 @@ fn shutdown(app: &AppHandle) {
 }
 
 fn show_progress(app: &AppHandle, percent: u8, message: &str) {
-    let shell = app.state::<Shell>();
-    let mut state = shell.state.lock().unwrap();
-    state.failed = false;
-    state.percent = percent.min(100);
-    state.message = message.to_owned();
-    if state.log.last().is_none_or(|last| last != message) {
-        if state.log.len() >= 12 {
-            state.log.remove(0);
-        }
-        state.log.push(message.to_string());
-    }
+    app.state::<Shell>()
+        .state
+        .lock()
+        .unwrap()
+        .record(percent, message, None);
 }
 
 fn splash(app: &AppHandle) {
@@ -250,7 +308,13 @@ fn choose_quit(app: &AppHandle, message: String) {
 fn handle_event(app: &AppHandle, event: Event) {
     let shell = app.state::<Shell>();
     match event.event.as_str() {
-        "progress" => show_progress(app, event.percent, &event.message),
+        "progress" => {
+            shell
+                .state
+                .lock()
+                .unwrap()
+                .record(event.percent, &event.message, event.transfer)
+        }
         "ready" => {
             let Some(port) = event.port.filter(|p| *p > 0) else {
                 return;
@@ -284,13 +348,16 @@ fn handle_event(app: &AppHandle, event: Event) {
                 "importing" => ("importing", "正在导入本地数据"),
                 _ => ("updating", "更新中"),
             };
-            shell.state.lock().unwrap().phase = phase;
+            {
+                let mut state = shell.state.lock().unwrap();
+                state.begin(phase);
+                state.record(event.percent.max(15), &event.message, event.transfer);
+            }
             shell.tray.status(label, false);
-            show_progress(app, event.percent.max(15), &event.message);
             splash(app);
         }
         "prepared" => {
-            shell.state.lock().unwrap().phase = "starting";
+            shell.state.lock().unwrap().begin("starting");
             shell.tray.status("启动中", false)
         }
         "available" => ask(app, &event.message, "空闲后更新", Action::Apply),
@@ -433,6 +500,68 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_progress_clears_the_transfer_without_rewinding() {
+        let mut state = Snapshot::default();
+        let download: Event = serde_json::from_str(
+            r#"{"event":"progress","percent":51,"message":"正在下载","transfer":{"stage":"release","index":1,"count":5,"source":"加速源","received":14200000,"total":32800000,"bytes_per_second":2400000}}"#,
+        ).unwrap();
+        state.record(download.percent, &download.message, download.transfer);
+        let snapshot = serde_json::to_value(&state).unwrap();
+        assert_eq!(snapshot["transfer"]["bytes_per_second"], 2_400_000);
+        assert_eq!(snapshot["transfer"]["received"], 14_200_000);
+        let old: Event =
+            serde_json::from_str(r#"{"event":"progress","percent":26,"message":"正在校验依赖"}"#)
+                .unwrap();
+        state.record(old.percent, &old.message, old.transfer);
+        assert_eq!(state.percent, 51);
+        assert!(serde_json::to_value(&state)
+            .unwrap()
+            .get("transfer")
+            .is_none());
+        assert_eq!(state.log.len(), 2);
+    }
+
+    #[test]
+    fn heartbeat_keeps_one_record_per_source_and_resets_only_for_new_runs() {
+        let mut state = Snapshot::default();
+        state.begin("starting");
+        for index in 1..=2 {
+            for elapsed in 0..=100 {
+                state.record(
+                    25,
+                    "正在安装依赖",
+                    Some(Transfer {
+                        stage: "dependencies".into(),
+                        source: "镜像".into(),
+                        index,
+                        count: 2,
+                        retry: index > 1,
+                        elapsed,
+                        ..Transfer::default()
+                    }),
+                );
+            }
+        }
+        assert_eq!(state.log.len(), 2);
+        assert!(state.log[1].contains("换源重试 · 镜像 2/2"));
+        assert_eq!(state.transfer.as_ref().unwrap().elapsed, 100);
+        assert_eq!(state.transfer.as_ref().unwrap().received, None);
+        state.begin("updating");
+        state.record(15, "检查更新", None);
+        assert_eq!(state.percent, 25);
+        state.phase = "ready";
+        state.record(100, "已就绪", None);
+        state.begin("updating");
+        state.record(15, "手动更新", None);
+        assert_eq!(state.percent, 15);
+        assert_eq!(state.log, ["手动更新"]);
+        state.failed = true;
+        state.begin("starting");
+        state.record(4, "重试", None);
+        assert_eq!(state.percent, 4);
+    }
 
     #[test]
     fn native_display_name_matches_the_product_name() {

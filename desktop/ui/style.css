@@ -29,6 +29,13 @@ output { font-variant-numeric: tabular-nums; font-weight: 600 }
 progress { display: block; width: 100%; height: 7px; margin: 12px 0; appearance: none; border: none }
 progress, progress::-webkit-progress-bar { background: #29475d; border-radius: 99px }
 progress::-webkit-progress-value { background: linear-gradient(90deg, #52bac9, var(--accent)); border-radius: 99px }
+#transfer {
+  display: flex; align-items: center; gap: 9px; margin: 0 0 12px; min-height: 23px;
+  font-size: 14px; font-variant-numeric: tabular-nums; color: #c8e4ed;
+}
+#transfer::before {
+  content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--accent);
+}
 ol { list-style: none; display: flex; justify-content: space-between; padding: 0; margin: 0; gap: 10px }
 li, details, footer, #feedback { color: var(--muted); font-size: 13px }
 li.done { color: #dce5ea }
@@ -51,6 +58,8 @@ button:disabled { cursor: wait; opacity: .6 }
 [hidden] { display: none !important }
 @media (prefers-reduced-motion: no-preference) {
   progress::-webkit-progress-value { transition: width .28s ease }
+  #transfer::before { animation: heartbeat 1.4s ease-in-out infinite alternate }
+  @keyframes heartbeat { from { opacity: .35 } to { opacity: 1 } }
 }
 @media (max-height: 570px) {
   main { padding: 18px 0 }

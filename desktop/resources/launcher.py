@@ -10,10 +10,12 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 import urllib.request
 import zipfile
+from collections import deque
 from dataclasses import dataclass, replace
 from http.client import HTTPException
 from pathlib import Path
@@ -38,8 +40,70 @@ def emit(event, **fields):
         )
 
 
-def progress(percent, message):
-    emit("progress", percent=percent, message=message)
+def progress(percent, message, transfer=None):
+    emit("progress", percent=percent, message=message, **({"transfer": transfer} if transfer else {}))
+
+
+class DownloadProgress:
+    """Sample each stream at most every 300 ms, except for its first and last bytes."""
+
+    def __init__(self, stage, message, start, end):
+        self.stage, self.message = stage, message
+        self.start, self.end = start, end
+        self.percent = start
+
+    def begin(self, file, source, index=1, count=1, *, reason="", total=0):
+        self.info = dict(stage=self.stage, file=file, source=source, index=index,
+                         count=count, retry=index > 1, reason=reason)
+        self.started = time.monotonic()
+        self.samples = deque()
+        self.report(0, total)
+
+    def report(self, received, total, *, done=False):
+        now = time.monotonic()
+        if self.samples and not done and now - self.samples[-1][0] < .3:
+            return
+        # Keep the sample straddling the beginning of a two-second window.
+        while len(self.samples) > 1 and self.samples[1][0] <= now - 2:
+            self.samples.popleft()
+        self.samples.append((now, received))
+        since, previous = self.samples[0]
+        rate = round((received - previous) / (now - since)) if now > since else 0
+        if total > 0:
+            value = self.start + (self.end - self.start) * min(received, total) // total
+            self.percent = max(self.percent, value)
+        if done:
+            self.percent = self.end
+        progress(self.percent, self.message, {
+            **self.info, "received": received, "total": total, "bytes_per_second": rate,
+            "elapsed": int(now - self.started),
+        })
+
+
+@contextlib.contextmanager
+def sync_heartbeat(percent, label, index, count):
+    """uv owns its network traffic. Report wall time, never estimate its byte count."""
+    started = time.monotonic()
+    stop = threading.Event()
+
+    def tick():
+        progress(percent, "正在安装并校验依赖", {
+            "stage": "dependencies", "source": label, "index": index, "count": count,
+            "elapsed": int(time.monotonic() - started), "retry": index > 1,
+        })
+
+    def heartbeat():
+        while not stop.wait(1):
+            tick()
+
+    tick()
+    thread = threading.Thread(target=heartbeat, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join()
 
 
 def file_sha(path):
@@ -171,7 +235,7 @@ class Runtime:
             creationflags=HIDDEN,
         )
 
-    def sync(self, *, repair=False):
+    def sync(self, *, repair=False, updating=False):
         if self.dev:
             if not self.python.is_file():
                 raise ValueError("开发环境缺少 .venv，请先运行 uv sync --frozen --extra vision。")
@@ -180,7 +244,7 @@ class Runtime:
         complete = venv.parent / "ready"
         if complete.exists() and self.python.is_file() and not repair:
             return True
-        progress(26, "正在选择依赖下载源")
+        progress(56 if updating else 21, "正在选择依赖下载源")
         sources = ranked_sources(PYPI, "fastapi/")
         venv.parent.mkdir(parents=True, exist_ok=True)
         complete.unlink(missing_ok=True)
@@ -207,35 +271,21 @@ class Runtime:
             requirements = intel_requirements(requirements)
         locked = venv.parent / "locked.txt"
         locked.write_text(requirements, encoding="utf-8")
-        for latency, label, url in sources:
-            detail = f" · {latency} ms" if latency < 99999 else ""
-            progress(36, f"正在安装并校验依赖 · {label}{detail}")
+        for index, (_, label, url) in enumerate(sources, 1):
             try:
-                self.run(
-                    [
-                        self.uv,
-                        "pip",
-                        "sync",
-                        "--python",
-                        self.python,
-                        "--require-hashes",
-                        "--only-binary",
-                        ":all:",
-                        "--default-index",
-                        url,
-                        "--strict",
-                        locked,
-                    ],
-                    timeout=900,
-                )
-                self.run(
-                    [
-                        self.python,
-                        "-I",
-                        "-c",
+                with sync_heartbeat(58 if updating else 25, label, index, len(sources)):
+                    self.run(
+                        [
+                            self.uv, "pip", "sync", "--python", self.python,
+                            "--require-hashes", "--only-binary", ":all:",
+                            "--default-index", url, "--strict", locked,
+                        ],
+                        timeout=900,
+                    )
+                    self.run([
+                        self.python, "-I", "-c",
                         "import rapidocr, onnxruntime, cv2, playwright, fastapi",
-                    ]
-                )
+                    ])
             except (subprocess.SubprocessError, OSError):
                 continue
             complete.touch()
@@ -244,8 +294,8 @@ class Runtime:
 
     def verify(self, _root):
         try:
-            self.sync()
-            progress(49, "正在验证新版本的服务和依赖")
+            self.sync(updating=True)
+            progress(61, "正在验证新版本的服务和依赖")
             self.run(
                 [self.python, "-c", "from cloud_nte.web.api import create_app; create_app()"],
                 timeout=60,
@@ -267,20 +317,19 @@ class Runtime:
         )
 
     def prepare_assets(self):
-        progress(54, "正在检查浏览器运行环境")
+        progress(64, "正在检查浏览器运行环境")
         if self.child("browser") != 0:
             raise RuntimeError("浏览器准备失败，请检查网络，或查看安装日志。")
-        progress(70, "正在检查离线文字识别模型")
-        self.run(
-            [self.python, "scripts/prepare_runtime.py", "--models-only", "--output", self.assets]
-        )
+        progress(79, "正在检查离线文字识别模型")
+        if self.child("models") != 0:
+            raise RuntimeError("离线文字识别模型准备失败，请检查网络或查看安装日志。")
         stamp = self.work / "self-check"
         manifest = json.loads((self.assets / "manifest.json").read_bytes())
         fingerprint = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
         fingerprint += self.environment.parent.name
         if stamp.is_file() and stamp.read_text("utf-8") == fingerprint:
             return
-        progress(80, "正在验证浏览器启动与文字识别")
+        progress(89, "正在验证浏览器启动与文字识别")
         with tempfile.TemporaryDirectory(dir=self.work) as tmp:
             report = Path(tmp) / "self-test.json"
             try:
@@ -363,7 +412,7 @@ class Runtime:
                     stage(Path(source), Path(home), self.work, self.assets)
                     source = None
                     self.select_data(Path(home), pending=True)
-                progress(91, "正在启动本地服务")
+                progress(93, "正在启动本地服务")
                 result = self.child("serve")
                 pending = os.environ.pop("CLOUD_NTE_DESKTOP_PENDING", None)
                 if result == IMPORT and home:
@@ -413,6 +462,11 @@ def main():
         from browser_cache import prepare_browser
 
         prepare_browser(runtime)
+        return 0
+    if mode == "models":
+        from browser_cache import prepare_models
+
+        prepare_models(runtime)
         return 0
     if mode == "serve":
         from backend import serve

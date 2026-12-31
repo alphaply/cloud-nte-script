@@ -119,7 +119,32 @@ def browser(runtime: Path, manifest: dict, *, download=None):
                     chrome_binary_sha256=file_sha(executable))
 
 
-def models(runtime: Path):
+def download_ocr_models(config_path, download):
+    """Resolve the pinned ONNX files with RapidOCR's own model registry and digests."""
+    from rapidocr.inference_engine.base import FileInfo, InferSession
+    from rapidocr.utils.parse_parameters import ParseParams
+
+    cfg = ParseParams.load(config_path)
+    root = Path(cfg.Global.model_root_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    tasks = (cfg.Det, cfg.Cls, cfg.Rec)
+    for number, task in enumerate(tasks, 1):
+        info = InferSession.get_model_url(FileInfo(
+            task.engine_type, task.ocr_version, task.task_type, task.lang_type, task.model_type,
+        ))
+        url, digest = info["model_dir"], info["SHA256"]
+        destination = root / Path(url).name
+        if destination.is_file() and file_sha(destination) == digest:
+            continue
+        with tempfile.TemporaryDirectory(dir=root) as folder:
+            staged = Path(folder) / destination.name
+            download(url, staged, number, len(tasks))
+            if file_sha(staged) != digest:
+                raise ValueError(f"识别模型校验失败：{destination.name}")
+            staged.replace(destination)
+
+
+def models(runtime: Path, *, download=None):
     import rapidocr
     import yaml
     from rapidocr.utils.download_models import download_models
@@ -134,13 +159,16 @@ def models(runtime: Path):
         config[task].update(ocr_version="PP-OCRv4", model_type="mobile")
     config_path = runtime / "ocr-config.yaml"
     config_path.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
-    download_models(config_path)
+    if download is None:
+        download_models(config_path)
+    else:
+        download_ocr_models(config_path, download)
     # The application resolves this against its bundle directory, not the build machine.
     config["Global"]["model_root_dir"] = "models"
     config_path.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
 
 
-def main(*, browser_download=None):
+def main(*, browser_download=None, model_download=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, default=Path(".runtime"))
     parser.add_argument("--browser-only", action="store_true")
@@ -180,7 +208,7 @@ def main(*, browser_download=None):
             )
         )
         if not valid:
-            models(runtime)
+            models(runtime, download=model_download)
         else:
             print("Using verified CPU OCR model cache", flush=True)
         manifest["ocr_models"] = "PP-OCRv4 mobile / CPU"

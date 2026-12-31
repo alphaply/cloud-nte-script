@@ -1,12 +1,13 @@
 """Use alternative Chrome CDNs only with an independent, version-specific archive digest."""
 
+import inspect
 import json
 import sys
 import urllib.request
 from collections import deque
 from http.client import HTTPException
 
-from launcher import file_sha, progress, ranked_sources
+from launcher import DownloadProgress, file_sha, progress, ranked_sources
 
 GOOGLE = "https://storage.googleapis.com/chrome-for-testing-public/"
 MIRROR = "https://cdn.npmmirror.com/binaries/chrome-for-testing/"
@@ -21,6 +22,27 @@ CHROME_SHA256 = {
 }
 
 
+def stream_asset(url, destination, meter, limit):
+    with urllib.request.urlopen(url, timeout=30) as response:
+        if not response.url.startswith("https://"):
+            raise ValueError("下载来源无效")
+        size = int(response.headers.get("Content-Length") or 0)
+        if size > limit:
+            raise ValueError("下载文件过大")
+        received = 0
+        with destination.open("wb") as out:
+            # HTTPResponse.read1 returns available bytes without waiting for a large buffer.
+            while chunk := response.read1(128 * 1024):
+                received += len(chunk)
+                if received > limit:
+                    raise ValueError("下载文件过大")
+                out.write(chunk)
+                meter.report(received, size)
+        if size and received != size:
+            raise OSError("下载中断")
+        meter.report(received, size, done=True)
+
+
 def download_chrome(url, destination):
     if not url.startswith(GOOGLE):
         raise ValueError("浏览器下载地址无效")
@@ -33,41 +55,46 @@ def download_chrome(url, destination):
     candidates = deque(ranked_sources(sources, suffix))
     # Give a transiently interrupted connection one more chance after other CDNs.
     retried = False
+    attempt = 0
+    reason = ""
+    meter = DownloadProgress("browser", "正在下载浏览器", 64, 78)
     while candidates:
         _, name, base = candidates.popleft()
+        attempt += 1
+        meter.begin(suffix.split("/")[-1], name, attempt, attempt + len(candidates), reason=reason)
         try:
-            with urllib.request.urlopen(base + suffix, timeout=90) as response:
-                if not response.url.startswith("https://"):
-                    raise ValueError("浏览器下载来源无效")
-                size = int(response.headers.get("Content-Length") or 0)
-                if size > 512 * 1024 * 1024:
-                    raise ValueError("浏览器文件过大")
-                total = 0
-                percent = -1
-                with destination.open("wb") as out:
-                    while chunk := response.read(1024 * 1024):
-                        total += len(chunk)
-                        if total > 512 * 1024 * 1024:
-                            raise ValueError("浏览器文件过大")
-                        out.write(chunk)
-                        done = min(100, total * 100 // size) if size else 0
-                        if done != percent:
-                            percent = done
-                            progress(
-                                54 + percent // 8, f"正在下载浏览器 · {name} · {total >> 20} MB"
-                            )
-                if size and total != size:
-                    raise OSError("下载中断")
+            stream_asset(base + suffix, destination, meter, 512 * 1024 * 1024)
             if digest and file_sha(destination) != digest:
                 raise ValueError("浏览器压缩包校验失败")
+            progress(78, "正在解压浏览器")
             return
         except (OSError, ValueError, HTTPException) as exc:
+            reason = "校验失败" if isinstance(exc, ValueError) else "下载中断"
             print(f"{name} 下载失败 · {type(exc).__name__}", file=sys.stderr)
             destination.unlink(missing_ok=True)
             if not retried and not isinstance(exc, ValueError):
                 retried = True
                 candidates.append((99999, name, base))
     raise ValueError("无法获取经校验的浏览器文件")
+
+
+def download_model(url, destination, number, count):
+    start = 79 + (number - 1) * 9 // count
+    end = 79 + number * 9 // count
+    meter = DownloadProgress("ocr", f"正在下载识别模型 {number}/{count}", start, end)
+    meter.begin(destination.name, "ModelScope")
+    stream_asset(url, destination, meter, 128 * 1024 * 1024)
+
+
+def prepare_models(runtime):
+    sys.path.insert(0, str(runtime.app / "scripts"))
+    import prepare_runtime
+
+    sys.argv = ["prepare_runtime.py", "--models-only", "--output", str(runtime.assets)]
+    if "model_download" in inspect.signature(prepare_runtime.main).parameters:
+        prepare_runtime.main(model_download=download_model)
+    else:
+        prepare_runtime.main()  # Older managed cores delegate the entire transfer to RapidOCR.
 
 
 def prepare_browser(runtime):

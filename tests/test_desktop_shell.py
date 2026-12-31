@@ -30,18 +30,73 @@ ROOT = Path(__file__).resolve().parents[1]
 ENGINE = ROOT / "desktop" / "resources"
 
 
-def test_manual_update_reports_download_size_and_mirror_retries(engine, monkeypatch):
+@pytest.mark.parametrize("legacy", [True, False])
+def test_update_reports_window_rate_throttling_and_mirror_retries(engine, monkeypatch, legacy):
+    from cloud_nte.updater.models import DownloadSource
+
     shown = []
-    monkeypatch.setattr(engine.updates, "progress", lambda percent, message: shown.append((percent, message)))
-    report = engine.updates.download_progress(16, 25)
-    report(1, 0, 4 << 20)
-    report(1, 1000, 4 << 20)
-    report(1, 2 << 20, 4 << 20)
-    report(2, 0, 4 << 20)
-    report(2, 4 << 20, 4 << 20)
-    assert [row[0] for row in shown] == [16, 20, 16, 25]
-    assert "2.0 / 4.0 MiB" in shown[1][1]
-    assert "来源 2" in shown[-1][1]
+    now = 0.
+    monkeypatch.setattr(engine.launcher, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(engine.launcher, "emit", lambda event, **row: shown.append(row))
+    report = engine.updates.download_progress(31, 55)
+    first = 1 if legacy else DownloadSource("加速源", 1, 5, "current.zip")
+    second = 2 if legacy else DownloadSource("直连源", 2, 5, "current.zip", "速度过低")
+    report(first, 0, 10_000_000)
+    now = .15
+    report(first, 1000, 10_000_000)
+    assert len(shown) == 1
+    now = .5
+    report(first, 2_000_000, 10_000_000)
+    assert shown[-1]["transfer"]["bytes_per_second"] == 4_000_000
+    for now in (1., 1.5, 2., 2.5):
+        report(first, int(2_000_000 + (now - .5) * 80_000), 10_000_000)
+    assert shown[-1]["transfer"]["bytes_per_second"] == 80_000
+    report(second, 0, 10_000_000)
+    change = shown[-1]["transfer"]
+    assert change["index"] == 2 and change["retry"] and change["received"] == 0
+    assert change["bytes_per_second"] == 0
+    if not legacy:
+        assert change["source"] == "直连源" and change["count"] == 5
+        assert change["file"] == "current.zip" and change["reason"] == "速度过低"
+    now += .1
+    report(second, 10_000_000, 10_000_000)
+    percents = [row["percent"] for row in shown]
+    assert percents == sorted(percents) and percents[0] == 31 and percents[-1] == 55
+    assert shown[-1]["transfer"]["received"] == 10_000_000
+
+
+def test_sync_uses_elapsed_heartbeats_and_preserves_update_progress(engine, runtime, monkeypatch):
+    shown = []
+    heartbeat = threading.Event()
+    attempts = []
+
+    def emit(event, **row):
+        shown.append(row)
+        if row.get("transfer", {}).get("elapsed", 0) >= 1:
+            heartbeat.set()
+
+    def run(self, args, **kwargs):
+        if args[1] == "export":
+            return SimpleNamespace(stdout=b"requirements")
+        if args[1] != "pip":
+            return
+        assert args[2] == "sync" and "--require-hashes" in args
+        attempts.append(args[args.index("--default-index")+1])
+        if len(attempts) == 1:
+            assert heartbeat.wait(3)
+            raise subprocess.CalledProcessError(1, "uv")
+
+    monkeypatch.setattr(engine.launcher, "emit", emit)
+    monkeypatch.setattr(engine.launcher, "ranked_sources", lambda *_: [
+        (10, "阿里镜像", "https://a.example/"), (20, "清华镜像", "https://b.example/")])
+    monkeypatch.setattr(type(runtime), "run", run)
+    assert runtime.sync(updating=True)
+    assert attempts == ["https://a.example/", "https://b.example/"]
+    assert [s["percent"] for s in shown] == [56] + [58] * (len(shown) - 1)
+    transfers = [s["transfer"] for s in shown if "transfer" in s]
+    assert "received" not in transfers[0] and transfers[0]["source"] == "阿里镜像"
+    assert transfers[-1]["index"] == transfers[-1]["count"] == 2
+    assert transfers[-1]["source"] == "清华镜像" and transfers[-1]["retry"]
 
 
 def test_windows_smoke_rejects_a_console_host_or_the_wrong_architecture(tmp_path):
@@ -115,7 +170,7 @@ def test_reinstall_upgrades_old_seed_offline_with_rollback_and_preserves_newer_c
     from cloud_nte.updater.service import UpdaterService
 
     monkeypatch.setattr(engine.updates, "ENGINE", tmp_path)
-    monkeypatch.setattr(engine.launcher.Runtime, "sync", lambda self: True)
+    monkeypatch.setattr(engine.launcher.Runtime, "sync", lambda self, **_: True)
     monkeypatch.setattr(engine.updates, "emit", lambda *args, **kwargs: None)
     monkeypatch.delenv("CLOUD_NTE_APP_VERSION", raising=False)
     dist = tmp_path / "dist"
@@ -271,7 +326,8 @@ def test_chrome_rejects_modified_mirror_and_falls_back(engine, tmp_path, monkeyp
         "ranked_sources",
         lambda *_: [(1, "mirror", browser.MIRROR), (2, "official", browser.GOOGLE)],
     )
-    monkeypatch.setattr(browser, "progress", lambda *_: None)
+    events = []
+    monkeypatch.setattr(engine.launcher, "emit", lambda event, **row: events.append(row))
     from io import BytesIO
 
     def download(url, **kwargs):
@@ -284,6 +340,10 @@ def test_chrome_rejects_modified_mirror_and_falls_back(engine, tmp_path, monkeyp
     output = tmp_path / "chrome.zip"
     browser.download_chrome(browser.GOOGLE + "1/mac-x64/demo.zip", output)
     assert output.read_bytes() == content
+    starts = [e["transfer"] for e in events if e.get("transfer", {}).get("received") == 0]
+    assert [t["source"] for t in starts] == ["mirror", "official"]
+    assert starts[1]["reason"] == "校验失败" and starts[1]["retry"]
+    assert events[-1]["message"] == "正在解压浏览器"
     with pytest.raises(ValueError):
         browser.download_chrome("file:///demo.zip", output)
 
@@ -297,7 +357,7 @@ def test_truncated_chrome_download_retries_once_and_never_installs_partial_bytes
 
     browser = engine.browser_cache
     monkeypatch.setattr(browser, "ranked_sources", lambda *_: [(10, "Google", browser.GOOGLE)])
-    monkeypatch.setattr(browser, "progress", lambda *_: None)
+    monkeypatch.setattr(engine.launcher, "emit", lambda *_args, **_fields: None)
     attempts = []
 
     def interrupted(url, **kwargs):
@@ -313,6 +373,88 @@ def test_truncated_chrome_download_retries_once_and_never_installs_partial_bytes
         browser.download_chrome(browser.GOOGLE + "1/mac-x64/demo.zip", output)
     assert len(attempts) == 2
     assert not output.exists()
+
+
+@pytest.mark.parametrize("stage", ["browser", "ocr"])
+def test_chrome_and_ocr_report_bytes_without_content_length(engine, tmp_path, monkeypatch, stage):
+    from io import BytesIO
+
+    lines = []
+    now = 0.
+    browser = engine.browser_cache
+    monkeypatch.setattr(engine.launcher, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(engine.launcher, "emit", lambda event, **fields: lines.append(fields))
+    monkeypatch.setattr(browser, "ranked_sources", lambda *_: [(10, "Google", browser.GOOGLE)])
+
+    class Body(BytesIO):
+        url = "https://example.com/file"
+        headers = {}
+
+        def read1(self, _):
+            nonlocal now
+            now += .5
+            return self.read(10_000)
+
+    data = b"x" * 50_000
+    monkeypatch.setattr(browser.urllib.request, "urlopen", lambda *a, **kw: Body(data))
+    path = tmp_path / "asset"
+    if stage == "browser":
+        browser.download_chrome(browser.GOOGLE + "unknown/win64/chrome.zip", path)
+    else:
+        browser.download_model(Body.url, path, 2, 3)
+    assert path.read_bytes() == data
+    events = [row["transfer"] for row in lines if "transfer" in row]
+    assert events[0]["stage"] == stage and events[0]["received"] == 0
+    assert events[2]["bytes_per_second"] == 20_000 and events[2]["total"] == 0
+    assert events[-1]["received"] == len(data)
+    assert max(row["percent"] for row in lines) == (78 if stage == "browser" else 85)
+
+
+def test_model_download_verifies_registry_hashes_and_keeps_valid_cache(tmp_path, monkeypatch):
+    pytest.importorskip("rapidocr")
+    from rapidocr.inference_engine.base import InferSession
+
+    from scripts import prepare_runtime
+
+    calls = []
+    valid = b"checked model"
+
+    def resolve(info):
+        name = info.task_type.value
+        assert info.ocr_version.value == "PP-OCRv4"
+        return {"model_dir": f"https://example.org/{name}.onnx",
+                "SHA256": hashlib.sha256(valid).hexdigest()}
+
+    def download(url, path, number, count):
+        calls.append((number, count))
+        assert path.name == url.rsplit("/", 1)[-1]
+        path.write_bytes(valid)
+
+    monkeypatch.setattr(InferSession, "get_model_url", resolve)
+    prepare_runtime.models(tmp_path, download=download)
+    prepare_runtime.models(tmp_path, download=download)
+    assert calls == [(1, 3), (2, 3), (3, 3)]
+    models = tmp_path / "models"
+    assert len(list(models.glob("*.onnx"))) == 3
+    bad = next(models.glob("*.onnx"))
+    bad.write_bytes(b"old")
+    with pytest.raises(ValueError, match="校验失败"):
+        prepare_runtime.models(tmp_path, download=lambda _, path, *args: path.write_bytes(b"wrong"))
+    assert bad.read_bytes() == b"old" and len(list(models.iterdir())) == 3
+
+
+def test_new_launcher_accepts_model_script_without_callback(engine, runtime, monkeypatch):
+    calls = []
+
+    def main():
+        calls.append(True)
+
+    monkeypatch.setitem(sys.modules, "prepare_runtime", SimpleNamespace(main=main))
+    monkeypatch.setattr(sys, "argv", [])
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    engine.browser_cache.prepare_models(runtime)
+    assert calls == [True]
+    assert "--models-only" in sys.argv
 
 
 def test_shutdown_reaps_only_owned_processes(engine):

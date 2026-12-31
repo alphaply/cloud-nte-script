@@ -4,9 +4,55 @@ const get = id => document.getElementById(id)
 const invoke = command => window.__TAURI__.core.invoke(command)
 const steps = [...document.querySelectorAll('li')]
 let previousLog = ''
+let lastPercent = 0
+let previousPhase = ''
+let previousStep = ''
+let stepStarted = 0
+let lastBytes = 0
+let lastSample = 0
 
-function render({ percent, message, first_run, phase, failed, log }) {
-  const value = Math.max(0, Math.min(100, percent))
+function speed(rate) {
+  if (rate >= 1_000_000) return (rate / 1_000_000).toFixed(1) + ' MB/s'
+  if (rate >= 1_000) return (rate / 1_000).toFixed(1) + ' KB/s'
+  return Math.round(rate) + ' B/s'
+}
+
+function transferLine(message, transfer) {
+  const { source, index, count, retry, reason, received, total, bytes_per_second, elapsed } = transfer || {}
+  const now = performance.now()
+  const key = [message, source, index, transfer?.file].join('|')
+  if (key !== previousStep) {
+    previousStep = key
+    stepStarted = lastSample = now
+    lastBytes = 0
+  }
+  const seconds = Math.max(elapsed || 0, Math.floor((now - stepStarted) / 1000))
+  const origin = source && source + (index ? ' ' + index + (count ? '/' + count : '') : '')
+  const change = retry && (reason ? reason + '，换源重试' : '换源重试')
+  const parts = []
+  if (received != null) {
+    if (received !== lastBytes) {
+      lastBytes = received
+      lastSample = now
+    }
+    const mb = bytes => (bytes / 1_000_000).toFixed(1)
+    parts.push(mb(received) + (total > 0 ? ' / ' + mb(total) : '') + ' MB')
+    parts.push(speed(now - lastSample > 2000 ? 0 : bytes_per_second || 0))
+    parts.push(origin, change)
+  } else {
+    parts.push(origin, change, '已用时 ' + seconds + 's')
+  }
+  return parts.filter(Boolean).join(' · ')
+}
+
+function render({ percent, message, first_run, phase, failed, log = [], transfer }) {
+  if (previousPhase === 'failed' || (previousPhase === 'ready' && phase !== 'ready')) {
+    lastPercent = 0
+    previousStep = ''
+  }
+  previousPhase = failed ? 'failed' : phase
+  const value = Math.max(lastPercent, Math.min(100, percent || 0))
+  lastPercent = value
   const closing = phase === 'closing'
   const updating = phase === 'updating'
   const importing = phase === 'importing'
@@ -23,7 +69,8 @@ function render({ percent, message, first_run, phase, failed, log }) {
   get('message').textContent = message || '正在检查本地环境'
   get('percent').textContent = value + '%'
   get('bar').value = value
-  get('percent').hidden = get('bar').hidden = failed || closing
+  get('transfer').textContent = transferLine(message, transfer)
+  get('transfer').hidden = get('percent').hidden = get('bar').hidden = failed || closing
   document.querySelector('ol').hidden = failed || closing || updating || importing
   document.querySelector('.actions').hidden = !failed
   const active = steps.filter(step => Number(step.dataset.progress) <= value).length - 1
@@ -44,7 +91,7 @@ async function refresh() {
   } catch {
     render({ percent: 0, message: '暂时无法连接桌面服务。', failed: true, log: ['请重新打开应用。'] })
   }
-  setTimeout(refresh, 350)
+  setTimeout(refresh, 300)
 }
 
 async function action(id, command) {
