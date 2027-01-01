@@ -126,7 +126,7 @@ Windows 双击 `Start-CloudNTE.cmd`，macOS 双击 `Start.command`，Linux 双�
 }
 ```
 
-直连源需提供 `/releases/latest.json` 和 `/releases/v1.0.5/cloud-nte-script-v1.0.5-prebuilt.zip` 这样的路径。清单沿用 Release 的文件名和 SHA-256。用户手动指定的 GitHub 镜像优先，自动源并发请求 ZIP 开头的小段数据并按响应速度排序。首字节超时或持续低于 64 KiB/s 时尝试下一来源，每次从头接收并校验完整 ZIP。直连源不参与 Git 拉取，在线目录的 `downloads/manifest.json` 无需改动。
+直连源需提供 `/releases/latest.json` 和 `/releases/v1.0.6/cloud-nte-script-v1.0.6-prebuilt.zip` 这样的路径。清单沿用 Release 的文件名和 SHA-256。用户手动指定的 GitHub 镜像优先，自动源并发请求 ZIP 开头的小段数据并按响应速度排序。首字节超时或持续低于 64 KiB/s 时尝试下一来源，每次从头接收并校验完整 ZIP。直连源不参与 Git 拉取，在线目录的 `downloads/manifest.json` 无需改动。
 
 ## Docker Compose
 
