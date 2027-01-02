@@ -17,7 +17,7 @@ NO_CODES = "没有待领取的国服兑换码"
 FEEDBACK_REGION = (.20, .08, .60, .67)
 FEEDBACK = {
     "expired": ("已过期", "已失效", "未在有效期内", "无效", "不存在", "兑换码错误"),
-    "already_used": ("已使用", "已兑换", "重复", "已领取"),
+    "already_used": ("已使用", "已经被使用", "已兑换", "重复", "已领取"),
     "redeemed": ("兑换成功", "领取成功", "已发放", "请前往邮件"),
 }
 ENTRY = {"兑换码", "礼包兑换", "兑换码兑换", "兑换中心"}
@@ -109,7 +109,7 @@ def _phone_entry(hits):
         return entry
 
 
-def _phone_code_dialog(hits, field=None):
+def _phone_code_dialog(hits, field=None, *, closing=False):
     """A generic 确认 is actionable only on the verified phone code dialog."""
     title = _unique(hits, {"兑换码"})
     field = field or _unique(hits, {"请输入兑换码"})
@@ -120,7 +120,7 @@ def _phone_code_dialog(hits, field=None):
         and field and .26 < field.x < .74 and abs(field.y - .518) < .04
         and cancel and abs(cancel.x - .365) < .05 and abs(cancel.y - .703) < .04
         and confirm and abs(confirm.x - .635) < .05 and abs(confirm.y - cancel.y) < .025
-        and not _has_feedback(hits)
+        and (closing or not _has_feedback(hits))
         and not _dialog_visible([h for h in hits if h is not confirm])
     ):
         return field, confirm
@@ -139,7 +139,7 @@ def _form(hits):
         return field, button
 
 
-async def _open_form(game, previous=None):
+async def _open_form(game, previous=None, *, retry=False):
     if previous is None:
         # phone() may itself press Escape during map recovery.
         await stop_if_account_in_use(game, await game.texts(NOTICE_REGION, fresh=True))
@@ -153,7 +153,7 @@ async def _open_form(game, previous=None):
         hits = await _screen(game)
     else:
         field, submitted, status = previous
-        hits = await _next_screen(game, submitted, status)
+        hits = await _next_screen(game, submitted, status, close_field=None if retry else field)
 
     entry = _phone_entry(hits)
     if not entry and _phone_more(game.current, hits):
@@ -333,10 +333,13 @@ async def _feedback(game, number, *, phone):
             "screenshot": shot}
 
 
-async def _next_screen(game, submitted, status):
+async def _next_screen(game, submitted, status, *, close_field):
     """Only another submission needs a clear input surface."""
     hits = await _screen(game)
-    if _unique([h for h in hits if .2 < h.x < .8 and .08 < h.y < .58], REWARD_TITLES):
+    if close_field and _phone_code_dialog(hits, close_field, closing=True):
+        # Used codes can leave the old form under a toast. Escape returns to the expanded menu.
+        await game.press("Escape")
+    elif _unique([h for h in hits if .2 < h.x < .8 and .08 < h.y < .58], REWARD_TITLES):
         await game.dismiss_reward(fresh=False)
     elif _has_feedback(hits) and not _phone_entry(hits):
         button = _unique([h for h in hits if .30 < h.x < .70 and .5 < h.y < .85],
@@ -384,7 +387,7 @@ async def redeem_codes(game: VisualGame, config=None, *, pending_codes=None, rec
             continue
         code = row["code"]
         for attempt in range(2):
-            field, button = await _open_form(game, previous)
+            field, button = await _open_form(game, previous, retry=bool(attempt))
             phone = normalized_text(button.text) == "确认"
             await game.tap(field.x, field.y, settle=.8 if phone else .25)
             _cancel_check(game)

@@ -370,7 +370,7 @@ async def test_feedback_timeout_records_failure_without_replaying(monkeypatch):
 
 @pytest.mark.parametrize(("status", "phrases"), [
     ("redeemed", ["兑换 成功", "领取成功", "奖励已发放", "请前往邮件"]),
-    ("already_used", ["已使用", "已兑换", "重复", "不能重复", "已领取"]),
+    ("already_used", ["已使用", "兑换码已经被使用", "已兑换", "重复", "不能重复", "已领取"]),
     ("expired", ["兑换码未在有效期内", "已过期", "已失效", "无效", "不存在", "兑换码错误", "兑换失败，兑换码已过期"]),
     (None, ["获得奖励", "已提交", "未兑换成功", "输入兑换码", ""]),
 ])

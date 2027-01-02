@@ -142,9 +142,23 @@ def dispatch_receipt(app, account, run_id, details, *, pending=False, uid=None):
     return ack.get("accepted", True)
 
 
-async def test_phone_batch_commits_each_receipt_before_reopening_from_menu(client, account, app, monkeypatch):
+@pytest.mark.parametrize(("feedback", "statuses", "retained"), [
+    (["兑换成功，请稍后前往邮箱领取。", "兑换成功"], ["redeemed", "redeemed"], False),
+    (["兑换码已经被使用", "兑换码未在有效期内"], ["already_used", "expired"], True),
+])
+async def test_phone_batch_commits_each_receipt_before_reopening_from_menu(
+    client, account, app, monkeypatch, feedback, statuses, retained,
+):
     from cloud_nte.game.modules.daily import redeem
-    from tests.test_redeem_module import EXPANDED, GRID, MORE, mock_game, phone_form, phone_screen
+    from tests.test_redeem_module import (
+        EXPANDED,
+        GRID,
+        MORE,
+        hit,
+        mock_game,
+        phone_form,
+        phone_screen,
+    )
 
     path = ledger(account)
     first, second = "MIRTH", "YHDOUYIN1105"
@@ -153,9 +167,12 @@ async def test_phone_batch_commits_each_receipt_before_reopening_from_menu(clien
             db.add(RemoteRedeemCode(**{**CODE, "code": code, "region": region}))
         rows = pending_redeem_codes(db, account["id"])
     run_id = client.post(path + "/run").json()["id"]
-    screens = [GRID, MORE, phone_form(), phone_form(first), phone_form(first),
-               EXPANDED, phone_form(), phone_form(second), phone_form(second)]
-    game = mock_game(monkeypatch, screens, ["兑换成功，请稍后前往邮箱领取。", "兑换成功"])
+    screens = [GRID, MORE, phone_form(), phone_form(first), phone_form(first)]
+    if retained:
+        # A used code leaves its banner over the original form, unlike a successful claim.
+        screens.append([*phone_form(first), hit(feedback[0])])
+    screens.extend([EXPANDED, phone_form(), phone_form(second), phone_form(second)])
+    game = mock_game(monkeypatch, screens, feedback)
     game.current = phone_screen()
     recorded = []
 
@@ -173,12 +190,16 @@ async def test_phone_batch_commits_each_receipt_before_reopening_from_menu(clien
                 {first, second, "COMEBACK"} - set(recorded)
             )
             row = next(r for r in ledger_now["codes"] if r["code"] == code)
-            assert row["status"] == "redeemed" and row["source"] == "auto_game" and row["redeemed_at"]
-            assert row["game_feedback"] == details["game_feedback"]
+            expected = statuses[len(recorded) - 1]
+            assert row["status"] == expected and row["source"] == "auto_game"
+            assert bool(row["redeemed_at"]) == (expected == "redeemed")
+            assert row["game_feedback"] == details["game_feedback"] == feedback[len(recorded) - 1]
 
     game.ctx.persist_state = persist
     result = await redeem.redeem_codes(game, pending_codes=rows)
-    assert result.verified and result.details["redeemed"] == 2 and recorded == [first, second]
+    assert result.verified and recorded == [first, second]
+    assert [row["status"] for row in result.details["outcomes"]] == statuses
+    assert [a.args[0] for a in game.press.await_args_list].count("Escape") == int(retained)
     assert [a.args[0] for a in game.browser.page.keyboard.type.await_args_list] == recorded
     assert [a.args for a in game.tap.await_args_list] == [
         redeem.PHONE_MORE, (.837, .256), (.31, .518), (.635, .703),
