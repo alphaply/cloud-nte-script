@@ -12,7 +12,9 @@ BOTTOM = (0.39, 0.835, 0.59, 0.13)
 SLOT_Y = (247, 380, 513, 646)
 _YY, _XX = np.mgrid[:111, :111]
 _RADIUS = np.hypot(_XX - 55, _YY - 55)
-ACTIVE_MASK = (_RADIUS > 27) & (_RADIUS < 43) & (_YY > 69) & (_XX < 83)
+_LOWER_ARC = (_YY > 69) & (_XX < 83)
+ACTIVE_MASK = (_RADIUS > 27) & (_RADIUS < 43) & _LOWER_ARC
+_BACKGROUND_MASK = (_RADIUS > 48) & (_RADIUS < 56) & _LOWER_ARC
 HEALTH_MASKS = [
     (np.hypot(_XX - 55 - dx, _YY - 55 - dy) > 40)
     & (np.hypot(_XX - 55 - dx, _YY - 55 - dy) < 48)
@@ -67,14 +69,18 @@ def portrait_tiles(crops):
     """The active portrait has a pink crescent inside the separate white HP arc."""
     active, health, tinted_health = [], [], []
     for crop in crops:
-        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-        pink = (hsv[:, :, 0] >= 145) & (hsv[:, :, 1] > 90) & (hsv[:, :, 2] > 100)
+        h, s, v = cv2.split(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV))
+        # The Inquisitor's red arena also wraps to high hue. Pink has more blue
+        # than green. Subtract the same slot's backdrop just outside the HP arc.
+        blue_excess = cv2.subtract(crop[:, :, 0], crop[:, :, 1])
+        pink = (h >= 145) & (s > 90) & (v > 100) & (blue_excess > 20)
+        contrast = pink[ACTIVE_MASK].mean() - pink[_BACKGROUND_MASK].mean()
+        active.append(max(0.0, float(contrast)))
         # Benched portraits are dimmed during another character's animation.
         # Their HP arc remains visible at lower brightness; treating only pure
         # white pixels as health falsely reported full-health teammates as dead.
-        white = (hsv[:, :, 1] < 100) & (hsv[:, :, 2] > 150)
-        tinted = (hsv[:, :, 1] < 160) & (hsv[:, :, 2] > 115)
-        active.append(float(pink[ACTIVE_MASK].mean()))
+        white = (s < 100) & (v > 150)
+        tinted = (s < 160) & (v > 115)
         # Combat animations shift/enlarge portraits by several pixels. A fixed
         # ring center falsely marked a full-health teammate as down in live play.
         health.append(max(float(white[mask].mean()) for mask in HEALTH_MASKS))

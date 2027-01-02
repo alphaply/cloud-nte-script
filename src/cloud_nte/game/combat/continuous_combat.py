@@ -562,13 +562,24 @@ async def fight(
                     stats["attack_clicks_by_slot"][slot] = 0
                     game.ctx.log(f"战斗画面已确认 {slot} 号位，{name} 使用通用策略继续战斗")
                 names = planner.names
-            if hud.active_slot not in planner.slots or hud.health_ratio is None:
+            missing_slot = hud.active_slot not in planner.slots
+            missing_health = hud.health_ratio is None
+            if missing_slot or missing_health:
                 depletion.zero_since = None
+                if missing_slot and missing_health:
+                    phase, reason = "missing_slot_and_health", "当前槽位和血条均不明"
+                elif missing_slot:
+                    phase, reason = "missing_slot", "当前槽位不明"
+                else:
+                    phase, reason = "missing_health", "血条不明"
                 if trace:
-                    trace.mark("missing_hud")
-                missing_since = missing_since or now
+                    if trace.phase != phase:
+                        game.ctx.log(f"{reason}，暂停排轴")
+                    trace.mark(phase)
+                if missing_since is None:
+                    missing_since = now
                 if now - missing_since > 12:
-                    raise TaskError("combat_hud_unreadable", "角色或生命值画面持续不明，停止排轴")
+                    raise TaskError("combat_hud_unreadable", f"战斗画面持续不明，停止排轴（{reason}）")
                 await asyncio.sleep(0.02)
                 continue
             missing_since = None

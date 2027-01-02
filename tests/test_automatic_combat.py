@@ -54,6 +54,42 @@ def test_self_captured_hud_identifies_each_active_slot_at_both_viewports(slot, w
     assert combat_hud.skill_reading(frame, [], 1813).ready == (slot == 2)
 
 
+def inquisitor_portraits(row):
+    # Lossless lower arcs only: last HUD atlas, failure frame, clear, then the open world.
+    strips = load_template(Path(__file__).parent / "fixtures" / "combat_hud_inquisitor.webp")
+    return np.split(np.split(strips, 4)[row], 4, axis=1)
+
+
+@pytest.mark.parametrize("row", [0, 1], ids=["last_tiles", "failure_frame"])
+def test_inquisitor_red_scenery_does_not_replace_the_active_crescent(row):
+    crops = inquisitor_portraits(row)
+    selected, usable, scores = combat_hud.portrait_tiles(crops)
+    assert selected == 2 and all(usable)
+    assert scores[1] - scores[3] >= 0.08
+    # If a skill covers slot 2, the red backdrop behind slot 4 is not a fallback.
+    crops[1][:] = 0
+    assert combat_hud.portrait_tiles(crops)[0] is None
+
+
+@pytest.mark.parametrize("row", [2, 3], ids=["clear", "open_world"])
+def test_short_red_hp_arc_is_not_an_active_crescent(row):
+    selected, usable, _ = combat_hud.portrait_tiles(inquisitor_portraits(row))
+    assert selected == 4 and usable[1] is False
+
+
+def test_local_pink_flash_and_tied_crescents_do_not_confirm_a_switch():
+    crops = inquisitor_portraits(0)
+    crops[3][:] = (170, 40, 230)
+    assert combat_hud.portrait_tiles(crops)[0] == 2
+    crops[3] = crops[1].copy()
+    assert combat_hud.portrait_tiles(crops)[0] is None
+
+
+def test_ultimate_tint_preserves_the_active_crescent():
+    strip = load_template(Path(__file__).parent / "fixtures" / "combat_hud_tinted.png")
+    assert combat_hud.portrait_tiles(np.split(strip, 4, axis=1))[0] == 4
+
+
 def test_missing_arcs_detect_depleted_party_but_blank_frame_has_no_active_role():
     selected, usable, _ = combat_hud.portrait_state(fixture_frame("depleted"))
     assert selected == 4 and usable[:2] == (False, False) and usable[2] is not True
@@ -239,6 +275,42 @@ def fake_observer(*, fresh=True, **changes):
         ocr_calls=1,
     )
     return SimpleNamespace(**(values | changes))
+
+
+async def test_unknown_slot_and_hp_pause_inputs_and_share_the_same_timeout(monkeypatch):
+    observer = fake_observer(fresh=False, hud=hud(slot=None))
+    game = SimpleNamespace(
+        ctx=SimpleNamespace(combat_party=("甲",), emit=Mock(), log=Mock(),
+                            diagnostics={"dodge_receipt": True}),
+        browser=SimpleNamespace(input=SimpleNamespace(release=AsyncMock())),
+    )
+    send = AsyncMock()
+    times = iter((6, 12, 12.1))
+    start = observer.latest.captured_at
+
+    async def next_frame(_):
+        elapsed = next(times)
+        observer.latest.captured_at = start + elapsed
+        observer.latest.frame_id += 1
+        observer.hud = replace(hud(slot=None if elapsed == 6 else 1), hp=None)
+
+    clock = SimpleNamespace(monotonic=lambda: observer.latest.captured_at)
+    monkeypatch.setattr(continuous_combat, "time", clock)
+    monkeypatch.setattr(continuous_combat, "asyncio", SimpleNamespace(sleep=next_frame))
+    monkeypatch.setattr(automatic_combat, "execute_input", send)
+    with pytest.raises(TaskError, match="血条不明") as failure:
+        await continuous_combat.fight(
+            game, CombatConfig(auto_dodge=False), evidence_prefix="unknown", observer=observer,
+            progress_reader=AsyncMock(return_value=(0, 1)), advance=False,
+        )
+    assert failure.value.code == "combat_hud_unreadable"
+    phases = failure.value.details["combat"]["performance"]["diagnostics"]["phases_ms"]
+    assert {"missing_slot", "missing_slot_and_health", "missing_health"} <= phases.keys()
+    game.ctx.log.assert_any_call("当前槽位不明，暂停排轴")
+    game.ctx.log.assert_any_call("血条不明，暂停排轴")
+    assert observer.latest.captured_at == start + 12.1
+    send.assert_not_awaited()
+    game.browser.input.release.assert_awaited_once()
 
 
 @pytest.mark.parametrize("result", ["flash", "survivor", "trackless_defeat", "combat_party_down"])
