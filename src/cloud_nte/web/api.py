@@ -68,6 +68,7 @@ from cloud_nte.planning.routine import (
     resolve_plan,
 )
 from cloud_nte.web.account_activity import activity_summary
+from cloud_nte.web.account_deletion import AccountDeletion, remove_account
 from cloud_nte.web.cloud_queue import queue_statistics
 from cloud_nte.web.notifications import install_notification_routes
 from cloud_nte.web.redeem import install_redeem_routes, redeem_counts
@@ -287,6 +288,10 @@ def create_app(settings: Settings | None = None, worker_target=None) -> FastAPI:
             for key, value in body.model_dump(exclude_unset=True).items():
                 setattr(account, key, value)
             return AccountView.model_validate(account)
+
+    @app.delete("/api/v1/accounts/{account_id}", response_model_exclude_none=True)
+    async def delete_account(account_id: str) -> AccountDeletion:
+        return await remove_account(app.state.controller, account_id)
 
     @app.get("/api/v1/tasks")
     def tasks():

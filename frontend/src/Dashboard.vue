@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import {
-  ArrowUpCircle, ArrowUpRight, CalendarCheck, CalendarDays, CalendarRange, ChartColumn, Clock3, Gamepad2, History, LayoutDashboard, ListOrdered, Settings,
+  ArrowUpCircle, ArrowUpRight, CalendarCheck, CalendarDays, CalendarRange, ChartColumn, Clock3, Gamepad2, History, LayoutDashboard, ListOrdered, Settings, Trash2,
 } from 'lucide-vue-next'
 import { NAlert, NButton, NCheckbox, NEmpty, NForm, NFormItem, NInput, NModal, NSelect, NSwitch, NTag, useMessage, useDialog } from 'naive-ui'
 import { api, readApi, bootstrapShare, shareId, defaults, statusLabels, timeLabel, type Account, type AuthStatus, type Run, type RunPage, type RunSummary, type Schedule, type Task, type QueueStats, type UpdateStatus } from './api'
@@ -18,6 +18,7 @@ import CloudQueue from './QueueStats.vue'
 import type { WeekPlan, WeekTarget } from './weekPlan'
 import type { ModuleCatalog } from './plans'
 import AccountBalance from './AccountBalance.vue'
+import { confirmAccountDeletion } from './accountDeletion'
 import { accountDraft } from './accountForm'
 import NotificationSettings from './NotificationSettings.vue'
 import RunPerformance from './RunPerformance.vue'
@@ -54,7 +55,7 @@ provide(staminaForAccount, id => accounts.value.find(account => account.id === i
 const updateStatus = ref<UpdateStatus | null>(null), updateModalOpen = ref(false)
 const recent = ref<RunSummary[]>([]), lastByAccount = ref<RunSummary[]>([]), historyRevision = ref(0)
 const dailyTotal = ref(0), dailyCompleted = ref(0)
-const accountModal = ref(false), accountEdit = ref<string | null>(null), accountForm = ref(accountDraft())
+const accountModal = ref(false), editing = ref<Account>(), accountForm = ref(accountDraft())
 const taskModal = ref(false), selectedAccount = ref<string | null>(null), selectedTask = ref('daily_routine'), params = ref<Record<string, any>>({})
 const scheduleModal = ref(false), scheduleEdit = ref<Schedule | null>(null), scheduleAccount = ref<string | null>(null)
 const planTarget = ref<WeekTarget | null>(null), weekDirty = ref(false)
@@ -74,7 +75,6 @@ function stopInspection() {
 let consoleChannel: BroadcastChannel | undefined
 const navOpen = ref(false)
 const accountSection=ref('基本信息')
-const editing=computed(()=>accounts.value.find(a=>a.id===accountEdit.value))
 const composer = ref<{ accountId: string; previous?: Run }>()
 const routineCatalog = ref<any>(null)
 const keepWeek = ref(false)
@@ -227,9 +227,29 @@ function expire() { authenticated.value = false; authRequired.value = true; deta
 function editAccount(account?: Account) {
   shareTarget.value = null
   accountSection.value = '基本信息'
-  accountEdit.value = account?.id || null
+  editing.value = account
   accountForm.value = accountDraft(account)
   accountModal.value = true
+}
+function clearAccountEditor() {
+  if (accountModal.value) return
+  editing.value = undefined
+  accountForm.value = accountDraft()
+  shareTarget.value = null
+}
+async function accountDeleted(id: string) {
+  accountModal.value = false
+  accounts.value = accounts.value.filter(account => account.id !== id)
+  schedules.value = schedules.value.filter(schedule => schedule.account_id !== id)
+  runs.value = runs.value.filter(run => run.account_id !== id)
+  lastByAccount.value = lastByAccount.value.filter(run => run.account_id !== id)
+  const next = accountOptions.value[0]?.value ?? null
+  if (selectedAccount.value === id) selectedAccount.value = next
+  if (scheduleAccount.value === id) scheduleAccount.value = next
+  if (planTarget.value?.accountId === id) planTarget.value = null
+  if (detail.value?.account_id === id) detail.value = null
+  historyRevision.value++
+  await refresh()
 }
 async function bindProtagonist(account: Account) {
   await perform(async () => {
@@ -239,13 +259,14 @@ async function bindProtagonist(account: Account) {
   })
 }
 async function saveAccount(startLogin = false) {
+  const id = editing.value?.id
   await perform(async () => {
-    const saved = await api<Account>('/accounts' + (accountEdit.value ? '/' + accountEdit.value : ''), accountEdit.value ? 'PUT' : 'POST', {
+    const saved = await api<Account>('/accounts' + (id ? '/' + id : ''), id ? 'PUT' : 'POST', {
       ...accountForm.value, login_phone: accountForm.value.login_phone || null
     })
     accountModal.value = false; await refresh(); message.success('账号已保存')
     if (startLogin) { const run = await api<Run>('/runs', 'POST', { account_id: saved.id, task_id: 'login', params: {} }); await openDetail(run) }
-    else if (!accountEdit.value) openWeek({ accountId: saved.id, settings: true })
+    else if (!id) openWeek({ accountId: saved.id, settings: true })
   })
 }
 function openTask(kind:string) {
@@ -293,7 +314,7 @@ function refreshBalance(account: Account) {
 function openAccountDefaults(account: Account, kind?:string) {
   return perform(async () => {
     const [week, catalog] = await Promise.all([api<WeekPlan>('/accounts/' + account.id + '/week-plan'), api<ModuleCatalog>('/modules')])
-    if(accountModal.value && accountEdit.value===account.id) defaultsEditor.value = { account, week, catalog, kind }
+    if(accountModal.value && editing.value?.id===account.id) defaultsEditor.value = { account, week, catalog, kind }
   })
 }
 async function saveAccountDefault(kind: string, params: Record<string, any>) {
@@ -302,7 +323,7 @@ async function saveAccountDefault(kind: string, params: Record<string, any>) {
   editor.week = await api<WeekPlan>('/accounts/' + editor.account.id + '/week-plan', 'PATCH', {
     revision: editor.week.revision, module: { kind, params },
   })
-  if (kind === 'cloud_check' && accountEdit.value === editor.account.id) {
+  if (kind === 'cloud_check' && editing.value?.id === editor.account.id) {
     accountForm.value.redeem_play_card = editor.week.module_defaults.cloud_check.cloud.redeem_play_card
     await refresh()
   }
@@ -748,7 +769,7 @@ onBeforeUnmount(() => {
     @updated="updateStatus = $event"
     @open-settings="chooseTab('system')"
   />
-  <NModal v-model:show="accountModal" preset="card" :title="editing ? '账号设置 · '+editing.name : '添加账号'" :content-style="{maxHeight:'76dvh',overflowY:'auto'}" :style="{width:editing?'850px':'460px',maxWidth:'94vw'}">
+  <NModal v-model:show="accountModal" preset="card" @after-leave="clearAccountEditor" :title="editing ? '账号设置 · '+editing.name : '添加账号'" :content-style="{maxHeight:'76dvh',overflowY:'auto'}" :style="{width:editing?'850px':'460px',maxWidth:'94vw'}">
     <nav v-if="editing" class="section-nav">
       <NButton v-for="item in ['基本信息','常用模块默认','高级参数覆盖','通知与分享']" :key="item" size="small" :type="accountSection===item?'primary':'default'" @click="accountSection=item">{{item}}</NButton>
     </nav>
@@ -763,8 +784,14 @@ onBeforeUnmount(() => {
       <NCheckbox v-model:checked="accountForm.redeem_play_card">云游戏自动兑换畅玩卡 / 礼包</NCheckbox>
       <p class="helper">运行「云游戏检查」时直接领取官网免费赠品，不购买或续费。关闭后按临期礼包设置执行。已保存的时段沿用原配置。</p>
     </NForm>
-    <NButton type="primary" block :loading="busy" :disabled="!accountForm.name.trim()" @click="saveAccount()">保存账号</NButton>
-    <NButton block secondary type="primary" style="margin-top:10px" :loading="busy" :disabled="!accountForm.name.trim()" @click="saveAccount(true)">{{editing?'保存并重新登录':'保存并登录'}}</NButton>
+    <div class="account-editor-actions" :class="{ editing }">
+      <NButton type="primary" :loading="busy" :disabled="!accountForm.name.trim()" @click="saveAccount()">保存账号</NButton>
+      <NButton secondary type="primary" :loading="busy" :disabled="!accountForm.name.trim()" @click="saveAccount(true)">{{editing?'保存并重新登录':'保存并登录'}}</NButton>
+      <NButton v-if="editing && !shareId" class="delete-account" text type="error" :disabled="busy"
+        @click="confirmAccountDeletion(editing, dialog, message, accountDeleted)">
+        <template #icon><Trash2 :size="16" aria-hidden="true"/></template>删除账号
+      </NButton>
+    </div>
     </template>
     <template v-else-if="editing">
       <div v-if="accountSection==='常用模块默认'">
@@ -894,6 +921,9 @@ onBeforeUnmount(() => {
 .welcome p { max-width: 32em; margin: 0 0 8px; color: var(--text-secondary); line-height: 1.8; }
 .section-nav{display:flex;flex-direction:row;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:18px;padding:5px;background:var(--surface-muted);border:1px solid var(--border);border-radius:14px;width:max-content;max-width:100%}
 .section-nav .n-button{min-width:112px}
+.account-editor-actions{display:grid;gap:10px}
+.delete-account{margin-right:auto;min-height:34px}
+@media(min-width:601px){.account-editor-actions.editing{display:flex;flex-direction:row-reverse;align-items:center}}
 .status-strip{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px}
 .status-strip{padding:16px 20px;background:var(--surface);border:1px solid var(--border);border-radius:14px;align-items:center;justify-content:space-between;color:var(--text-secondary);font-size:13px}
 .status-strip b{font-size:18px;color:var(--text);margin-left:6px}

@@ -145,11 +145,15 @@ def visible_gold(pair):
     return len(first) if first is not None and first == second else None
 
 
+def auction_log_code(uid, run_id):
+    return hashlib.sha256(f"{uid}/{run_id}".encode()).hexdigest()[:24]
+
+
 class AuctionLog:
     """Append before the next action so interrupted and losing games remain available."""
 
     def __init__(self, ctx, settings):
-        code = hashlib.sha256(f"{ctx.expected_uid}/{ctx.run_id}".encode()).hexdigest()[:24]
+        code = auction_log_code(ctx.expected_uid, ctx.run_id)
         self.root = ctx.artifact_dir.parent / "auction-history"
         self.code = code
         self.path = self.root / f"{code}.jsonl"

@@ -1211,7 +1211,8 @@ export interface paths {
         /** Update Account */
         put: operations["update_account_api_v1_accounts__account_id__put"];
         post?: never;
-        delete?: never;
+        /** Delete Account */
+        delete: operations["delete_account_api_v1_accounts__account_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1659,6 +1660,16 @@ export interface components {
             resources: components["schemas"]["ResourceSnapshot"][];
             /** Weeks */
             weeks: components["schemas"]["ActivityWeek"][];
+        };
+        /** AccountDeletion */
+        AccountDeletion: {
+            /**
+             * Ok
+             * @default true
+             */
+            ok: boolean;
+            /** Warning */
+            warning?: string | null;
         };
         /** AccountInput */
         AccountInput: {
@@ -7264,6 +7275,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AccountView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_account_api_v1_accounts__account_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountDeletion"];
                 };
             };
             /** @description Validation Error */

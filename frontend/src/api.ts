@@ -1,5 +1,6 @@
 import type { components } from './generated/api'
 export type Account = components['schemas']['AccountView']
+export type AccountDeletion = components['schemas']['AccountDeletion']
 export type AuthStatus = components['schemas']['AuthStatus']
 export type Run = components['schemas']['RunView']
 export type RunSummary = components['schemas']['RunSummary']
