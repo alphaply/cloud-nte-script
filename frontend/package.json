@@ -1,5 +1,5 @@
 {
-  "name": "cloud-nte-web", "private": true, "version": "1.0.7", "type": "module",
+  "name": "cloud-nte-web", "private": true, "version": "1.0.8", "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1", "build": "vue-tsc --noEmit && vite build",
     "build:console": "vite build --config vite.console.config.ts",

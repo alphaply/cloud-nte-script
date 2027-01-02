@@ -1,7 +1,7 @@
 {
   "$schema": "./node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "云异环助手",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "identifier": "io.github.alphaply.cloud-nte",
   "build": {
     "frontendDist": "ui"
