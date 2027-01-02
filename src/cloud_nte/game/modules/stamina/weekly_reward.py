@@ -9,6 +9,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from cloud_nte.core.resources import available_cpus
 from cloud_nte.game.common.minimap import MINIMAP_BOTTOM, MINIMAP_RIGHT
 from cloud_nte.game.common.visual import TextHit, load_template
 from cloud_nte.game.modules.stamina.reward_navigation import (
@@ -25,7 +26,7 @@ def detector():
     from openvino import Core
 
     path = Path(__file__).parent / "assets" / "weekly_reward" / "best.xml"
-    threads = min(4, max(2, os.cpu_count() or 2))
+    threads = min(4, max(1, int(available_cpus(os.cpu_count() or 2))))
     return Core().compile_model(
         path, "CPU", {"INFERENCE_NUM_THREADS": threads, "PERFORMANCE_HINT": "LATENCY"}
     )

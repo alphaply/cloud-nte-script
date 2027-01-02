@@ -1,14 +1,41 @@
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 import pytest
 
+from cloud_nte.core.resources import available_cpus
 from cloud_nte.game.common import navigation
 from cloud_nte.game.common.visual import TextHit
 from cloud_nte.game.modules.stamina import farming, treasure, weekly
 from cloud_nte.planning.routine import FarmTarget, RoutineConfig, WeeklyConfig
 from cloud_nte.runtime.browser import TaskError
+
+
+@pytest.mark.parametrize(("files", "threads"), [
+    ({"cpu.max": "200000 100000"}, 2),
+    ({"cpu.max": "50000 100000"}, 1),
+    ({"cpu.cfs_quota_us": "300000", "cpu.cfs_period_us": "100000"}, 3),
+    ({"cpu.max": "max 100000"}, 4),
+])
+def test_weekly_reward_inference_respects_container_quota(monkeypatch, files, threads):
+    import openvino
+
+    from cloud_nte.game.modules.stamina import weekly_reward
+
+    monkeypatch.setattr("os.cpu_count", lambda: 10)
+    monkeypatch.setattr("os.sched_getaffinity", lambda _: set(range(10)), raising=False)
+    monkeypatch.setattr(
+        weekly_reward, "available_cpus",
+        lambda count: available_cpus(count, lambda path: files.get(Path(path).name, "")),
+    )
+    core = Mock()
+    monkeypatch.setattr(openvino, "Core", lambda: core)
+    weekly_reward.detector.__wrapped__()  # Compile without populating the process-wide cache.
+    _, device, options = core.compile_model.call_args.args
+    assert device == "CPU"
+    assert options == {"INFERENCE_NUM_THREADS": threads, "PERFORMANCE_HINT": "LATENCY"}
 
 
 @pytest.mark.parametrize("remaining", [1, 2, 3])
