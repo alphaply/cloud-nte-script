@@ -1,4 +1,4 @@
-"""Redeem only catalog codes selected for this account, never retry a submission."""
+"""Redeem selected catalog codes and use the game's response as the receipt."""
 
 import asyncio
 import inspect
@@ -25,6 +25,7 @@ SUBMIT = {"兑换", "确认兑换", "确定兑换", "立即兑换"}
 ACCOUNT = {"账户", "账号", "账户设置", "账号设置"}
 SETTINGS = {"设置", "游戏设置", "系统设置"}
 PHONE_MORE = (1797 / 1920, 185 / 1080)
+PLACEHOLDER = re.compile(r"(?:请)?输入(?:您的|你的)?(?:礼包)?兑换码[.。]*|请输入礼包码[.。]*")
 
 
 def eligible_codes(rows, *, retry_failed=False):
@@ -56,9 +57,9 @@ def _cancel_check(game):
         raise TaskError("cancelled", "已取消兑换，停止后续输入", "cancelled")
 
 
-async def _unverified(game, message):
+async def _unverified(game, message, **details):
     shot = await game.capture_evidence("redeem_entry_unverified", fresh=False, required=True)
-    raise TaskError("redeem_entry_unverified", message, details={"screenshot": shot})
+    raise TaskError("redeem_entry_unverified", message, details={"screenshot": shot, **details})
 
 
 async def _screen(game):
@@ -111,10 +112,10 @@ async def _open_phone_code(game):
     await _unverified(game, "手机兑换码弹窗未确认，未输入兑换码")
 
 
-def _phone_code_dialog(hits, expected="请输入兑换码"):
+def _phone_code_dialog(hits, field=None):
     """A generic 确认 is actionable only on the verified phone code dialog."""
     title = _unique(hits, {"兑换码"})
-    field = _unique(hits, {expected})
+    field = field or _unique(hits, {"请输入兑换码"})
     cancel = _unique(hits, {"取消"})
     confirm = _unique(hits, {"确认"})
     if (
@@ -128,12 +129,10 @@ def _phone_code_dialog(hits, expected="请输入兑换码"):
         return field, confirm
 
 
-def _form(hits, previous=None):
+def _form(hits):
     # A title reading “兑换码” alone is not evidence of an editable field.
     central = [h for h in hits if .2 < h.x < .8 and .18 < h.y < .86]
-    fields = [h for h in central if re.fullmatch(
-        r"(?:请)?输入(?:您的|你的)?(?:礼包)?兑换码[.。]*|请输入礼包码[.。]*", normalized_text(h.text)
-    ) or (previous and normalized_text(h.text) == previous)]
+    fields = [h for h in central if PLACEHOLDER.fullmatch(normalized_text(h.text))]
     if len(fields) != 1:
         return None
     field = fields[0]
@@ -168,8 +167,8 @@ async def _open_form(game, previous=None):
     for page in range(3):
         hits = await _screen(game)
         if previous and page == 0:
-            if form := _phone_code_dialog(hits, previous) or _phone_code_dialog(hits):
-                return form
+            if confirm := _same_button(hits, *previous):
+                return previous[0], confirm
             if _phone_more(game.current, hits):
                 return await _open_phone_code(game)
         if _has_feedback(hits) or _dialog_visible(hits):
@@ -177,7 +176,7 @@ async def _open_form(game, previous=None):
         title = _unique([h for h in hits if h.y < .24], SETTINGS)
         if (previous is None and page == 0 and not title) or any(normalized_text(h.text) == "环期赏令" for h in hits):
             break
-        if form := _form(hits, previous):
+        if form := _form(hits):
             return form
         if not title or entry_opened:
             break
@@ -217,7 +216,7 @@ def _dialog_visible(hits):
                for h in hits)
 
 
-async def _type_code(game, code):
+async def _type_code(game, code, *, replace=False):
     """The provider may put its own text input over the game video."""
     page = game.browser.page
     state = await editor_state(page)
@@ -232,9 +231,11 @@ async def _type_code(game, code):
     panel = page.locator(".input-layer .input-panel:visible")
     field = panel.locator('input[type="text"]:visible')
     transfer = panel.locator("a.btn.confirm:visible", has_text=re.compile(r"^\s*确认\s*$"))
-    if state != "empty" or await field.count() != 1 or await transfer.count() != 1:
+    if (state != "empty" and not replace) or await field.count() != 1 or await transfer.count() != 1:
         await _unverified(game, "云端输入框非空或控件不明确，未输入兑换码")
     await game.checkpoint()
+    if state == "filled":
+        await field.fill("")
     await field.press_sequentially(code, delay=55)
     _cancel_check(game)
     if await editor_state(page) != "filled" or not await field.evaluate("(el, code) => el.value === code", code):
@@ -246,18 +247,34 @@ async def _type_code(game, code):
     await transfer.wait_for(state="hidden", timeout=2500)
 
 
-async def _confirm_button(game, field, button, code):
-    hits = await _screen(game)
+def _same_button(hits, field, button):
+    nearby = [h for h in hits if abs(h.x - button.x) < .035 and abs(h.y - button.y) < .035]
     if normalized_text(button.text) == "确认":
-        form = _phone_code_dialog(hits, code)
-        if form and abs(form[1].x - button.x) < .035 and abs(form[1].y - button.y) < .035:
-            return form[1]
-        await _unverified(game, "未核对到完整兑换码和原确认按钮，未提交")
-    typed = _unique([h for h in hits if abs(h.y - field.y) < .04 and abs(h.x - field.x) < .20], {code})
-    confirm = _unique([h for h in hits if abs(h.x - button.x) < .035 and abs(h.y - button.y) < .035], SUBMIT)
-    if not typed or not confirm or _has_feedback(hits) or _dialog_visible(hits):
-        await _unverified(game, "未核对到完整兑换码和原兑换按钮，未提交")
+        form = _phone_code_dialog(hits, field)
+        return form[1] if form and form[1] in nearby else None
+    if not _has_feedback(hits) and not _dialog_visible(hits):
+        return _unique(nearby, SUBMIT)
+
+
+async def _confirm_button(game, field, button):
+    hits = await _screen(game)
+    # The blinking caret can turn MIRTH into MIRTHI. Verify the original dialog
+    # and a cleared placeholder, leaving code validity to the server.
+    confirm = _same_button(hits, field, button)
+    empty = any(abs(h.y - field.y) < .04 and abs(h.x - field.x) < .20
+                and PLACEHOLDER.fullmatch(normalized_text(h.text)) for h in hits)
+    if not confirm or empty:
+        await _unverified(game, "兑换码输入框仍为空或未确认原提交按钮，未提交",
+                          button_verified=bool(confirm), placeholder_visible=empty)
     return confirm
+
+
+def _invalid_code(outcome):
+    """Only an explicit invalid/unknown code can justify retyping once."""
+    if outcome["status"] != "expired":
+        return False
+    message = re.split(r"[,。!.]", normalized_text(outcome["game_feedback"]), maxsplit=1)[0]
+    return bool(re.fullmatch(r"(?:(?:您输入的|该|此)?兑换码)?(?:无效(?:或不存在)?|不存在)|无效的?兑换码", message))
 
 
 async def _feedback(game, number):
@@ -305,7 +322,8 @@ async def _close_feedback(game, status, submitted):
                          {"确定", "确认", "知道了"})
         # A transient banner can leave the original 确认 visible underneath it.
         if button and abs(button.x - submitted.x) < .035 and abs(button.y - submitted.y) < .035:
-            return
+            await asyncio.sleep(.35)
+            continue
         if (button and status != "failed" and not any(normalized_text(h.text) == "取消" for h in hits)
                 and any(.2 < h.x < .8 and h.y < button.y and _classify(h.text) == status for h in hits)):
             await game.tap(button.x, button.y)
@@ -343,24 +361,26 @@ async def redeem_codes(game: VisualGame, config=None, *, pending_codes=None, rec
         if not eligible_codes([row], retry_failed=retry is True):
             continue
         code = row["code"]
-        field, button = await _open_form(game, previous)
-        await game.tap(field.x, field.y, settle=.8 if normalized_text(button.text) == "确认" else .25)
-        _cancel_check(game)
-        await _type_code(game, code)
-        await asyncio.sleep(.35)
-        confirm = await _confirm_button(game, field, button, code)
-        # Commit a non-retryable receipt before the irreversible click. A lost
-        # stream or process between submission and OCR must not cause a replay.
-        if getattr(game.ctx, "persist_state", None):
-            await game.ctx.persist_state("redeem_pending", code, row)
-            # A modal or a forced logout can appear while awaiting the commit.
-            confirm = await _confirm_button(game, field, button, code)
-        _cancel_check(game)
-        await game.tap(confirm.x, confirm.y, settle=.08)
-        outcome = {"code": code, "region": "国服", **await _feedback(game, len(outcomes) + 1)}
+        for attempt in range(2):
+            field, button = await _open_form(game, previous)
+            await game.tap(field.x, field.y, settle=.8 if normalized_text(button.text) == "确认" else .25)
+            _cancel_check(game)
+            await _type_code(game, code, replace=previous is not None)
+            await asyncio.sleep(.35)
+            confirm = await _confirm_button(game, field, button)
+            # One reservation covers both attempts. Never replay an unknown result.
+            if attempt == 0 and getattr(game.ctx, "persist_state", None):
+                await game.ctx.persist_state("redeem_pending", code, row)
+                confirm = await _confirm_button(game, field, button)
+            _cancel_check(game)
+            await game.tap(confirm.x, confirm.y, settle=.08)
+            outcome = {"code": code, "region": "国服", **await _feedback(game, len(outcomes) + 1)}
+            previous = field, button
+            if attempt or not _invalid_code(outcome):
+                break
+            await _close_feedback(game, outcome["status"], confirm)
         await _record(game, outcome, record_outcome)
         outcomes.append(outcome)
-        previous = code
         await _close_feedback(game, outcome["status"], confirm)
 
     counts = {key: sum(o["status"] == key for o in outcomes) for key in (*FEEDBACK, "failed")}
