@@ -26,6 +26,7 @@ ACCOUNT = {"账户", "账号", "账户设置", "账号设置"}
 SETTINGS = {"设置", "游戏设置", "系统设置"}
 PHONE_MORE = (1797 / 1920, 185 / 1080)
 PLACEHOLDER = re.compile(r"(?:请)?输入(?:您的|你的)?(?:礼包)?兑换码[.。]*|请输入礼包码[.。]*")
+REJECTED = re.compile(r"(?:未|没有|并非)(?:兑换成功|领取成功|已发放)|兑换失败|稍后再试")
 
 
 def eligible_codes(rows, *, retry_failed=False):
@@ -98,18 +99,14 @@ def _phone_more(frame, hits):
     return max(row[9], row[19]) < 95 and all(row[i : i + 2].mean() > 125 for i in (4, 14, 24))
 
 
-async def _open_phone_code(game):
-    await game.tap(*PHONE_MORE)
-    hits = await _screen(game)
-    menu = [h for h in hits if .75 < h.x < .92 and .13 < h.y < .54]
+def _phone_entry(hits):
+    """The expanded menu covers two of the phone grid labels."""
+    menu = [h for h in hits if h.score >= .90 and .75 < h.x < .92 and .13 < h.y < .54]
     entry = _unique(menu, {"兑换码"})
     profile = _unique(menu, {"编辑资料"})
-    if not (entry and profile and abs(entry.x - profile.x) < .025 and .05 < entry.y - profile.y < .11):
-        await _unverified(game, "手机更多菜单未确认兑换码入口")
-    await game.tap(entry.x, entry.y)
-    if form := _phone_code_dialog(await _screen(game)):
-        return form
-    await _unverified(game, "手机兑换码弹窗未确认，未输入兑换码")
+    if (entry and profile and abs(entry.x - profile.x) < .025
+            and .05 < entry.y - profile.y < .11 and not _dialog_visible(hits)):
+        return entry
 
 
 def _phone_code_dialog(hits, field=None):
@@ -154,23 +151,37 @@ async def _open_form(game, previous=None):
                 raise
             await _unverified(game, "未确认手机菜单，已停止查找兑换入口")
         hits = await _screen(game)
-        if _phone_more(game.current, hits):
-            return await _open_phone_code(game)
+    else:
+        field, submitted, status = previous
+        hits = await _next_screen(game, submitted, status)
+
+    entry = _phone_entry(hits)
+    if not entry and _phone_more(game.current, hits):
+        await game.tap(*PHONE_MORE)
+        entry = _phone_entry(await _screen(game))
+        if not entry:
+            await _unverified(game, "手机更多菜单未确认兑换码入口")
+    if entry:
+        await game.tap(entry.x, entry.y)
+        if form := _phone_code_dialog(await _screen(game)):
+            return form
+        await _unverified(game, "手机兑换码弹窗未确认，未输入兑换码")
+
+    if previous is None:
         settings = _unique(hits, SETTINGS)
         if not settings:
             await _unverified(game, "手机菜单未确认更多或设置入口")
         await game.tap(settings.x, settings.y)
+        hits = await _screen(game)
+    elif confirm := _same_button(hits, field, submitted):
+        return field, confirm
 
     # At most one account tab and one redemption entry. Never re-click a
     # transition that did not materialize, or a submit button with no field.
     account_opened = entry_opened = False
     for page in range(3):
-        hits = await _screen(game)
-        if previous and page == 0:
-            if confirm := _same_button(hits, *previous):
-                return previous[0], confirm
-            if _phone_more(game.current, hits):
-                return await _open_phone_code(game)
+        if page:
+            hits = await _screen(game)
         if _has_feedback(hits) or _dialog_visible(hits):
             await _unverified(game, "页面仍有反馈或弹窗，已停止后续兑换")
         title = _unique([h for h in hits if h.y < .24], SETTINGS)
@@ -202,9 +213,10 @@ async def _open_form(game, previous=None):
 
 def _classify(text):
     text = normalized_text(text)
-    if re.search(r"(?:未|没有|并非)(?:兑换成功|领取成功|已发放)", text):
+    status = next((key for key, phrases in FEEDBACK.items() if any(p in text for p in phrases)), None)
+    if status == "redeemed" and REJECTED.search(text):
         return None
-    return next((status for status, phrases in FEEDBACK.items() if any(p in text for p in phrases)), None)
+    return status
 
 
 def _has_feedback(hits):
@@ -277,7 +289,7 @@ def _invalid_code(outcome):
     return bool(re.fullmatch(r"(?:(?:您输入的|该|此)?兑换码)?(?:无效(?:或不存在)?|不存在)|无效的?兑换码", message))
 
 
-async def _feedback(game, number):
+async def _feedback(game, number, *, phone):
     # Capture before OCR: a transient banner can disappear during the first OCR call.
     frames = []
     deadline = time.monotonic() + 3
@@ -289,9 +301,7 @@ async def _feedback(game, number):
             if time.monotonic() >= deadline:
                 break
             await asyncio.sleep(.2)
-        for index in range(len(frames) + 1):
-            # Look once more for a persistent modal that arrived after the burst.
-            frame = frames[index] if index < len(frames) else await game.frame(fresh=True)
+        for frame in frames:
             if frame.stale:
                 continue
             roi = pixel_roi(FEEDBACK_REGION, frame.width, frame.height)
@@ -302,6 +312,20 @@ async def _feedback(game, number):
                     evidence = frame
                 if score >= .85 and (status := _classify(text)):
                     return {"status": status, "game_feedback": text[:500]}
+        # A late result takes precedence over a return to the expanded phone menu.
+        hits = await game.texts(FULL, fresh=True)
+        if not getattr(game.current, "stale", False):
+            await stop_if_account_in_use(game, hits)
+            for hit in hits:
+                if not (.2 < hit.x < .8 and .08 < hit.y < .75 and hit.score >= .85):
+                    continue
+                if status := _classify(hit.text):
+                    return {"status": status, "game_feedback": hit.text[:500]}
+                if hit.text and hit.text not in snippets:
+                    snippets.append(hit.text)
+                    evidence = game.current
+            if phone and _phone_entry(hits) and not any(REJECTED.search(normalized_text(s)) for s in snippets):
+                return {"status": "redeemed", "game_feedback": "已确认提交，兑换码弹窗已关闭"}
     except TimeoutError:
         snippets.append("读取兑换反馈超时")
     shot = await game.capture_evidence(f"redeem_failed_{number}", frame=evidence, fresh=False, required=True)
@@ -309,26 +333,24 @@ async def _feedback(game, number):
             "screenshot": shot}
 
 
-async def _close_feedback(game, status, submitted):
-    # Never use coordinates from the burst; the dialog might already be gone.
-    for _ in range(3):
-        hits = await _screen(game)
-        if _unique([h for h in hits if .2 < h.x < .8 and .08 < h.y < .58], REWARD_TITLES):
-            await game.dismiss_reward(fresh=False)
-            return
-        if not _has_feedback(hits):
-            return
+async def _next_screen(game, submitted, status):
+    """Only another submission needs a clear input surface."""
+    hits = await _screen(game)
+    if _unique([h for h in hits if .2 < h.x < .8 and .08 < h.y < .58], REWARD_TITLES):
+        await game.dismiss_reward(fresh=False)
+    elif _has_feedback(hits) and not _phone_entry(hits):
         button = _unique([h for h in hits if .30 < h.x < .70 and .5 < h.y < .85],
                          {"确定", "确认", "知道了"})
-        # A transient banner can leave the original 确认 visible underneath it.
-        if button and abs(button.x - submitted.x) < .035 and abs(button.y - submitted.y) < .035:
-            await asyncio.sleep(.35)
-            continue
-        if (button and status != "failed" and not any(normalized_text(h.text) == "取消" for h in hits)
+        # Never press the original submit button under a transient banner.
+        if (button and (abs(button.x - submitted.x) >= .035 or abs(button.y - submitted.y) >= .035)
+                and not any(normalized_text(h.text) == "取消" for h in hits)
                 and any(.2 < h.x < .8 and h.y < button.y and _classify(h.text) == status for h in hits)):
             await game.tap(button.x, button.y)
-            return
-        await asyncio.sleep(.35)
+        else:
+            await asyncio.sleep(.35)
+    else:
+        return hits
+    return await _screen(game)
 
 
 async def _record(game, outcome, record_outcome):
@@ -363,26 +385,29 @@ async def redeem_codes(game: VisualGame, config=None, *, pending_codes=None, rec
         code = row["code"]
         for attempt in range(2):
             field, button = await _open_form(game, previous)
-            await game.tap(field.x, field.y, settle=.8 if normalized_text(button.text) == "确认" else .25)
+            phone = normalized_text(button.text) == "确认"
+            await game.tap(field.x, field.y, settle=.8 if phone else .25)
             _cancel_check(game)
             await _type_code(game, code, replace=previous is not None)
             await asyncio.sleep(.35)
             confirm = await _confirm_button(game, field, button)
-            # One reservation covers both attempts. Never replay an unknown result.
+            # The reservation can block until SQLite commits. Don't tap stale controls.
             if attempt == 0 and getattr(game.ctx, "persist_state", None):
                 await game.ctx.persist_state("redeem_pending", code, row)
                 confirm = await _confirm_button(game, field, button)
             _cancel_check(game)
             await game.tap(confirm.x, confirm.y, settle=.08)
-            outcome = {"code": code, "region": "国服", **await _feedback(game, len(outcomes) + 1)}
-            previous = field, button
+            feedback = await _feedback(game, len(outcomes) + 1, phone=phone)
+            outcome = {"code": code, "region": "国服", **feedback}
+            previous = field, confirm, outcome["status"]
             if attempt or not _invalid_code(outcome):
                 break
-            await _close_feedback(game, outcome["status"], confirm)
         await _record(game, outcome, record_outcome)
         outcomes.append(outcome)
-        await _close_feedback(game, outcome["status"], confirm)
 
+    if outcomes:
+        _cancel_check(game)
+        await game.ensure_map()
     counts = {key: sum(o["status"] == key for o in outcomes) for key in (*FEEDBACK, "failed")}
     message = (f"兑换成功 {counts['redeemed']} 条，已使用 {counts['already_used']} 条，"
                f"过期或无效 {counts['expired']} 条，未确认 {counts['failed']} 条。")

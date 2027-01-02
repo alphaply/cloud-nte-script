@@ -40,7 +40,7 @@ const AdvancedSettings = defineAsyncComponent(() => import('./AdvancedSettings.v
 const RunComposer = defineAsyncComponent(() => import('./RunComposer.vue'))
 const WeekModules = defineAsyncComponent(() => import('./WeekModules.vue'))
 const RedeemCenter = defineAsyncComponent(() => import('./RedeemCenter.vue'))
-const redeemAccount = ref<Account | null>(null)
+const redeemAccountId = ref<string | null>(null)
 const SystemSettingsView = defineAsyncComponent(() => import('./SystemSettingsView.vue'))
 const SystemUpdateModal = defineAsyncComponent(() => import('./SystemUpdateModal.vue'))
 const TaygedoPanel = defineAsyncComponent(() => import('./TaygedoPanel.vue'))
@@ -51,6 +51,7 @@ const message = useMessage(), dialog = useDialog()
 const authenticated = ref(false), booting = ref(true), token = ref(''), busy = ref(false)
 const authRequired = ref(true), shareTarget = ref<Account | null>(null), bootError = ref('')
 const tab = ref('accounts'), accounts = ref<Account[]>([]), runs = ref<RunSummary[]>([]), schedules = ref<Schedule[]>([]), tasks = ref<Task[]>([]), diagnostics = ref<any>(null)
+const redeemAccount = computed(() => accounts.value.find(a => a.id === redeemAccountId.value))
 provide(staminaForAccount, id => accounts.value.find(account => account.id === id)?.stamina)
 const updateStatus = ref<UpdateStatus | null>(null), updateModalOpen = ref(false)
 const recent = ref<RunSummary[]>([]), lastByAccount = ref<RunSummary[]>([]), historyRevision = ref(0)
@@ -223,7 +224,7 @@ async function signIn() {
   })
 }
 async function signOut() { await api('/auth/logout', 'POST'); expire() }
-function expire() { authenticated.value = false; authRequired.value = true; detail.value = null; defaultsEditor.value = undefined; accountModal.value=false; redeemAccount.value=null; composer.value=undefined; shareTarget.value=null; navOpen.value = false; ++detailRequest }
+function expire() { authenticated.value = false; authRequired.value = true; detail.value = null; defaultsEditor.value = undefined; accountModal.value=false; redeemAccountId.value=null; composer.value=undefined; shareTarget.value=null; navOpen.value = false; ++detailRequest }
 function editAccount(account?: Account) {
   shareTarget.value = null
   accountSection.value = '基本信息'
@@ -651,7 +652,7 @@ onBeforeUnmount(() => {
               <div class="account-links">
                 <a v-if="!shareId && (!inspecting || inConsole(account))" class="diagnostic-link" :href="'/console?account=' + account.id" target="_blank" rel="noopener noreferrer">{{ inConsole(account) ? '返回诊断' : '诊断' }}<ArrowUpRight :size="13"/></a>
                 <NButton text size="small" type="primary" @click="openWeek({accountId:account.id})">执行计划</NButton>
-                <NButton v-if="!shareId" text size="small" @click="redeemAccount=account">兑换码中心 <NTag size="tiny" type="success" :bordered="false">可兑换 {{account.redeemable_count ?? 0}}</NTag></NButton>
+                <NButton v-if="!shareId" text size="small" @click="redeemAccountId=account.id">兑换码中心 <NTag size="tiny" type="success" :bordered="false">可兑换 {{account.redeemable_count ?? 0}}</NTag></NButton>
                 <NButton text size="small" @click="editAccount(account)">账号设置</NButton>
               </div>
             </article>
@@ -761,7 +762,8 @@ onBeforeUnmount(() => {
     </main>
   </div>
 
-  <RedeemCenter v-if="redeemAccount && !shareId" :account="redeemAccount" @close="redeemAccount=null" @changed="refresh()"/>
+  <RedeemCenter v-if="redeemAccount && !shareId" :account="redeemAccount" :active-run-id="activeRunFor(redeemAccount)?.id"
+                @close="redeemAccountId=null" @changed="refresh()"/>
   <SystemUpdateModal
     v-if="!shareId && updateStatus"
     v-model:show="updateModalOpen"

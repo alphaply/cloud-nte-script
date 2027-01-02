@@ -42,17 +42,17 @@ def mock_game(monkeypatch, screens, feedback=()):
               for text in ("", label, "", "", "", "")]
 
     def ocr(pixels, roi):
-        assert game.frame.await_count % 6 == 0 or game.frame.await_count == len(frames) + 1
+        assert game.frame.await_count % 6 == 0
         assert roi == (256, 57, 768, 482)
         return {"texts": [pixels], "scores": [.99]}
 
     game = SimpleNamespace(
         ctx=SimpleNamespace(emit=Mock(), cancel_requested=lambda: False),
-        phone=AsyncMock(), texts=AsyncMock(side_effect=[[], *screens]), current=None,
+        phone=AsyncMock(), ensure_map=AsyncMock(), texts=AsyncMock(side_effect=[[], *screens]), current=None,
         tap=AsyncMock(), press=AsyncMock(), checkpoint=AsyncMock(), dismiss_reward=AsyncMock(),
         browser=SimpleNamespace(page=SimpleNamespace(keyboard=SimpleNamespace(type=AsyncMock())),
                                 input=SimpleNamespace(release=AsyncMock())),
-        frame=AsyncMock(side_effect=[*frames, GameFrame("", b"", 1280, 720, 0)]), vision=SimpleNamespace(text=ocr),
+        frame=AsyncMock(side_effect=frames), vision=SimpleNamespace(text=ocr),
         capture_evidence=AsyncMock(return_value="evidence.png"),
     )
     return game
@@ -113,6 +113,14 @@ def phone_screen(height=1080, *, dots=3):
 
 GRID = [hit("环期赏令", .929, .493), hit("都市大亨", .869, .493), hit("编队", .869, .771)]
 MORE = [hit("编辑资料", .837, .179), hit("兑换码", .837, .256), hit("复制UID", .837, .332)]
+# Selected OCR hits from the three ccf13213 failure frames. The expanded menu
+# obscures 都市大亨 and clips 环期赏令, but its own 兑换码 entry remains clear.
+EXPANDED = [
+    hit("编辑资料", .83698, .17870, .9963), hit("兑换码", .83672, .25556, .9959),
+    hit("复制UID", .83620, .33241, .9976), hit("脱离卡死", .83698, .41019, .9902),
+    hit("手机装饰", .83672, .48611, .9987), hit("期赏令", .93516, .49213, .9823),
+    hit("编队", .86875, .77083, .9986),
+]
 
 
 def phone_form(value="请输入兑换码"):
@@ -120,14 +128,61 @@ def phone_form(value="请输入兑换码"):
     return [hit("兑换码", .5, .313), *field, hit("取消", .365, .703), hit("确认", .635, .703)]
 
 
+@pytest.mark.parametrize("banner", ["兑换成功，请稍后前往邮箱领取。", ""])
+async def test_phone_submission_finishes_without_rechecking_closed_dialog(monkeypatch, banner):
+    screens = [GRID, MORE, phone_form(), phone_form("MIRTH"), phone_form("MIRTH")]
+    if not banner:
+        screens.append(EXPANDED)
+    game = mock_game(monkeypatch, screens, [banner])
+    game.current = phone_screen()
+    game.ctx.persist_state = AsyncMock()
+    result = await redeem.redeem_codes(game, pending_codes=[pending("MIRTH"), pending("COMEBACK", region="国际服")])
+    assert result.verified and result.details["redeemed"] == 1
+    assert game.ctx.persist_state.await_args_list == [
+        call("redeem_pending", "MIRTH", pending("MIRTH")),
+        call("redeem_outcome", "MIRTH", dict(code="MIRTH", region="国服", status="redeemed",
+                                            game_feedback=banner or "已确认提交，兑换码弹窗已关闭")),
+    ]
+    assert game.texts.await_count == len(screens) + 1
+    assert game.tap.await_args_list.count(call(.635, .703, settle=.08)) == 1
+    game.ensure_map.assert_awaited_once()
+    game.capture_evidence.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("last", "status"), [
+    ([*EXPANDED, hit("兑换码已过期")], "expired"),
+    ([*EXPANDED, *phone_form("MIRTH")], "failed"),
+    ([EXPANDED[1]], "failed"),
+    ([], "failed"),
+])
+async def test_missing_banner_requires_actual_return_to_phone_menu(monkeypatch, last, status):
+    game = mock_game(monkeypatch, [GRID, MORE, phone_form(), phone_form("MIRTH"), last], [""])
+    game.current = phone_screen()
+    result = await redeem.redeem_codes(game, pending_codes=[pending("MIRTH")])
+    assert result.details[status] == 1
+    assert game.tap.await_args_list.count(call(.635, .703, settle=.08)) == 1
+
+
+@pytest.mark.parametrize(("banner", "last"), [
+    ("未兑换成功", EXPANDED),
+    ("请稍后再试", EXPANDED),
+    ("", [*EXPANDED, hit("兑换失败")]),
+])
+async def test_return_to_phone_never_overrides_an_error(monkeypatch, banner, last):
+    game = mock_game(monkeypatch, [GRID, MORE, phone_form(), phone_form("MIRTH"), last], [banner])
+    game.current = phone_screen()
+    result = await redeem.redeem_codes(game, pending_codes=[pending("MIRTH")])
+    assert result.status == "partial" and result.details["failed"] == 1
+    assert (banner or "兑换失败") in result.details["outcomes"][0]["game_feedback"]
+    game.browser.page.keyboard.type.assert_awaited_once()
+
+
 @pytest.mark.parametrize("height", [720, 1080, 1440])
 async def test_live_phone_menu_submits_once_and_records_expiry(monkeypatch, height):
     code = "DemoCODE1105"
     banner = "兑换码未在有效期内"
-    # Even if the toast hides 取消, the underlying 确认 must never be clicked again.
-    toast = [hit(banner), phone_form()[-1]]
     # The field may be split, misread or completely absent from OCR.
-    screens = [GRID, MORE, phone_form(), phone_form("DemoC0DE11O5"), phone_form(None), toast, []]
+    screens = [GRID, MORE, phone_form(), phone_form("DemoC0DE11O5"), phone_form(None)]
     game = mock_game(monkeypatch, screens, [banner])
     game.current = phone_screen(height)
     game.ctx.persist_state = AsyncMock()
@@ -164,7 +219,7 @@ async def test_phone_caret_does_not_block_confirmation(monkeypatch, profile):
                              browser=SimpleNamespace(frames=SimpleNamespace(last_latency_ms=0)))
     hits = await VisualGame.texts(reader)
     assert {"兑换码", "取消", "确认"} <= {h.text for h in hits}
-    game = mock_game(monkeypatch, [GRID, MORE, phone_form(), hits, hits, []], ["兑换成功"])
+    game = mock_game(monkeypatch, [GRID, MORE, phone_form(), hits, hits], ["兑换成功"])
     game.current = phone_screen()
     game.ctx.persist_state = AsyncMock()
     result = await redeem.redeem_codes(game, pending_codes=[pending("MIRTH")])
@@ -274,13 +329,13 @@ async def test_burst_receipts_are_immediate_and_mixed_results_do_not_replay(monk
     popup = [hit("不能重复兑换"), hit("确定", .52, .7)]
     screens = [*ENTRY, typed(codes[0]), [hit("获得奖励")],
                typed(codes[0]), typed(codes[1]), popup,
-               FORM, typed(codes[2]), [], FORM, typed(codes[3]), []]
+               FORM, typed(codes[2]), FORM, typed(codes[3]), []]
     game = mock_game(monkeypatch, screens, feedback)
     outcomes = []
 
     async def record(receipt):
         assert game.browser.page.keyboard.type.await_count == len(outcomes) + 1
-        assert game.frame.await_count == 6 * (len(outcomes) + 1) + (receipt["status"] == "failed")
+        assert game.frame.await_count == 6 * (len(outcomes) + 1)
         outcomes.append(receipt)
 
     rows = [pending(c) for c in codes] + [pending(c.lower()) for c in codes]
@@ -316,7 +371,7 @@ async def test_feedback_timeout_records_failure_without_replaying(monkeypatch):
 @pytest.mark.parametrize(("status", "phrases"), [
     ("redeemed", ["兑换 成功", "领取成功", "奖励已发放", "请前往邮件"]),
     ("already_used", ["已使用", "已兑换", "重复", "不能重复", "已领取"]),
-    ("expired", ["兑换码未在有效期内", "已过期", "已失效", "无效", "不存在", "兑换码错误"]),
+    ("expired", ["兑换码未在有效期内", "已过期", "已失效", "无效", "不存在", "兑换码错误", "兑换失败，兑换码已过期"]),
     (None, ["获得奖励", "已提交", "未兑换成功", "输入兑换码", ""]),
 ])
 def test_feedback_requires_explicit_phrase(status, phrases):
@@ -354,7 +409,7 @@ async def test_invalid_code_retypes_once_and_records_only_final_reply(monkeypatc
     code = "MIRTH"
     partial = phone_form("MIRH")
     popup = [hit(invalid), hit("确定", .5, .72)]
-    screens = [GRID, MORE, phone_form(), partial, partial, popup, partial, phone_form("MIRTHI"), []]
+    screens = [GRID, MORE, phone_form(), partial, partial, popup, partial, phone_form("MIRTHI")]
     game = mock_game(monkeypatch, screens, [invalid, reply])
     game.current = phone_screen()
     game.ctx.persist_state = AsyncMock()
@@ -377,7 +432,7 @@ def test_other_expiry_or_error_messages_never_trigger_retyping(reply):
 
 async def test_invalid_twice_continues_with_the_next_code(monkeypatch):
     first, second = "ABCD", "ABCDE1"
-    screens = [*ENTRY, typed("ABC"), [], typed("ABC"), typed(first), [], FORM, typed("ABCDEI"), []]
+    screens = [*ENTRY, typed("ABC"), typed("ABC"), typed(first), FORM, typed("ABCDEI")]
     game = mock_game(monkeypatch, screens, ["兑换码不存在", "兑换码无效", "兑换成功"])
     result = await redeem.redeem_codes(game, pending_codes=[pending(first), pending(second)])
     assert result.verified and result.details["expired"] == result.details["redeemed"] == 1
@@ -385,9 +440,23 @@ async def test_invalid_twice_continues_with_the_next_code(monkeypatch):
     assert [o["code"] for o in result.details["outcomes"]] == [first, second]
 
 
-async def test_invalid_toast_waits_for_clear_dialog_and_stops_on_logout(monkeypatch):
+async def test_invalid_toast_on_expanded_menu_reopens_instead_of_replaying_confirm(monkeypatch):
+    screens = [GRID, MORE, phone_form(), phone_form("MIRH"),
+               [*EXPANDED, hit("兑换码不存在")], phone_form(), phone_form("MIRTH")]
+    game = mock_game(monkeypatch, screens, ["兑换码不存在", "兑换成功"])
+    game.current = phone_screen()
+    result = await redeem.redeem_codes(game, pending_codes=[pending("MIRTH")])
+    assert result.verified and result.details["redeemed"] == 1
+    assert game.tap.await_args_list.count(call(.83672, .25556)) == 1
+    assert game.tap.await_args_list.count(call(.635, .703, settle=.08)) == 2
+    assert game.browser.page.keyboard.type.await_args_list == [call("MIRTH", delay=55)] * 2
+    game.ctx.emit.assert_called_once()
+
+
+@pytest.mark.parametrize("underlay", [phone_form("MIRH"), [phone_form()[-1]]])
+async def test_invalid_toast_waits_for_clear_dialog_and_stops_on_logout(monkeypatch, underlay):
     occupied = hit("账号已在其他设备登录，此客户端被强制下线")
-    toast = [*phone_form("MIRH"), hit("兑换码不存在")]
+    toast = [*underlay, hit("兑换码不存在")]
     screens = [GRID, MORE, phone_form(), phone_form(None), toast, [occupied]]
     game = mock_game(monkeypatch, screens, ["兑换码不存在"])
     game.current = phone_screen()
@@ -395,7 +464,7 @@ async def test_invalid_toast_waits_for_clear_dialog_and_stops_on_logout(monkeypa
         await redeem.redeem_codes(game, pending_codes=[pending("MIRTH")])
     assert error.value.code == "account_in_use"
     game.browser.page.keyboard.type.assert_awaited_once()
-    assert game.tap.await_args_list.count(call(.635, .703, settle=.08)) == 1
+    assert sum(a.args == (.635, .703) for a in game.tap.await_args_list) == 1
 
 
 async def test_occupied_before_phone_or_after_reservation_blocks_input(monkeypatch):

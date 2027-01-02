@@ -1,16 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { NButton, NEmpty, NModal, NSelect, NTag, useDialog, useMessage } from 'naive-ui'
 import { api, statusLabels, timeLabel, type Account, type Run } from './api'
 
-const labels = { unredeemed: '未兑换', redeemed: '已兑换', already_used: '已用过', expired: '已过期', failed: '失败', ignored: '已忽略' }
+const labels = { unredeemed: '未兑换', redeemed: '已兑换', already_used: '已用过', expired: '已过期', failed: '待核对', ignored: '已忽略' }
 type Code = {
   region: string; code: string; event: string; rewards: string; expires_at: string | null
   status: keyof typeof labels; remote_status: string; game_feedback: string; last_attempt_at: number | null
   source: string; redeemable: boolean
 }
 type Ledger = { codes: Code[]; redeemable_count: number }
-const props = defineProps<{ account: Account }>()
+const props = defineProps<{ account: Account; activeRunId?: string }>()
 const emit = defineEmits<{ close: []; changed: [] }>()
 const path = `/accounts/${props.account.id}/redeem-codes`, message = useMessage(), dialog = useDialog()
 const ledger = ref<Ledger>(), region = ref(''), status = ref(''), busy = ref(false), error = ref('')
@@ -37,13 +37,17 @@ async function refresh(sync = false) {
   finally { busy.value = false }
 }
 onMounted(() => refresh())
+watch([() => props.account, () => props.activeRunId], ([account, run], [, previousRun]) => {
+  // A result awaiting review changes the row without changing the total.
+  if (account.redeemable_count !== ledger.value?.redeemable_count || (previousRun && previousRun !== run)) void refresh()
+})
 let closed = false
 onUnmounted(() => { closed = true })
 function confirmRun() {
   if (busy.value || !pendingCount.value) return
   dialog.warning({
     title: '一键去游戏领取',
-    content: `将为「${props.account.name}」启动一次云游戏任务并占用云时长。仅提交未兑换、未过期的国服码（当前共 ${pendingCount.value} 条），不重试失败项。奖励请到游戏邮箱查收。`,
+    content: `将为「${props.account.name}」启动一次云游戏任务并占用云时长。仅提交未兑换、未过期的国服码（当前共 ${pendingCount.value} 条），待核对项不会重试。奖励请到游戏邮箱查收。`,
     positiveText: '启动领取', negativeText: '取消',
     onPositiveClick: async () => {
       if (busy.value || closed) return
@@ -83,7 +87,7 @@ async function copy(code: string) {
       <NButton :loading="busy" @click="refresh(true)">同步最新兑换码</NButton>
       <NButton type="primary" :disabled="busy || !pendingCount || !account.enabled" @click="confirmRun">一键去游戏领取</NButton>
     </div>
-    <p class="helper">自动领取仅提交未兑换的国服码（{{ pendingCount }} 条），不受筛选影响。失败项请先核对游戏邮件，再按需恢复未领。复制后也可手动兑换；标记只影响此账号的本地记录。</p>
+    <p class="helper">自动领取仅提交未兑换的国服码（{{ pendingCount }} 条），不受筛选影响。待核对项请先检查游戏邮件，再按需恢复未领。复制后也可手动兑换；标记只影响此账号的本地记录。</p>
     <p v-if="error" role="alert">{{ error }}</p>
     <NEmpty v-if="!busy && !list.length" :description="ledger?.codes.length ? '没有符合筛选条件的兑换码' : '暂无兑换码，请先同步目录'"/>
     <article v-for="row in list" :key="row.region+':'+row.code">

@@ -142,6 +142,108 @@ def dispatch_receipt(app, account, run_id, details, *, pending=False, uid=None):
     return ack.get("accepted", True)
 
 
+async def test_phone_batch_commits_each_receipt_before_reopening_from_menu(client, account, app, monkeypatch):
+    from cloud_nte.game.modules.daily import redeem
+    from tests.test_redeem_module import EXPANDED, GRID, MORE, mock_game, phone_form, phone_screen
+
+    path = ledger(account)
+    first, second = "MIRTH", "YHDOUYIN1105"
+    with app.state.sessions.begin() as db:
+        for code, region in [(first, "国服"), (second, "国服"), ("COMEBACK", "国际服")]:
+            db.add(RemoteRedeemCode(**{**CODE, "code": code, "region": region}))
+        rows = pending_redeem_codes(db, account["id"])
+    run_id = client.post(path + "/run").json()["id"]
+    screens = [GRID, MORE, phone_form(), phone_form(first), phone_form(first),
+               EXPANDED, phone_form(), phone_form(second), phone_form(second)]
+    game = mock_game(monkeypatch, screens, ["兑换成功，请稍后前往邮箱领取。", "兑换成功"])
+    game.current = phone_screen()
+    recorded = []
+
+    async def persist(kind, code, details):
+        assert dispatch_receipt(app, account, run_id, details, pending=kind == "redeem_pending")
+        if kind == "redeem_outcome":
+            recorded.append(code)
+            assert game.browser.page.keyboard.type.await_count == len(recorded)
+            assert game.tap.await_args.args == (.635, .703)
+            game.ensure_map.assert_not_awaited()
+            ledger_now = client.get(path).json()
+            assert ledger_now["redeemable_count"] == client.get("/api/v1/accounts").json()[0]["redeemable_count"]
+            assert ledger_now["redeemable_count"] == 3 - len(recorded)
+            assert {r["code"] for r in ledger_now["codes"] if r["redeemable"]} == (
+                {first, second, "COMEBACK"} - set(recorded)
+            )
+            row = next(r for r in ledger_now["codes"] if r["code"] == code)
+            assert row["status"] == "redeemed" and row["source"] == "auto_game" and row["redeemed_at"]
+            assert row["game_feedback"] == details["game_feedback"]
+
+    game.ctx.persist_state = persist
+    result = await redeem.redeem_codes(game, pending_codes=rows)
+    assert result.verified and result.details["redeemed"] == 2 and recorded == [first, second]
+    assert [a.args[0] for a in game.browser.page.keyboard.type.await_args_list] == recorded
+    assert [a.args for a in game.tap.await_args_list] == [
+        redeem.PHONE_MORE, (.837, .256), (.31, .518), (.635, .703),
+        (.83672, .25556), (.31, .518), (.635, .703),
+    ]
+    game.ensure_map.assert_awaited_once()
+    game.capture_evidence.assert_not_awaited()
+    with app.state.sessions() as db:
+        assert pending_redeem_codes(db, account["id"]) == []
+
+
+@pytest.mark.browser
+async def test_open_redeem_center_follows_account_receipts(client, account, app, settings):
+    from playwright.async_api import async_playwright, expect
+
+    from cloud_nte.core.config import Settings
+
+    desktop = Settings()
+    if not desktop.chrome_path.exists() or not (desktop.frontend_dir / "index.html").is_file():
+        pytest.skip("Prepare pinned Chrome and build the WebUI")
+    settings.frontend_dir = desktop.frontend_dir
+    with app.state.sessions.begin() as db:
+        db.add(RemoteRedeemCode(**{**CODE, "code": "MIRTH"}))
+        db.add(RemoteRedeemCode(**{**CODE, "code": "YHDOUYIN1105"}))
+    run_id = client.post(ledger(account) + "/run").json()["id"]
+    receipt = dict(region="国服", code="MIRTH", status="redeemed", game_feedback="兑换成功")
+    assert dispatch_receipt(app, account, run_id, receipt, pending=True)
+
+    # Route the built UI and its normal polling to this test's isolated database.
+    async def serve(route):
+        if route.request.method != "GET" or not route.request.url.startswith("http://testserver/"):
+            return await route.abort()
+        response = client.get(route.request.url)
+        await route.fulfill(status=response.status_code, body=response.content,
+                            content_type=response.headers["content-type"])
+
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch(executable_path=str(desktop.chrome_path))
+        page = await browser.new_page()
+        await page.route("**/*", serve)
+        await page.goto("http://testserver/#/workspace")
+        link = page.get_by_role("button", name="兑换码中心")
+        await expect(link).to_contain_text("可兑换 2")
+        await link.click()
+        row = page.locator("article").filter(has_text="MIRTH")
+        await expect(row).to_contain_text("待核对")
+        assert dispatch_receipt(app, account, run_id, receipt)
+        await expect(row).to_contain_text("已兑换", timeout=8000)
+        await expect(row).to_contain_text("兑换成功")
+        await expect(link).to_contain_text("可兑换 1")
+        await expect(page.get_by_text("可兑换 1 条", exact=True)).to_be_visible()
+
+        other = page.locator("article").filter(has_text="YHDOUYIN1105")
+        await expect(other).to_contain_text("未兑换")
+        unknown = dict(region="国服", code="YHDOUYIN1105", status="failed", game_feedback="请稍后再试")
+        assert dispatch_receipt(app, account, run_id, unknown, pending=True)
+        assert dispatch_receipt(app, account, run_id, unknown)
+        with app.state.sessions.begin() as db:
+            db.get(Run, run_id).status = "partial"
+        await expect(other).to_contain_text("待核对", timeout=8000)
+        await expect(other).to_contain_text("请稍后再试")
+        await expect(link).to_contain_text("可兑换 1")
+        await browser.close()
+
+
 @pytest.mark.parametrize("status", ["redeemed", "already_used", "expired", "failed"])
 def test_durable_per_code_receipts_and_no_replay_after_interruption(client, account, app, status):
     path = ledger(account)
