@@ -22,7 +22,7 @@ IDENTIFIER = "io.github.alphaply.cloud-nte"
 def test_app_version_matches_all_package_manifests(monkeypatch):
     root = DESKTOP.parent
     version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
-    assert version == "1.0.6" == release_assets.SHELL_VERSION
+    assert version == "1.0.7" == release_assets.SHELL_VERSION
     assert f"ARG APP_VERSION={version}\n" in (root / "Dockerfile").read_text()
     monkeypatch.delenv("CLOUD_NTE_APP_VERSION", raising=False)
     assert runpy.run_path(str(root / "src/cloud_nte/__init__.py"))["__version__"] == version
@@ -110,15 +110,15 @@ def test_collect_localized_bundles_preserves_all_nine_english_download_names(tmp
         bundle = tmp_path / target
         if "windows" in target:
             paths = [
-                f"nsis/{NAME}_1.0.6_x64-setup.exe",
-                f"msi/{NAME}_1.0.6_x64_en-US.msi",
-                f"msi/{NAME}_1.0.6_x64_zh-CN.msi",
+                f"nsis/{NAME}_1.0.7_x64-setup.exe",
+                f"msi/{NAME}_1.0.7_x64_en-US.msi",
+                f"msi/{NAME}_1.0.7_x64_zh-CN.msi",
             ]
         elif "linux" in target:
-            paths = ["deb/Cloud NTE_1.0.6_amd64.deb", "appimage/Cloud NTE_1.0.6_amd64.AppImage"]
+            paths = ["deb/Cloud NTE_1.0.7_amd64.deb", "appimage/Cloud NTE_1.0.7_amd64.AppImage"]
         else:
             make_app(bundle)
-            paths = [f"dmg/{NAME}_1.0.6_{target.split('-')[0]}.dmg"]
+            paths = [f"dmg/{NAME}_1.0.7_{target.split('-')[0]}.dmg"]
         for path in paths:
             (bundle / path).parent.mkdir(parents=True, exist_ok=True)
             (bundle / path).write_bytes(b"installer")
